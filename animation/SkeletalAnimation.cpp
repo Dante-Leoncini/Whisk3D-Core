@@ -1181,6 +1181,15 @@ bool W3dBoneConstraintTarget(Armature* a, W3dConstraint* c, Matrix4& out){
     return true;
 }
 
+bool W3dSkeletonTrackIs(const std::string& track, const Object* a) {
+    if (!a) return false;
+    const size_t sl = track.rfind('/');
+    if (sl == std::string::npos) return track == a->name;
+    if (track.compare(sl + 1, std::string::npos, a->name) != 0) return false;
+    const Object* inst = W3dInstanceOf(a);
+    return inst && track.compare(0, sl, inst->name) == 0;
+}
+
 float g_poseFraction = 0.0f;   // (ver SkeletalAnimation.h)
 void EvaluatePoseSkeleton(Armature* a, int frame){
     if (!a) return;
@@ -1205,7 +1214,7 @@ void EvaluatePoseSkeleton(Armature* a, int frame){
         const SceneAnimation* e = SceneAnimations[ActiveSceneAnim];
         if (e && !e->isClip)
             for (size_t t = 0; t < e->skeletons.size(); t++) {
-                if (e->skeletons[t].armature != a->name) continue;
+                if (!W3dSkeletonTrackIs(e->skeletons[t].armature, a)) continue;
                 const int c = W3dArmatureClipByName(a, e->skeletons[t].clip);
                 if (c < 0) break;
                 const SkeletalAnimation* cl = a->animations[c];

@@ -3077,6 +3077,61 @@ static bool ProgramNotEntered(){
 }
 // un draw con la prueba de arriba: si el programa no entro, se achica y se repite
 #define W3D_DRAW_TESTED(call) do{ W3D_GLC(call); while(ProgramNotEntered()){ setupState(gSetupNV); W3D_GLC(call); } }while(0)
+struct IdxChunk { int start, count, base; };   // 'count' indices desde la posicion 'start'; en el IBO van menos 'base'
+static int indicesU32 = -1; // el driver dibuja indices de 32 bits? (-1 = no se pregunto todavia)
+// GL de ESCRITORIO (el backend ES2 en PC corre sobre un contexto 2.1) los dibuja siempre: la extension es de GL ES
+// (y WebGL, que la nombra igual). Antes solo se miraba la extension y en PC una malla grande no salia
+static bool Indices32(){
+    if(indicesU32 < 0){
+        const char* ver = (const char*)glGetString(GL_VERSION);
+        const char* ext = (const char*)glGetString(GL_EXTENSIONS);
+        const bool es = !ver || strstr(ver, "OpenGL ES") != 0;
+        indicesU32 = (!es || (ext && strstr(ext, "GL_OES_element_index_uint"))) ? 1 : 0;
+    }
+    return indicesU32 == 1;
+}
+// los TRAMOS de 'n' indices (de a triangulo) y los indices de 16 bits ya restados. Un triangulo que solo no entra en
+// 16 bits (dos vertices a mas de 65535 de distancia) queda degenerado: devuelve cuantos
+static int BuildChunks(const MeshIndex* idx, int n, std::vector<IdxChunk>& chunks, std::vector<unsigned short>& i16){
+    chunks.clear(); i16.resize(n);
+    int lost = 0, cs = 0, cmn = 0, cmx = -1;
+    for(int t = 0; t + 3 <= n; t += 3){
+        int mn = (int)idx[t], mx = mn;
+        for(int k = 1; k < 3; k++){ const int v = (int)idx[t + k]; if(v < mn) mn = v; if(v > mx) mx = v; }
+        if(mx - mn > 65535){ lost++; continue; }   // (se escribe al cerrar el tramo: ver abajo)
+        if(cmx >= 0 && ((mx > cmx ? mx : cmx) - (mn < cmn ? mn : cmn)) > 65535){
+            IdxChunk c = { cs, t - cs, cmn }; chunks.push_back(c); cs = t; cmx = -1;
+        }
+        if(cmx < 0){ cmn = mn; cmx = mx; } else { if(mn < cmn) cmn = mn; if(mx > cmx) cmx = mx; }
+    }
+    if(n > cs){ IdxChunk c = { cs, n - cs, cmx >= 0 ? cmn : 0 }; chunks.push_back(c); }
+    for(size_t c = 0; c < chunks.size(); c++){
+        const IdxChunk& k = chunks[c];
+        for(int i = k.start; i < k.start + k.count; i++){
+            const int t = i - (i - k.start) % 3;   // el triangulo de este indice
+            int mn = (int)idx[t], mx = mn;
+            for(int j = 1; j < 3 && t + j < n; j++){ const int v = (int)idx[t + j]; if(v < mn) mn = v; if(v > mx) mx = v; }
+            const int v = (int)idx[i] - k.base;
+            i16[i] = (mx - mn > 65535 || v < 0 || v > 65535) ? (unsigned short)0 : (unsigned short)v;
+        }
+    }
+    return lost;
+}
+// los atributos de un tramo: los punteros que dejo setupState corridos 'base' vertices (los de un buffer object son
+// desplazamientos desde el byte 0; los de RAM, direcciones). Queda anotado en attrGL: el proximo bindAttr los repone
+static const void* attrBase[5];
+static void CaptureAttrBase(){ for(int i = 0; i < 5; i++) attrBase[i] = attrGL[i].vbo ? (const void*)0 : attrGL[i].ptr; }
+static void RebaseAttrs(int base){
+    for(GLint loc = 0; loc < 5; loc++){
+        AttrGL& g = attrGL[loc];
+        if(g.on != 1) continue;
+        const int elem = g.stride ? g.stride : g.size * bytesOf(g.type);
+        const void* p = (const char*)attrBase[loc] + (size_t)base * (size_t)elem;
+        BindArray(g.vbo);
+        W3D_GLC(glVertexAttribPointer(loc, g.size, g.type, g.norm, g.stride, p));
+        g.ptr = p;
+    }
+}
 // dibujo INDEXADO (indices ushort; convierte desde MeshIndex/ubyte)
 static void drawIndexed(GLenum mode,int count,const unsigned short* idx16){
     gLastIdx = count; gLastVBO = 0;
@@ -3089,22 +3144,57 @@ static void drawIndexed(GLenum mode,int count,const unsigned short* idx16){
 static int maxIndex(const MeshIndex* ind,int count){ int n=0; for(int i=0;i<count;i++) if((int)ind[i]+1>n) n=(int)ind[i]+1; return n; }
 static int maxIndexU16(const unsigned short* ind,int count){ int n=0; for(int i=0;i<count;i++) if((int)ind[i]+1>n) n=(int)ind[i]+1; return n; }
 
+// indices de la malla desde la RAM (ya con setupState de nV vertices). Mas de 65536 vertices: de 32 bits si el driver
+// los dibuja, y si no en TRAMOS como el IBO (ver IdxChunk). Antes se cortaban a 16 bits y salian triangulos cruzados
+static void drawIndexedMI(GLenum mode,int count,const MeshIndex* indices,int nV){
+    static std::vector<unsigned short> idx;
+    if(sizeof(MeshIndex) == 2 || nV <= 65536){
+        idx.resize(count);
+        for(int i=0;i<count;i++) idx[i]=(unsigned short)indices[i];
+        drawIndexed(mode,count,&idx[0]);
+        return;
+    }
+    if(Indices32()){
+        gLastIdx = count; gLastVBO = 0;
+        const GLint b = noVBO ? 0 : (GLint)ibo;
+        if(bufIndicesGL != b){ W3D_GLC(glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,(GLuint)b)); bufIndicesGL = b; }
+        if(!noVBO) W3D_GLC(glBufferData(GL_ELEMENT_ARRAY_BUFFER,(GLsizeiptr)(count*4),indices,GL_DYNAMIC_DRAW));
+        g_statDrawTris++; g_statIndices += count; g_statDcCat[gStatCat]++;
+        W3D_DRAW_TESTED(glDrawElements(mode,count,GL_UNSIGNED_INT,noVBO ? (const void*)indices : (const void*)0));
+        return;
+    }
+    static std::vector<IdxChunk> ch;
+    BuildChunks(indices, count, ch, idx);
+    CaptureAttrBase();
+    const GLint b = noVBO ? 0 : (GLint)ibo;
+    gLastIdx = count; gLastVBO = 0;
+    for(size_t c = 0; c < ch.size(); c++){
+        const unsigned short* p = &idx[ch[c].start];
+        for(int vez = 0; ; vez++){
+            if(vez){ setupState(gSetupNV); CaptureAttrBase(); }   // (el programa se achico: los punteros volvieron a 0)
+            RebaseAttrs(ch[c].base);
+            if(bufIndicesGL != b){ W3D_GLC(glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,(GLuint)b)); bufIndicesGL = b; }
+            if(!noVBO) W3D_GLC(glBufferData(GL_ELEMENT_ARRAY_BUFFER,(GLsizeiptr)(ch[c].count*2),p,GL_DYNAMIC_DRAW));
+            W3D_GLC(glDrawElements(mode,ch[c].count,GL_UNSIGNED_SHORT,noVBO ? (const void*)p : (const void*)0));
+            if(!ProgramNotEntered()) break;
+        }
+        g_statDrawTris++; g_statIndices += ch[c].count; g_statDcCat[gStatCat]++;
+    }
+}
 void DrawTriangles(int count,const MeshIndex* indices){
     if(!ready || count<=0 || !indices) return;
     MeasureDraw measure;
-    Prim(GL_TRIANGLES); setupState(maxIndex(indices,count));
-    static std::vector<unsigned short> idx; idx.resize(count);
-    for(int i=0;i<count;i++) idx[i]=(unsigned short)indices[i];
-    drawIndexed(GL_TRIANGLES,count,&idx[0]);
+    const int nV = maxIndex(indices,count);
+    Prim(GL_TRIANGLES); setupState(nV);
+    drawIndexedMI(GL_TRIANGLES,count,indices,nV);
 }
 void DrawElements(Primitive p,int count,const MeshIndex* indices){
     if(!ready || count<=0 || !indices) return;
     MeasureDraw measure;
     static const GLenum kMode[7]={GL_POINTS,GL_LINES,GL_LINE_STRIP,GL_LINE_LOOP,GL_TRIANGLES,GL_TRIANGLE_STRIP,GL_TRIANGLE_FAN};
-    Prim(kMode[(int)p>=0&&(int)p<7?(int)p:4]); setupState(maxIndex(indices,count));
-    static std::vector<unsigned short> idx; idx.resize(count);
-    for(int i=0;i<count;i++) idx[i]=(unsigned short)indices[i];
-    drawIndexed(kMode[(int)p>=0&&(int)p<7?(int)p:4],count,&idx[0]);
+    const int nV = maxIndex(indices,count);
+    Prim(kMode[(int)p>=0&&(int)p<7?(int)p:4]); setupState(nV);
+    drawIndexedMI(kMode[(int)p>=0&&(int)p<7?(int)p:4],count,indices,nV);
 }
 void DrawElements16(Primitive p,int count,const unsigned short* indices){
     if(!ready || count<=0 || !indices) return;
@@ -3253,11 +3343,13 @@ void GetMatrix(Matrix m, float* out16) {
 void TexBaseLevel(int level) { (void)level; }   // ES2 no tiene GL_TEXTURE_BASE_LEVEL (PC solamente)
 // BUFFER OBJECTS: la malla sube UNA vez a la GPU (ArrayBufferData / IndexBufferData) y cada draw solo da los punteros
 // (VertexVBO y compania, desde el byte 0) en vez de mandar todos los vertices desde la RAM. Los indices de la malla son
-// de 32 bits (MeshIndex) y GL ES 2 sin OES_element_index_uint solo dibuja de 16: se convierten al subirlos
-struct BufInfo { long bytes; int verts; bool u32; };   // verts = el indice mas alto + 1 (los IBO)
+// de 32 bits (MeshIndex) y GL ES 2 sin OES_element_index_uint solo dibuja de 16: se convierten al subirlos. Una malla
+// de MAS de 65536 vertices (un piso con miles de piedritas del Scatter fusionadas en una sola) en esa GPU va en TRAMOS
+// (IdxChunk): cada tramo son triangulos seguidos cuyos indices entran en 16 bits contados desde su vertice 'base', y al
+// dibujarlo los atributos empiezan en ese vertice (RebaseAttrs). Antes esa malla no se dibujaba
+struct BufInfo { long bytes; int verts; bool u32; std::vector<IdxChunk> chunks; };   // verts = el indice mas alto + 1
 static std::map<GLuint, BufInfo> buffers;
 static GLuint iboVBO = 0;   // el IBO de BindIndexVBO
-static int indicesU32 = -1; // el driver dibuja indices de 32 bits? (-1 = no se pregunto todavia)
 bool VBOSupported(){ return ready; }
 unsigned int GenBuffer(){ GLuint h=0; W3D_GLC(glGenBuffers(1,&h)); return h; }
 void DeleteBuffer(unsigned int h){
@@ -3282,17 +3374,22 @@ void IndexBufferData(unsigned int h, const void* data, int bytes){
     const MeshIndex* idx = (const MeshIndex*)data;
     const int n = bytes / (int)sizeof(MeshIndex);
     int maxI = 0; for(int i=0;i<n;i++) if((int)idx[i] > maxI) maxI = (int)idx[i];
-    if(indicesU32 < 0){ const char* ext=(const char*)glGetString(GL_EXTENSIONS); indicesU32 = (ext && strstr(ext,"GL_OES_element_index_uint")) ? 1 : 0; }
-    const bool u32 = sizeof(MeshIndex) == 4 && maxI > 65535 && indicesU32 == 1;
-    if(sizeof(MeshIndex) == 4 && maxI > 65535 && !u32) w3dLogfW("[w3dGLES2] malla de %d vertices: el driver no dibuja indices de 32 bits", maxI + 1);
+    const bool big = sizeof(MeshIndex) == 4 && maxI > 65535;
+    const bool u32 = big && Indices32();
+    BufInfo& b = buffers[h]; b.chunks.clear();
     if(bufIndicesGL != (GLint)h){ W3D_GLC(glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,h)); bufIndicesGL = (GLint)h; }
     if(u32 || sizeof(MeshIndex) == 2) W3D_GLC(glBufferData(GL_ELEMENT_ARRAY_BUFFER,(GLsizeiptr)bytes,data,GL_STATIC_DRAW));
     else {
-        static std::vector<unsigned short> i16; i16.resize(n);
-        for(int i=0;i<n;i++) i16[i] = (unsigned short)idx[i];
+        static std::vector<unsigned short> i16;
+        if(big){
+            const int lost = BuildChunks(idx, n, b.chunks, i16);
+            w3dLogf("[w3dGLES2] malla de %d vertices sin indices de 32 bits en el driver: va en %d tramos",
+                     maxI + 1, (int)b.chunks.size());
+            if(lost) w3dLogfW("[w3dGLES2] %d triangulos no entran en un tramo de 16 bits (no se dibujan)", lost);
+        } else { i16.resize(n); for(int i=0;i<n;i++) i16[i] = (unsigned short)idx[i]; }
         W3D_GLC(glBufferData(GL_ELEMENT_ARRAY_BUFFER,(GLsizeiptr)(n*2),&i16[0],GL_STATIC_DRAW));
     }
-    BufInfo& b = buffers[h]; b.bytes = u32 ? bytes : n*2; b.verts = maxI + 1; b.u32 = u32;
+    b.bytes = u32 ? bytes : n*2; b.verts = maxI + 1; b.u32 = u32;
     g_statUploadBytes += (int)b.bytes;
 }
 long VBOMemory(){ long t=0; for(std::map<GLuint,BufInfo>::const_iterator it=buffers.begin(); it!=buffers.end(); ++it) t+=it->second.bytes; return t; }
@@ -3314,7 +3411,25 @@ static void DrawFromIBO(GLenum mode, int count, int first){
     Prim(mode); setupState(nV);
     if(bufIndicesGL != (GLint)iboVBO){ W3D_GLC(glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,iboVBO)); bufIndicesGL = (GLint)iboVBO; }
     g_statDrawTris++; g_statDrawVBO++; g_statIndices += count; g_statDcCat[gStatCat]++;
-    W3D_DRAW_TESTED(glDrawElements(mode,count,u32 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT,(const void*)(size_t)(first * (u32 ? 4 : 2))));
+    if(it == buffers.end() || it->second.chunks.empty()){
+        W3D_DRAW_TESTED(glDrawElements(mode,count,u32 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT,(const void*)(size_t)(first * (u32 ? 4 : 2))));
+        return;
+    }
+    // en tramos (ver IdxChunk): el pedazo de [first, first+count) que cae en cada uno, con los atributos desde su base
+    const std::vector<IdxChunk>& ch = it->second.chunks;
+    CaptureAttrBase();
+    for(size_t c = 0; c < ch.size(); c++){
+        const int s = first > ch[c].start ? first : ch[c].start;
+        const int e = (first + count) < (ch[c].start + ch[c].count) ? (first + count) : (ch[c].start + ch[c].count);
+        if(e <= s) continue;
+        RebaseAttrs(ch[c].base);
+        W3D_GLC(glDrawElements(mode, e - s, GL_UNSIGNED_SHORT, (const void*)(size_t)(s * 2)));
+        while(ProgramNotEntered()){   // (el programa se achico: setupState repuso los punteros desde 0)
+            setupState(gSetupNV); CaptureAttrBase(); RebaseAttrs(ch[c].base);
+            if(bufIndicesGL != (GLint)iboVBO){ W3D_GLC(glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,iboVBO)); bufIndicesGL = (GLint)iboVBO; }
+            W3D_GLC(glDrawElements(mode, e - s, GL_UNSIGNED_SHORT, (const void*)(size_t)(s * 2)));
+        }
+    }
 }
 void DrawTrianglesVBO(int count, int firstIndex){ DrawFromIBO(GL_TRIANGLES,count,firstIndex); }
 void UnbindVBOs(){ aPos.vbo=aNrm.vbo=aUV.vbo=aCol.vbo=0; iboVBO=0; }

@@ -99,6 +99,8 @@ static bool  s_pause     = false;   // W3dAudioPause: el mixer saca silencio sin
 static unsigned long long s_clock = 0;   // frames MEZCLADOS (sin contar la pausa): el reloj de las agendas
 static W3dAudioSourceFn s_source = 0;    // W3dAudioSource: lo que el juego genera por su cuenta (un stream)
 static void* s_sourceUser = 0;
+static W3dAudioSynthFn s_synth = 0;      // W3dAudioSynthHook: los chips del sintetizador (W3dSynth.cpp)
+static void* s_synthUser = 0;
 
 // ---------------------------------------------------------------------------
 //  REVERB: una sala de Schroeder y Moorer (peines en paralelo con un pasa-bajos en la realimentacion -la cola pierde
@@ -823,6 +825,7 @@ static void Mix(short* out, int frames) {
         }
         v.pos = fpos;
     }
+    if (s_synth) s_synth(acc, send, frames, s_rate, s_master * s_game, s_synthUser);
     if (s_source) s_source(acc, frames, s_sourceUser);
     s_clock += (unsigned long long)frames;
     if (withReverb) ReverbMix(acc, send, frames);
@@ -854,6 +857,23 @@ void W3dAudioSource(W3dAudioSourceFn fn, void* user) {
     s_source = fn;
     s_sourceUser = user;
     W3dAudioBackendUnlock();
+}
+
+void W3dAudioSynthHook(W3dAudioSynthFn fn, void* user) {
+    if (s_ready) W3dAudioBackendLock();
+    s_synth = fn;
+    s_synthUser = user;
+    if (s_ready) W3dAudioBackendUnlock();
+}
+
+const short* W3dSoundPCM(const W3dSound* s, int* frames, int* channels, int* rate, int* loopStart, int* loopEnd) {
+    if (!s) return 0;
+    if (frames) *frames = s->frames;
+    if (channels) *channels = s->channels;
+    if (rate) *rate = s->rate;
+    if (loopStart) *loopStart = s->loopStart;
+    if (loopEnd) *loopEnd = s->loopEnd;
+    return s->pcm;
 }
 
 void W3dAudioMix(short* out, int frames) {
@@ -908,6 +928,8 @@ void W3dAudioMasterVolume(float) {}
 void W3dAudioGameVolume(float) {}
 void W3dAudioMix(short*, int) {}
 void W3dAudioSource(W3dAudioSourceFn, void*) {}
+void W3dAudioSynthHook(W3dAudioSynthFn, void*) {}
+const short* W3dSoundPCM(const W3dSound*, int*, int*, int*, int*, int*) { return 0; }
 
 #endif
 

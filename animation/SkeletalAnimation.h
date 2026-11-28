@@ -83,6 +83,11 @@ float W3dArmatureRestSize(const Armature* a);
 void W3dArmaturesGameTick(float dt);   // avanza todos los de la escena (lo llaman el Play del editor y el runtime)
 bool W3dArmaturePlayClip(Armature* a, int clip, bool loop, bool restart); // elige clip (reinicia si cambia)
 int  W3dArmatureClipByName(const Armature* a, const std::string& name); // -1 = no esta
+// LA TIRA DE ESQUELETO de una escena (SceneAnimation::skeletons) nombra a su armature por su NOMBRE ("Alien_1") o, si
+// el armature lo genera un PROXY o una instancia de prefab, por "<instancia>/<armature>" ("Alien_1/Marciano"): adentro
+// de las instancias los nombres se repiten (tres proxies del mismo marciano tienen tres "Marciano") y cada uno baila su
+// clip. (Pedido del duenio, 2026-11-28: "el gatito y los marcianos tienen que ser proxys de los assets")
+bool W3dSkeletonTrackIs(const std::string& track, const Object* a);
 
 // ===== MIX de animaciones (capas; ver W3dLayerAnim en objects/Armature.h) =====
 // g_animMix: el editor esta en modo Mix (el selector del timeline dice "Mix"). Los armatures con capas muestran

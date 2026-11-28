@@ -151,6 +151,15 @@ void W3dAudioGameVolume(float v);    // volumen del JUEGO 0..1 (lo setea la tarj
 typedef void (*W3dAudioSourceFn)(int* stereoAcc, int frames, void* user);
 void W3dAudioSource(W3dAudioSourceFn fn, void* user);
 
+// EL SINTETIZADOR (W3dSynth.cpp) se engancha aca: SUMA sus chips al acumulador (estereo, escala de 16 bits) y su envio a
+// la reverb (mono), con la ganancia del juego (master * volumen del juego) ya calculada. Corre en el hilo de audio,
+// despues de las voces. Lo registra el propio sintetizador la primera vez que suena algo (NULL lo saca).
+typedef void (*W3dAudioSynthFn)(int* stereoAcc, int* send, int frames, int rate, float gain, void* user);
+void W3dAudioSynthHook(W3dAudioSynthFn fn, void* user);
+// LAS MUESTRAS de un sonido cargado (solo lectura; PCM de 16 bits intercalado), para el chip "sample" del
+// sintetizador. NULL si 's' es NULL. loopEnd <= 0 = sin puntos de loop (el loop es el archivo entero)
+const short* W3dSoundPCM(const W3dSound* s, int* frames, int* channels, int* rate, int* loopStart, int* loopEnd);
+
 // Lo llama el BACKEND de salida para llenar su buffer (frames = pares L/R, stereo 16-bit).
 // Lo define el mixer del Core; corre en el hilo de audio (bajo exclusion del backend).
 void W3dAudioMix(short* stereoOut, int frames);
