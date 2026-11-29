@@ -693,6 +693,9 @@ class Mesh : public Object {
         GLfloat*  genVertex; GLbyte* genNormals; GLfloat* genUV; GLubyte* genColor;
         MeshIndex* genFaces; int genVertexSize; int genFacesSize;
         std::vector<MaterialGroup> genMaterialsGroup;
+        // de que cara de faces3d sale cada TRIANGULO de genFaces (en su orden; -1 = la hizo el modificador). Lo usa la
+        // pintura: el velo y la mascara "solo lo seleccionado" sobre el ESPEJO (edit/PolyMesh.h, Fsrc)
+        std::vector<int> genTriSrc;
         std::vector<GLfloat> genBordersBuf; // aristas de POLIGONO de la malla generada (sin diagonales de tri) para el
                                            // CONTORNO de seleccion (subdiv/screw): sino el objeto seleccionado no muestra borde
         std::vector<MeshIndex> genLinesIdx; // las mismas aristas, como pares de indices de la malla generada: las

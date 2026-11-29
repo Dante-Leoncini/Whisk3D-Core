@@ -3650,7 +3650,10 @@ static Object* JsonObjectCreate(JVal* j, Object* parent, const std::string& base
             int iw = 0, ih = 0;
             JVal* is = JChild(j, "imageSize", 5);
             if (is && is->list.size() >= 2) { iw = (int)is->list[0]->num; ih = (int)is->list[1]->num; }
-            Texture* tx = TextureTake(JsonPathField(im, base));
+            // (JsonPath, como la textura de un material: una imagen de AFUERA se guarda "ext:<ruta relativa al .w3d>" y hay
+            //  que resolverla contra la carpeta del proyecto. Cruda, TextureTake no la encontraba y al volver a abrir el
+            //  proyecto la referencia quedaba sin imagen; la que entro al contenedor si andaba)
+            Texture* tx = TextureTake(JsonPath(im, base));
             if (tx) { o->SetImage(tx, iw, ih); TextureRelease(tx); }   // (la del almacen: el Vacio retuvo la suya)
         }
         return o;
@@ -4591,6 +4594,8 @@ static void LoadAnimationsScene(JVal* root) {
           if (jq) for (size_t q = 0; q < jq->list.size(); q++) {
               JVal* jk = jq->list[q]; if (!jk || jk->type != 4) continue;
               SceneAnimation::SkeletonTrack p; p.armature = JS(jk, "armature", ""); p.clip = JS(jk, "clip", ""); p.frame = JI(jk, "frame", 1);
+              p.scale = JF(jk, "scale", 1.0f); p.repeat = JF(jk, "repeat", 1.0f);   // (como una tira NLA: ver SkeletonTrack)
+              if (JChild(jk, "clipStart", 1) && JChild(jk, "clipEnd", 1)) { p.clipStart = JI(jk, "clipStart", 0); p.clipEnd = JI(jk, "clipEnd", -1); }
               if (!p.armature.empty() && !p.clip.empty()) esc->skeletons.push_back(p);
           } }
         matTracks += LoadMaterialTracks(je, esc);   // los MATERIALES animados (antes del corte de abajo: sin objetos igual)

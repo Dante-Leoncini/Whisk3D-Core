@@ -351,6 +351,8 @@ int  g_matrixDesyncs = 0;
 bool g_invalidatePerMesh = false;
 bool g_matricesLazy      = true;
 bool g_pointersCache = true;
+bool g_indices16 = false;   // (ver w3dGraphics.h: las pruebas de los tramos de 16 bits del ES2)
+int  g_indexChunks = 0;
 void MatricesSync() {}
 void BiasMeters(float m) {
     static float base[16]; static float placed = 0.0f;

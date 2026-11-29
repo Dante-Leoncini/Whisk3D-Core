@@ -21,6 +21,9 @@
 #include <time.h>                  // el reloj del perfil sin el perfilador: clock()
 // el FONDO 360 vuelve a dibujarse despues de que una rutina limpia el color (lo instala render/SceneRender.cpp)
 void (*g_skyAfterClearHook)(Texture*, const float*) = 0;   // (NULL = el fondo del render; si no, esa imagen y su giro)
+// las IMAGENES DE REFERENCIA otra vez despues de limpiar (objects/Empty.h; la instala render/SceneRender.cpp). Vive ACA y
+// no en Empty.cpp: un juego 2D compila las rutinas pero no los vacios
+void (*g_w3dRefImagesAfterClearHook)() = 0;
 bool (*g_w3dBackgroundAutoHook)(float*) = 0;   // el color de "Clear color" en Auto (render/RenderOptions.cpp); false = ninguno
 
 namespace gfx = w3dEngine;
@@ -1028,6 +1031,8 @@ static void RunRawStep(W3dStep& p, size_t& i, Routine* yo) {
                 if (p.ptr) g_skyAfterClearHook((Texture*)p.ptr, turn);
             } else g_skyAfterClearHook(NULL, NULL);
         }
+        // las IMAGENES DE REFERENCIA (detras de todo, sin z): se dibujaron antes del recorrido y este "Limpiar" las borraba
+        if ((bits & gfx::ColorBuffer) && g_w3dRefImagesAfterClearHook) g_w3dRefImagesAfterClearHook();
         break;
     }
     // ---- mezcla ----

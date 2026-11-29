@@ -67,7 +67,11 @@ enum { AnimPosition, AnimRotation, AnimScale, AnimVisible, AnimRender, AnimVerte
        AnimClip, AnimAmbient, AnimSpecular, AnimAtten, AnimSpot, AnimLightMisc, AnimCamActive, AnimShape, AnimStep,
        AnimSound, AnimLightIntens, AnimCamFocus, AnimBackground, AnimBackgroundRot, AnimBackgroundTex,
        AnimMatColor, AnimMatAlpha, AnimMatEmission, AnimMatEmitStrength, AnimMatSpecular, AnimMatRoughness,
-       AnimMatMetallic, AnimMatTransmission, AnimMatLayerForce };
+       AnimMatMetallic, AnimMatTransmission, AnimMatLayerForce,
+       // 32..34 RESERVADOS: eran la transformacion UV del material (uvOffset/uvScale/uvRotation), que se saco. Un .w3d viejo
+       // que los traiga los tiene que seguir descartando (W3dIsMatChannel): no se reusan
+       AnimMatRetired32, AnimMatRetired33, AnimMatRetired34,
+       AnimMatIOR, AnimMatAlphaTest, AnimMatLineWidth, AnimMatFlag };
 //   AnimMat*: los canales de un MATERIAL (sus curvas van en las pistas de material de una animacion de escena,
 //             SceneAnimation::materials, no en las de un objeto; ver formato/material-animado.md). AnimColor y
 //             AnimSpecular siguen siendo los de una LUZ:
@@ -76,6 +80,10 @@ enum { AnimPosition, AnimRotation, AnimScale, AnimVisible, AnimRender, AnimVerte
 //     AnimMatSpecular     specular RGB (X/Y/Z)                                  AnimMatRoughness / AnimMatMetallic (X)
 //     AnimMatTransmission la transmision (X)
 //     AnimMatLayerForce   el factor de una CAPA de textura: el COMPONENTE es el indice de la capa (como AnimShape)
+//     AnimMatIOR          el indice de refraccion (X)                           AnimMatAlphaTest el recorte por alfa (X)
+//     AnimMatLineWidth    el grosor de las lineas en px (X)
+//     AnimMatFlag         un TILDE del material: el COMPONENTE dice cual (AnimMatFlag*, abajo). La curva vale 0 / 1 (se
+//                         evalua >= 0.5, como AnimVisible) y sus keyframes van en escalon (KfConstant)
 //   AnimBackground:    el COLOR del FONDO del render (X/Y/Z = R/G/B). Las curvas del fondo viven en la COLECCION de la escena
 //   AnimBackgroundRot: la ROTACION de la textura 360 del fondo, en grados (X/Y/Z)
 //   AnimBackgroundTex: QUE fondo (AnimX, interpolacion CONSTANTE): 0 = el color; k = la textura k de la lista del fondo
@@ -87,6 +95,9 @@ enum { AnimPosition, AnimRotation, AnimScale, AnimVisible, AnimRender, AnimVerte
 //   AnimStep: un PASO de una RUTINA (main/objects/Routine.h); el COMPONENTE es id del paso * 8 + campo (0..4 = sus
 //             numeros, 5 = on/off): mover el paso no lo cambia (el id es suyo). Lo aplica el gancho g_animStepHook.
 enum { AnimStepFields = 8, AnimStepOn = 5 };
+// los tildes de un material que se animan (el componente de AnimMatFlag). Van AL FINAL: los .w3d guardan el numero
+enum { AnimMatFlagLighting = 0, AnimMatFlagLightIndirect, AnimMatFlagVertexColor, AnimMatFlagFiltered, AnimMatFlagRepeat,
+       AnimMatFlagReflection, AnimMatFlagLines, AnimMatFlagCulling, AnimMatFlagSSR, AnimMatFlags };
 //   AnimShape: PESO de una SHAPE KEY de una malla (Mesh::shapeKeys); el COMPONENTE es el indice de la forma (0..n-1,
 //              no solo X/Y/Z). Ej: la cara que habla en una cinematica.
 // AnimVertex: NO es una curva de canal (no vive en AnimProperty). Es el id que usa el
@@ -448,7 +459,10 @@ public:
     std::vector<AnimProperty> Properties;
     AnimationMaterial() : mat(0) {}
 };
-bool  W3dIsMatChannel(int prop);                      // AnimMatColor .. AnimMatLayerForce
+bool  W3dIsMatChannel(int prop);                      // AnimMatColor .. AnimMatFlag
+// el TILDE (prop == AnimMatFlag) del componente 'comp' de un material (NULL = no hay). Lo usan Lua y el panel
+bool* W3dMatFlagPtr(Material* m, int comp);
+const char* W3dMatFlagName(int comp);                 // "Lighting", "Culling"... (en ingles: T() al mostrarlo)
 // el valor del canal (prop, comp) en el material (0 si no existe: una capa que no esta) / ponerlo
 float W3dMatChannelGet(const Material* m, int prop, int comp);
 void  W3dMatChannelSet(Material* m, int prop, int comp, float v);
@@ -464,7 +478,8 @@ bool  W3dApplyMaterialCurves(Material* m, const std::vector<AnimProperty>& props
 // lo que habia en la pantalla. 'solo' = solo ese material (NULL = todos)
 struct W3dMatRest {
     Material* m;
-    float dif[4], emi[3], spe[3], emiK, rug, met, trans;
+    float dif[4], emi[3], spe[3], emiK, rug, met, trans, ior, alphaTest, lineWidth;
+    bool flags[AnimMatFlags];
     std::vector<float> layers;
     void Read(Material* mt);
     void Write() const;
@@ -508,8 +523,14 @@ public:
     // LAS TIRAS DE ESQUELETO de la escena (una cinematica o una pelicula, no un juego): el armature 'armature' toca
     // su clip 'clip' desde 'frame' (el frame 'frame' de la escena es el primero del clip) mientras se reproduce el
     // timeline, y se acomoda solo al mover la linea de tiempo; fuera del clip queda en su primera / ultima pose.
+    // COMO UNA TIRA NLA de Blender (2026-11-28: los marcianos de Marte tocan sus acciones a 0.77 y repetidas 5 veces):
+    // 'scale' = cuantos cuadros de escena dura cada cuadro del clip (0.77 = mas rapido, 2 = a media velocidad) y
+    // 'repeat' = cuantas veces se toca seguido (1.5 = una vez y media). La tira dura (fin - inicio del clip) x scale x
+    // repeat cuadros; ver W3dSkeletonTrackClipFrame. 'clipStart'..'clipEnd' = el pedazo del clip que toca (el "Action
+    // Clip" de la tira de Blender); clipEnd < clipStart (lo de siempre) = el clip entero
     // (El AUDIO de una escena es un objeto Sonido: main/objects/Sound.h)
-    struct SkeletonTrack { std::string armature, clip; int frame; };
+    struct SkeletonTrack { std::string armature, clip; int frame; float scale, repeat; int clipStart, clipEnd;
+                           SkeletonTrack() : frame(1), scale(1.0f), repeat(1.0f), clipStart(0), clipEnd(-1) {} };
     std::vector<SkeletonTrack> skeletons;
     // VISTA DE EDICION de un CLIP DE JERARQUIA (animation/W3dAnimSet.h: los clips que un objeto raiz usa
     // para animarse a si mismo y a sus hijos por ruta de nombres; viven COMPARTIDOS en una biblioteca). El

@@ -47,4 +47,13 @@ public:
     // arriba-der). Las usa el dibujo y el pick (clickear la imagen la elige)
     void ImageCorners(float* out12) const;
 };
+// LAS REFERENCIAS DETRAS DE TODO: las imagenes de los Vacios con imagen se dibujan ANTES que la escena (W3dScene3DPass)
+// y sin escribir z, asi lo que se modela queda siempre encima: en Rayos X la malla en edicion no escribe z y la imagen
+// que venia despues en el arbol la tapaba, y en Modo Objeto una referencia adelante de la malla la pisaba. Mientras
+// g_emptyImagesPrePass esta prendido, el recorrido de la escena dibuja de cada referencia solo su marco
+extern bool g_emptyImagesPrePass;
+void W3dEmptyImagesPrePass(Object* root);
+// (Routine.cpp) despues de un "Limpiar" del COLOR en el pase de la escena (la rutina "Limpiar pantalla" esta en el arbol y
+// borraba las imagenes que se dibujaron antes): las vuelve a dibujar. NULL = fuera del pase
+extern void (*g_w3dRefImagesAfterClearHook)();
 #endif

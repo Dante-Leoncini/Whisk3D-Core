@@ -24,6 +24,10 @@ class Mesh;
 // un GenerateRender (que rearma la malla de edicion y re-numera todo) cuando la op NO mueve vertices: marcar afilado,
 // costuras, shade smooth / flat, recalcular / dar vuelta normales. (Restaurar desde los VERTICES -RebuildEditSelByPos-
 // sumaba aristas y caras que no estaban elegidas: dos aristas de una cara traian la tercera.)
+// el TAMAÑO de los puntos del Edit Mode (vertices / centros de caras), en px de pantalla. El editor lo pone con la escala de
+// su interfaz (6 x GlobalScale): en un telefono con la UI al triple, los puntos tambien (antes quedaban de 6 px fisicos,
+// diminutos en un iPhone). El Core no conoce la escala de la UI: por eso es un valor y no una cuenta aca.
+extern float g_editPointPx;
 struct EditSelSnap {
     std::set<std::vector<int> > v, e, f;   // las claves (posiciones redondeadas) de lo elegido
     std::vector<int> active;               // la clave del activo (del modo de seleccion de ese momento)

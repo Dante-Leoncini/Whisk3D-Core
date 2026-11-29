@@ -10,7 +10,9 @@
 #include "objects/Light.h"  // Lights: la luz que sombrea el toon (ToonTowardsLight)
 #include "WrittenShader.h"   // el shader escrito de un material (Material::shaderOn)
 #include "ShaderCPU.h"       // su @vertex corrido en la CPU (backends sin shaders: GLES 1.1, GL fijo)
+#include "base/W3dInteractionState.h"   // InteractionMode: la malla que se PINTA se ve con su textura
 #include "objects/EditMesh.h"   // Edit Mode con caras OCULTAS (H): se dibujan las que se ven (EditMesh::visTris)
+#include "edit/Modifier.h"      // pintura de pesos: el espejo del modificador Mirror tambien se ve
 #include <math.h> // C puro: compila en RVCT y PC por igual
 #include <algorithm> // sort/unique: dedup de aristas del material con `lineas`
 #include <map>    // Armature2DApply: peso por control-point de cada hueso 2D
@@ -783,6 +785,10 @@ static bool NormalInShader(const Material* m, bool withLight, bool solid) {
            gfx::ShadingPerPixelSupported() && gfx::MaterialMaps(0, 0, 0, 0, 0);
 }
 
+// la malla que se PINTA (Pintura de Textura) en la vista de Alambre: con su textura y SIN luz (esa vista no tiene luces).
+// La prende PaintedMeshView (Mesh::RenderObject) solo mientras se dibuja esa malla
+static bool gPaintUnlit = false;   // la malla que se pinta, en Alambre: con su textura y SIN luz (la vista no tiene luces)
+
 void Mesh::ApplyMaterial(Material* mat, bool withLight, bool solid, bool offsetEdit) {
     namespace gfx = w3dEngine;
     // X-RAY: la malla se dibuja al 50% para poder ver lo que queda detras. Se aplica sobre el
@@ -860,9 +866,20 @@ void Mesh::ApplyMaterial(Material* mat, bool withLight, bool solid, bool offsetE
         if (solid) gfx::MaterialMaps(0, 0, 0, 0, 0);
         else {
             const unsigned nId = (pbrShader && mat->normalMap && mat->normalTexture) ? mat->normalTexture->iID : 0;
-            const bool inShader = gfx::MaterialMaps(nId, pbrShader ? TexMap(mat, W3D_MAP_ROUGHNESS) : 0,
-                                                     pbrShader ? TexMap(mat, W3D_MAP_METALLIC) : 0,
-                                                     TexMap(mat, W3D_MAP_ALPHA), pbrShader ? TexMap(mat, W3D_MAP_EMISSION) : 0);
+            const unsigned ids[5] = { nId, pbrShader ? TexMap(mat, W3D_MAP_ROUGHNESS) : 0, pbrShader ? TexMap(mat, W3D_MAP_METALLIC) : 0,
+                                      TexMap(mat, W3D_MAP_ALPHA), pbrShader ? TexMap(mat, W3D_MAP_EMISSION) : 0 };
+            const bool inShader = gfx::MaterialMaps(ids[0], ids[1], ids[2], ids[3], ids[4]);
+            // EL FILTRADO y el REPETIR del material valen para TODAS sus texturas: la base, las capas, la B y tambien estos
+            // mapas (antes quedaban con el filtro de cuando se subieron: destildar "Filtrado" no pixelaba la rugosidad). Son
+            // parametros del objeto textura: se ponen aca, antes de que el backend los ate en sus unidades al dibujar (la
+            // unidad 0 la vuelve a atar la textura base mas abajo)
+            if (inShader)
+                for (int k = 0; k < 5; k++) {
+                    if (!ids[k]) continue;
+                    gfx::BindTexture(ids[k]);
+                    gfx::TexFilter(!gfx::PixelatedGlobal() && mat->filtered);
+                    gfx::TexWrap(mat->repeat);
+                }
             // (leen la UV de la malla: con un mapa y sin textura base, el array igual va prendido)
             if (inShader && uv && (nId || TexMap(mat, W3D_MAP_ALPHA) || TexMap(mat, W3D_MAP_ROUGHNESS) ||
                                    TexMap(mat, W3D_MAP_METALLIC) || TexMap(mat, W3D_MAP_EMISSION)))
@@ -1936,7 +1953,7 @@ void Mesh::RawPart(int part, bool withMaterial) {
     for (size_t g = g0; g < g1; g++) {
         const MaterialGroup& grp = materialsGroup[g];
         if (grp.indicesDrawnCount <= 0) continue;
-        if (withMaterial && grp.material) ApplyMaterial(grp.material, !w3dRenderNoLight, w3dRenderSolid);
+        if (withMaterial && grp.material) ApplyMaterial(grp.material, !w3dRenderNoLight && !gPaintUnlit, w3dRenderSolid);
         if (rawVBO) gfx::DrawTrianglesVBO(grp.indicesDrawnCount, grp.startDrawn);
         else          gfx::DrawTriangles(grp.indicesDrawnCount, &faces[grp.startDrawn]);
     }
@@ -1955,7 +1972,7 @@ void Mesh::RawRange(int first, int last, bool withMaterial) {
         const int a = grp.startDrawn > i0 ? grp.startDrawn : i0;
         const int b = (grp.startDrawn + grp.indicesDrawnCount) < i1 ? (grp.startDrawn + grp.indicesDrawnCount) : i1;
         if (b <= a) continue;
-        if (grp.material) ApplyMaterial(grp.material, !w3dRenderNoLight, w3dRenderSolid);
+        if (grp.material) ApplyMaterial(grp.material, !w3dRenderNoLight && !gPaintUnlit, w3dRenderSolid);
         if (rawVBO) gfx::DrawTrianglesVBO(b - a, a);
         else          gfx::DrawTriangles(b - a, &faces[a]);
     }
@@ -2160,7 +2177,24 @@ static void IndirectLightVertices(Mesh* m, const Material* mat, const GLfloat* p
     }
 }
 
+// LA MALLA QUE SE PINTA se ve CON SU TEXTURA aunque la vista este en Solido o en Alambre (pedido del duenio: "dibujo y no
+// veo los cambios"). En Solido, como la Vista Material (la misma luz de frente); en Alambre, sin luz (los colores tal
+// cual, como el editor UV). Lo demas de la escena sigue en el modo de la vista. Los flags globales vuelven al salir
+struct PaintedMeshView {
+    bool on, solid, wire;
+    explicit PaintedMeshView(const Object* o) : on(false), solid(w3dRenderSolid), wire(w3dRenderWireframe) {
+        if (InteractionMode != TexturePaint || o != ActiveObj || (!w3dRenderSolid && !w3dRenderWireframe)) return;
+        on = true;
+        // (NO w3dRenderNoLight: ese es el pase plano BLANCO del ZBuffer, y la textura no se veia)
+        if (w3dRenderWireframe) gPaintUnlit = true;
+        w3dRenderSolid = false; w3dRenderWireframe = false;
+    }
+    ~PaintedMeshView() { if (on) { w3dRenderSolid = solid; w3dRenderWireframe = wire; gPaintUnlit = false; } }
+private:
+    PaintedMeshView(const PaintedMeshView&); PaintedMeshView& operator=(const PaintedMeshView&);
+};
 void Mesh::RenderObject() {
+    PaintedMeshView paintedView(this);
     // la dibuja una rutina (ver onlyRoutine en Mesh.h); en el pase de un espejo, el reflejo de su pose
     if (onlyRoutine) { if (w3dReflecting) RenderOnlyRoutineReflection(); return; }
     // en el render FINAL un objeto no-renderizable no sale (en el viewport si)
@@ -2415,6 +2449,32 @@ void Mesh::RenderObject() {
         gfx::ColorPointer4ub(&weightPaintColor[0]);
         gfx::VertexPointer3f(0, posBuf);
         gfx::DrawTriangles(facesSize, faces);
+        // EL ESPEJO (modificador Mirror): la mitad espejada tambien se ve, con los mismos pesos (es la base reflejada en su
+        // plano). Antes, al entrar a pintar pesos, la malla quedaba por la mitad. Cada combinacion de ejes es una copia (X,
+        // Y, Z, XY, ...), desde el origen del objeto o del de su TARGET.
+        for (size_t mi = 0; mi < modifiers.size(); mi++) {
+            const Modifier* md = modifiers[mi];
+            if (!md || md->type != ModifierType::Mirror || !md->showViewport) continue;
+            const int axes = (md->axisX ? 1 : 0) | (md->axisY ? 2 : 0) | (md->axisZ ? 4 : 0);
+            if (!axes) continue;
+            Matrix4 T; T.Identity(); bool hasT = false;
+            if (md->target) {   // el plano del espejo: el del target, en el espacio de la malla
+                Matrix4 W, TW, Wi; GetWorldMatrix(W); md->target->GetWorldMatrix(TW);
+                if (Matrix4::InvertAffine(W, Wi)) { T = Wi * TW; hasT = true; }
+            }
+            Matrix4 Ti; if (hasT && !Matrix4::InvertAffine(T, Ti)) hasT = false;
+            gfx::Disable(gfx::CullFace);   // (reflejada, la cara de adelante queda al reves)
+            for (int combo = 1; combo < 8; combo++) {
+                if ((combo & axes) != combo) continue;
+                Matrix4 S; S.Identity();
+                if (combo & 1) S.m[0] = -1.0f; if (combo & 2) S.m[5] = -1.0f; if (combo & 4) S.m[10] = -1.0f;
+                const Matrix4 M = hasT ? (T * S * Ti) : S;
+                gfx::PushMatrix(); gfx::MultMatrix(M.m);
+                gfx::DrawTriangles(facesSize, faces);
+                gfx::PopMatrix();
+            }
+            gfx::Enable(gfx::CullFace);
+        }
         gfx::DisableArray(gfx::ColorArray);
         gfx::Invalidate();
         return;
@@ -2544,6 +2604,10 @@ void Mesh::RenderObject() {
             // en wireframe NO hay relleno que tape el fondo: el overlay de edicion
             // (lineas con vertex color + vertices) se ve entero (todos los puntos).
             // sin overlays (limpieza de pantalla) cae al wireframe plano de abajo.
+            // LA VISTA PREVIA DE LOS MODIFICADORES (el otro lado del Mirror, el Subdivision, el Array...): en Solido se
+            // ve su relleno debajo de la jaula, pero en alambre no hay relleno y solo quedaba la jaula editable (la mitad
+            // del Mirror desaparecia al pasar a Modo Edicion). Sus aristas de poligono, en el gris del alambre, debajo
+            if (genValid && genVertex && !genBordersBuf.empty()) RenderBorders(gRenderColors[RC_wireframe], 1.0f, false);
             RenderEditOverlay();
         } else {
         int cid = !select ? RC_wireframe
@@ -2583,7 +2647,7 @@ void Mesh::RenderObject() {
         // es siempre el mismo -> una vez). Solid = material por defecto sin
         // texturas; ZBuffer = sin luz (solo profundidad).
         const bool solid     = w3dRenderSolid;
-        const bool withLight = !w3dRenderNoLight;
+        const bool withLight = !w3dRenderNoLight && !gPaintUnlit;
         Material* last = NULL;
         bool nmReady = false; // los nmColors (L en tangent-space) se calculan UNA vez por frame
         // SELECCION de una malla NO EDITABLE: sin edges no hay contorno -> tinte verde ~25%
@@ -3245,6 +3309,10 @@ void Mesh::RenderBorders(const float* color, float width, bool pushBack) {
     // (no un wireframe encima). Con perspectiva la profundidad se agolpa cerca de 1.0, asi que 0.0008 no alcanzaba
     // para objetos lejanos (los bordes interiores traspasaban = "delante"). 0.02 los tapa bien en todo el rango.
     if (pushBack) gfx::DepthRange(0.02f, 1.0f);
+    // el contorno ESCRIBE su profundidad: los pases de la malla pueden terminar sin escribir z (los de la misma superficie,
+    // DepthEqual) y el contorno heredaba eso; lo que se dibujaba despues (una imagen de REFERENCIA detras del objeto) lo
+    // tapaba y el verde de la seleccion no se veia contra la imagen
+    if (pushBack) gfx::DepthMask(true);
 
     gfx::VertexPointer3f(0, &buf[0]);
     gfx::DrawLines((int)(buf.size()/3));

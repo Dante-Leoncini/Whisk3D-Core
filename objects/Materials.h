@@ -118,9 +118,12 @@ enum W3dMatMap {
     W3D_MAP_ROUGHNESS,     // numero: rtRoughness; textura: su R (0 = espejo, 1 = mate)
     W3D_MAP_METALLIC,      // numero: rtMetallic; textura: su R
     W3D_MAP_ALPHA,         // numero: diffuse[3]; textura: su R (o su alfa si es RGBA)
+    // (los de abajo los lee solo el TRAZADO DE RAYOS: el render de GL usa su numero aunque la fila tenga una textura)
+    W3D_MAP_TRANSMISSION,  // numero: transmission; textura: su R (0 = opaco, 1 = todo vidrio)
+    W3D_MAP_IOR,           // numero: ior; textura: IOR = 1 + 2 x su R (0 = 1 sin refraccion, 0.165 = 1.33 agua, 0.25 = 1.5 vidrio)
     W3D_MAPS
 };
-const char* W3dMatMapKey(int map);            // "base", "normal", "emision", "rugosidad", "metalico", "alfa"
+const char* W3dMatMapKey(int map);            // "base", "normal", "emission", "roughness", "metallic", "alpha", "transmission", "ior"
 int         W3dMatMapByKey(const std::string& c);  // -1 = no es un mapa
 class Material {
     public:
@@ -233,8 +236,8 @@ class Material {
         Texture* texture;
         std::vector<TexLayer> layers; // capas de textura EXTRA encima de 'texture' (multi-pass)
         // ---- LOS MAPAS (W3dMatMap): BASE y NORMAL son 'texture' y 'normalTexture'; el resto, mapTex ----
-        Texture* mapTex[W3D_MAPS];         // EMISION..ALFA (las de BASE y NORMAL quedan NULL aca)
-        bool     mapWithTexture[W3D_MAPS]; // EMISION..ALFA: true = la textura; false = el NUMERO (default)
+        Texture* mapTex[W3D_MAPS];         // EMISION..IOR (las de BASE y NORMAL quedan NULL aca)
+        bool     mapWithTexture[W3D_MAPS]; // EMISION..IOR: true = la textura; false = el NUMERO (default)
         int      uvMap[W3D_MAPS];          // la capa UV de la malla con la que se lee cada mapa (0 = la primera: "UV 1")
         float    ior;                      // indice de refraccion (trazado de rayos): 1 = nada, 1.33 = agua, 1.5 = vidrio
         // TRANSMISION (trazado de rayos) 0..1: cuanto de la superficie es VIDRIO (deja pasar la luz doblada por el IOR).

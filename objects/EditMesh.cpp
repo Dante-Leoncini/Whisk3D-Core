@@ -13,6 +13,7 @@
 #include <string>
 #include <string.h>              // memcmp (re-anclaje de sharp/seam por posicion)
 #include <utility>
+float g_editPointPx = 6.0f;   // (ver EditMesh.h: lo pone el editor con la escala de su UI)
 
 EditMesh::EditMesh() { src = NULL; activeIdx = -1; syncedGeomVersion = 0; numHidden = 0; }
 
@@ -482,13 +483,13 @@ void EditMesh::Render() {
     if (mode == SelVertex && nVerts > 0 && vp && vc) {
         gfx::VertexPointer3f(0, vp);
         gfx::ColorPointer4ub(vc);
-        gfx::PointSize(6.0f);
+        gfx::PointSize(g_editPointPx);
         gfx::DrawPoints(nVerts);
         gfx::PointSize(1.0f);
     } else if (mode == SelFace && nFaces > 0 && fp && fc) {
         gfx::VertexPointer3f(0, fp);
         gfx::ColorPointer4ub(fc);
-        gfx::PointSize(6.0f);
+        gfx::PointSize(g_editPointPx);
         gfx::DrawPoints(nFaces);
         gfx::PointSize(1.0f);
     }

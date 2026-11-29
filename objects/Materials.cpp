@@ -114,7 +114,7 @@ Material::Material(const std::string& newName, bool MaterialDefaultFlag, bool Ha
 
 Material::~Material() {}
 
-static const char* const kMapKeys[W3D_MAPS] = { "base", "normal", "emission", "roughness", "metallic", "alpha" };
+static const char* const kMapKeys[W3D_MAPS] = { "base", "normal", "emission", "roughness", "metallic", "alpha", "transmission", "ior" };
 const char* W3dMatMapKey(int m) { return (m >= 0 && m < W3D_MAPS) ? kMapKeys[m] : ""; }
 int W3dMatMapByKey(const std::string& c) {
     for (int k = 0; k < W3D_MAPS; k++) if (c == kMapKeys[k]) return k;

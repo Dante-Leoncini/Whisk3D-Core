@@ -7,6 +7,7 @@
 #include "objects/MeshFlows.h"    // step(): los nombres de las primitivas
 #include <time.h>                 // clockMs sin el perfilador: clock()
 #include <ctype.h>   // setMemory / memoria: las memorias que leen las rutinas
+#include <string.h>  // strcmp (setMaterial / getMaterial)
 #include "script/BindsGame.h"
 #include "script/W3dScript.h"          // W3dScriptParamObject
 #include "animation/Animation.h"       // g_activeCameraHook (setActiveCamera)
@@ -661,6 +662,53 @@ static int LSetEmissionStrength(lua_State* L) {
 static int LEmissionStrength(lua_State* L) {
     const Material* mt = FindMaterialByName(luaL_checkstring(L, 1));
     lua_pushnumber(L, mt ? mt->emissionStrength : 1.0);
+    return 1;
+}
+// ---- LOS VALORES DE UN MATERIAL (por nombre): setMaterial(material, propiedad, valor) / getMaterial(material, propiedad).
+//      Son los MISMOS canales que anima la linea de tiempo (animation/Animation.h, AnimMat*): lo que Lua cambia, una curva
+//      tambien lo puede mover. Numeros: "ior" (1..3), "transmission" (0..1), "alphaTest" (0..1, 0 = sin recorte),
+//      "roughness", "metallic", "alpha" (0..1), "emissionStrength", "lineWidth" (px, >= 1). Tildes (true / false, o 1 / 0):
+//      "lighting", "indirectLight", "vertexColor", "filtering", "repeat", "reflection", "lines", "culling", "ssr".
+//      setMaterial devuelve false si el material o la propiedad no existen; getMaterial, nil ----
+struct MatLuaProp { const char* name; int prop; int comp; float lo, hi; };
+static const MatLuaProp kMatLuaProps[] = {
+    { "ior", AnimMatIOR, AnimX, 1.0f, 3.0f },                { "transmission", AnimMatTransmission, AnimX, 0.0f, 1.0f },
+    { "alphaTest", AnimMatAlphaTest, AnimX, 0.0f, 1.0f },    { "roughness", AnimMatRoughness, AnimX, 0.0f, 1.0f },
+    { "metallic", AnimMatMetallic, AnimX, 0.0f, 1.0f },      { "alpha", AnimMatAlpha, AnimX, 0.0f, 1.0f },
+    { "emissionStrength", AnimMatEmitStrength, AnimX, 0.0f, 1e9f }, { "lineWidth", AnimMatLineWidth, AnimX, 1.0f, 64.0f },
+    { "lighting", AnimMatFlag, AnimMatFlagLighting, 0, 1 },  { "indirectLight", AnimMatFlag, AnimMatFlagLightIndirect, 0, 1 },
+    { "vertexColor", AnimMatFlag, AnimMatFlagVertexColor, 0, 1 }, { "filtering", AnimMatFlag, AnimMatFlagFiltered, 0, 1 },
+    { "repeat", AnimMatFlag, AnimMatFlagRepeat, 0, 1 },      { "reflection", AnimMatFlag, AnimMatFlagReflection, 0, 1 },
+    { "lines", AnimMatFlag, AnimMatFlagLines, 0, 1 },        { "culling", AnimMatFlag, AnimMatFlagCulling, 0, 1 },
+    { "ssr", AnimMatFlag, AnimMatFlagSSR, 0, 1 } };
+static const MatLuaProp* MatLuaPropFind(const char* n) {
+    if (!n) return NULL;
+    for (size_t i = 0; i < sizeof(kMatLuaProps) / sizeof(kMatLuaProps[0]); i++)
+        if (strcmp(kMatLuaProps[i].name, n) == 0) return &kMatLuaProps[i];
+    return NULL;
+}
+static int LSetMaterial(lua_State* L) {
+    Material* mt = FindMaterialByName(luaL_checkstring(L, 1));
+    const MatLuaProp* p = MatLuaPropFind(luaL_checkstring(L, 2));
+    if (!mt || !p) { lua_pushboolean(L, 0); return 1; }
+    float v;
+    if (p->prop == AnimMatFlag) v = (lua_isboolean(L, 3) ? lua_toboolean(L, 3) != 0 : luaL_optnumber(L, 3, 0.0) != 0.0) ? 1.0f : 0.0f;
+    else {
+        v = (float)luaL_checknumber(L, 3);
+        if (v < p->lo) v = p->lo;
+        if (v > p->hi) v = p->hi;
+    }
+    if (W3dMatChannelGet(mt, p->prop, p->comp) != v) { W3dMatChannelSet(mt, p->prop, p->comp, v); g_redraw = true; }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+static int LGetMaterial(lua_State* L) {
+    const Material* mt = FindMaterialByName(luaL_checkstring(L, 1));
+    const MatLuaProp* p = MatLuaPropFind(luaL_checkstring(L, 2));
+    if (!mt || !p) { lua_pushnil(L); return 1; }
+    const float v = W3dMatChannelGet(mt, p->prop, p->comp);
+    if (p->prop == AnimMatFlag) lua_pushboolean(L, v >= 0.5f);
+    else lua_pushnumber(L, v);
     return 1;
 }
 // setFlipbook(objeto, cuadros, fps [, cols [, filas [, desfase [, ancho, alto, u0, v0]]]]):
@@ -1865,6 +1913,8 @@ void BindsGameRegister(void* Lv) {
     lua_pushcfunction(L, LMixTexture);    lua_setglobal(L, "getTextureMix");
     lua_pushcfunction(L, LSetEmissionStrength); lua_setglobal(L, "setEmissionStrength");  // fuerza de la emision
     lua_pushcfunction(L, LEmissionStrength);    lua_setglobal(L, "getEmissionStrength");
+    lua_pushcfunction(L, LSetMaterial); lua_setglobal(L, "setMaterial");   // los numeros y los tildes de un material
+    lua_pushcfunction(L, LGetMaterial); lua_setglobal(L, "getMaterial");
     lua_pushcfunction(L, LSetOpacity); lua_setglobal(L, "setOpacity");
     lua_pushcfunction(L, LSetTint);    lua_setglobal(L, "setTint");
     lua_pushcfunction(L, LSetRot2D);    lua_setglobal(L, "setRot2D");

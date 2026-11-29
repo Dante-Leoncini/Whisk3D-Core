@@ -189,6 +189,7 @@ static void Load(const PolyMesh& M, int forcedMat, std::vector<Poly>& out) {
 // WeldPolyByPos). Dos corners seguidos en el mismo lugar se funden en uno.
 static void Unload(const std::vector<Poly>& polys, PolyMesh& out) {
     out.P.clear(); out.F.clear(); out.Fmat.clear(); out.Fsmooth.clear(); out.Fuv.clear(); out.Fcol.clear(); out.E.clear();
+    out.Fsrc.clear();   // (las caras que corta el Boolean no guardan de cual vienen: -1)
     std::map<std::string, int> pool;
     for (size_t i = 0; i < polys.size(); i++) {
         const Poly& p = polys[i];

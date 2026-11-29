@@ -136,7 +136,10 @@ static void ImageFrame(const float* c) {
     w3dEngine::TexCoordPointer2f(12, L);   // (ver la nota del dibujo de las formas)
     w3dEngine::DrawLines(8);
 }
-static void RenderImage(const Empty* o) {
+bool g_emptyImagesPrePass = false;
+// (g_w3dRefImagesAfterClearHook vive en Routine.cpp, que la llama: un juego 2D compila las rutinas y no este archivo)
+// quad = dibujar la imagen; frame = dibujar el marco (elegida, o sin imagen)
+static void RenderImage(const Empty* o, bool quad = true, bool frame = true) {
     float c[12]; o->ImageCorners(c);
     Texture* t = o->ImageAlive();
     const GLboolean lightWas = w3dEngine::IsEnabled(w3dEngine::Lighting);
@@ -146,7 +149,7 @@ static void RenderImage(const Empty* o) {
     w3dEngine::DisableArray(w3dEngine::NormalArray);
     w3dEngine::DisableArray(w3dEngine::ColorArray);
     w3dEngine::Disable(w3dEngine::CullFace);   // (se ve de los dos lados)
-    if (t && t->iID) {
+    if (quad && t && t->iID) {
         // la imagen tal cual (sin luz): lo que se calca tiene que verse fiel
         static const GLfloat uv[8] = { 0, 1,  1, 1,  0, 0,  1, 0 };
         static const MeshIndex idx[6] = { 0, 1, 2,  2, 1, 3 };
@@ -156,15 +159,21 @@ static void RenderImage(const Empty* o) {
         w3dEngine::EnableArray(w3dEngine::TexCoordArray);
         w3dEngine::TexCoordPointer2f(0, uv);
         w3dEngine::Enable(w3dEngine::Blend); w3dEngine::BlendAlpha();
-        w3dEngine::DepthMask(a >= 0.999f);   // (transparente: no tapa lo de atras)
+        // (transparente: no tapa lo de atras. En la pasada de las referencias, ninguna escribe z: van detras de todo)
+        w3dEngine::DepthMask(a >= 0.999f && !g_emptyImagesPrePass);
+        // la imagen va un poco ATRAS en profundidad (mas que el contorno de seleccion, que se empuja 0.02 para que solo se
+        // vea la silueta, Mesh::RenderBorders): sin esto, con la referencia justo detras del modelo, su profundidad le
+        // ganaba al contorno empujado y el borde verde del objeto elegido no se veia contra la imagen
+        w3dEngine::DepthRange(0.04f, 1.0f);
         w3dEngine::Color4f(1, 1, 1, a);
         w3dEngine::VertexPointer3f(0, c);
         w3dEngine::DrawTriangles(6, idx);
+        w3dEngine::DepthRange(0.0f, 1.0f);
         w3dEngine::DepthMask(true);
         w3dEngine::Disable(w3dEngine::Blend);
     }
     // el MARCO: elegida (en el color de la seleccion) o sin imagen (gris, para ver donde va)
-    if (o->select || !t || !t->iID) {
+    if (frame && (o->select || !t || !t->iID)) {
         w3dEngine::Disable(w3dEngine::Texture2D);
         if (o->select) { const float* k = gRenderColors[(o == ActiveObj) ? RC_selActive : RC_selInactive]; w3dEngine::Color4f(k[0], k[1], k[2], 1.0f); }
         else w3dEngine::Color4f(0.85f, 0.85f, 0.85f, 1.0f);
@@ -178,7 +187,8 @@ static void RenderImage(const Empty* o) {
 
 void Empty::RenderObject() {
     if (!g_showEmpty) return; // oculto por el toggle "Empty" del menu de overlays
-    if (shape == EmptyImage) { RenderImage(this); return; }
+    // (con la pasada de las referencias, la imagen ya se dibujo detras de todo: aca queda el marco)
+    if (shape == EmptyImage) { RenderImage(this, !g_emptyImagesPrePass, true); return; }
     static std::vector<GLfloat> v;
     BuildShape(v, shape);
     ToInternal(v, rotDrawing, (drawingSize > 0.0f) ? drawingSize : 1.0f);
@@ -200,4 +210,27 @@ void Empty::RenderObject() {
     w3dEngine::DrawLines((int)(v.size() / 3));
     w3dEngine::EnableArray(w3dEngine::NormalArray);
     if (lightWas) w3dEngine::Enable(w3dEngine::Lighting);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+//  LA PASADA DE LAS REFERENCIAS (ver Empty.h): cada Vacio con imagen visible, con su matriz de mundo, antes que la escena
+// ---------------------------------------------------------------------------------------------------------------
+static void EmptyImagesRec(Object* o) {
+    if (!o || !o->visible) return;
+    if (g_localViewActive && W3dViewLocalHidden(o)) return;
+    if (o->getType() == ObjectType::empty && ((Empty*)o)->shape == EmptyImage && ((Empty*)o)->ImageAlive()) {
+        Matrix4 W; o->GetWorldMatrix(W);
+        w3dEngine::PushMatrix();
+        w3dEngine::MultMatrix(W.m);
+        RenderImage((Empty*)o, true, false);
+        w3dEngine::PopMatrix();
+    }
+    for (size_t i = 0; i < o->Childrens.size(); i++) EmptyImagesRec(o->Childrens[i]);
+}
+void W3dEmptyImagesPrePass(Object* root) {
+    if (!root || !g_showEmpty) return;
+    const bool prev = g_emptyImagesPrePass;
+    g_emptyImagesPrePass = true;   // (ninguna escribe z)
+    EmptyImagesRec(root);
+    g_emptyImagesPrePass = prev;
 }

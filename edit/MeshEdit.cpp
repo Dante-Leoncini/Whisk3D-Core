@@ -3227,6 +3227,7 @@ void Mesh::FreeMeshModified() {
     delete[] genVertex; delete[] genNormals; delete[] genUV; delete[] genColor; delete[] genFaces;
     genVertex=NULL; genNormals=NULL; genUV=NULL; genColor=NULL; genFaces=NULL;
     genVertexSize=0; genFacesSize=0; genMaterialsGroup.clear(); genBordersBuf.clear(); genLinesIdx.clear(); genValid=false;
+    genTriSrc.clear();
     delete[] genChromeExpPos; delete[] genChromeExpUV; genChromeExpPos=NULL; genChromeExpUV=NULL; genChromeCount=0; genChromeValid=false; // el reflejo gen se recalcula
 }
 
@@ -3340,7 +3341,9 @@ void BuildPolyMesh(Mesh* m, PolyMesh& W) {
           while (f2.size() > 1 && f2.back() == f2.front()) { f2.pop_back(); u2.resize(u2.size()-2); c2.resize(c2.size()-4); }
           face.swap(f2); uv.swap(u2); col.swap(c2); }
         if (face.size()<3) continue;
+        PolySrcFit(W);
         W.F.push_back(face); W.Fmat.push_back(m->faces3d[f].mat); W.Fsmooth.push_back(m->faces3d[f].smooth); W.Fuv.push_back(uv); W.Fcol.push_back(col);
+        W.Fsrc.push_back((int)f);   // (la cara de la malla de donde sale)
     }
     // aristas topologicas (perfil del Screw): de las caras + los bordes SUELTOS (un perfil de botella suele ser
     // una cadena de aristas sueltas sin caras). Deduplicadas por vert topologico.
@@ -3401,7 +3404,7 @@ static void SubdivideLevel(PolyMesh& W, bool simple) {
             int eN=eid[std::make_pair(vi<vnext?vi:vnext, vi<vnext?vnext:vi)];
             int eP=eid[std::make_pair(vprev<vi?vprev:vi, vprev<vi?vi:vprev)];
             std::vector<int> q; q.push_back(vi); q.push_back(baseE+eN); q.push_back(baseF+f); q.push_back(baseE+eP);
-            out.F.push_back(q); out.Fmat.push_back(W.Fmat[f]); out.Fsmooth.push_back(PolySmoothOf(W, f));
+            out.F.push_back(q); out.Fmat.push_back(W.Fmat[f]); out.Fsmooth.push_back(PolySmoothOf(W, f)); out.Fsrc.push_back(PolySrcOf(W, f));
             std::vector<float> qu; std::vector<unsigned char> qc;
             // V (corner i)
             qu.push_back(W.Fuv[f][i*2]); qu.push_back(W.Fuv[f][i*2+1]); for(int z=0;z<4;z++) qc.push_back(W.Fcol[f][i*4+z]);
@@ -3417,6 +3420,7 @@ static void SubdivideLevel(PolyMesh& W, bool simple) {
         }
     }
     W.P.swap(out.P); W.F.swap(out.F); W.Fmat.swap(out.Fmat); W.Fsmooth.swap(out.Fsmooth); W.Fuv.swap(out.Fuv); W.Fcol.swap(out.Fcol);
+    W.Fsrc.swap(out.Fsrc);
 }
 
 // MIRROR sobre poligonos: refleja los verts a traves del plano (c,n) y agrega las caras reflejadas con winding
@@ -3428,11 +3432,13 @@ static void MirrorPoly(PolyMesh& W, const Vector3& c, const Vector3& n, bool mer
         if (merge && d>-mergeDist && d<mergeDist){ W.P[i]=W.P[i]-n*d; mir[i]=i; }
         else { mir[i]=(int)W.P.size(); W.P.push_back(W.P[i]-n*(2*d)); } }
     int nF=(int)W.F.size();
+    PolySrcFit(W);
     for (int f=0; f<nF; f++){ int m=(int)W.F[f].size();
         std::vector<int> nf; std::vector<float> nu; std::vector<unsigned char> nc;
         for (int i=m-1;i>=0;i--){ nf.push_back(mir[W.F[f][i]]); nu.push_back(W.Fuv[f][i*2]); nu.push_back(W.Fuv[f][i*2+1]);
             for(int z=0;z<4;z++) nc.push_back(W.Fcol[f][i*4+z]); }
         W.F.push_back(nf); W.Fmat.push_back(W.Fmat[f]); W.Fsmooth.push_back(PolySmoothOf(W, f)); W.Fuv.push_back(nu); W.Fcol.push_back(nc);
+        W.Fsrc.push_back(PolySrcOf(W, f));   // (el reflejo es de la MISMA cara)
     }
 }
 
@@ -3453,7 +3459,7 @@ static void WeldPolyByPos(PolyMesh& W){
     for (int i=0;i<nP;i++){ int q[3]={ (int)floorf(W.P[i].x*10000.0f+0.5f),(int)floorf(W.P[i].y*10000.0f+0.5f),(int)floorf(W.P[i].z*10000.0f+0.5f) };
         std::string k((const char*)q,sizeof(q)); std::map<std::string,int>::iterator it=mp.find(k);
         if (it!=mp.end()) remap[i]=it->second; else { remap[i]=(int)np.size(); mp[k]=remap[i]; np.push_back(W.P[i]); } }
-    std::vector<std::vector<int> > nf; std::vector<int> nfm, nfs; std::vector<std::vector<float> > nfu; std::vector<std::vector<unsigned char> > nfc;
+    std::vector<std::vector<int> > nf; std::vector<int> nfm, nfs, nfsrc; std::vector<std::vector<float> > nfu; std::vector<std::vector<unsigned char> > nfc;
     for (size_t f=0;f<W.F.size();f++){ int m=(int)W.F[f].size();
         std::vector<int> r; std::vector<float> ru; std::vector<unsigned char> rc;
         for (int c=0;c<m;c++){ int v=remap[W.F[f][c]]; if(!r.empty() && r.back()==v) continue; // corner colapsado
@@ -3461,8 +3467,8 @@ static void WeldPolyByPos(PolyMesh& W){
             rc.push_back(W.Fcol[f][c*4]);rc.push_back(W.Fcol[f][c*4+1]);rc.push_back(W.Fcol[f][c*4+2]);rc.push_back(W.Fcol[f][c*4+3]); }
         if (r.size()>=2 && r.front()==r.back()){ r.pop_back(); ru.pop_back();ru.pop_back(); for(int k=0;k<4;k++) rc.pop_back(); }
         if (r.size()<3) continue;
-        nf.push_back(r); nfm.push_back(W.Fmat[f]); nfs.push_back(PolySmoothOf(W, f)); nfu.push_back(ru); nfc.push_back(rc); }
-    W.P.swap(np); W.F.swap(nf); W.Fmat.swap(nfm); W.Fsmooth.swap(nfs); W.Fuv.swap(nfu); W.Fcol.swap(nfc);
+        nf.push_back(r); nfm.push_back(W.Fmat[f]); nfs.push_back(PolySmoothOf(W, f)); nfu.push_back(ru); nfc.push_back(rc); nfsrc.push_back(PolySrcOf(W, f)); }
+    W.P.swap(np); W.F.swap(nf); W.Fmat.swap(nfm); W.Fsmooth.swap(nfs); W.Fuv.swap(nfu); W.Fcol.swap(nfc); W.Fsrc.swap(nfsrc);
 }
 
 // SCREW: barre el perfil (aristas W.E) alrededor del eje. Copia el perfil 'steps' veces girando 'angleDeg' del
@@ -3510,15 +3516,17 @@ static void ScrewPoly(PolyMesh& W, int axis, float angleDeg, float height, int s
             else      { for (int i=3;i>=0;i--){ q.push_back(qi[i]); qu.push_back(qU[i]); qu.push_back(qV[i]); } }
             // las caras que barre el Screw llevan SU shading (el lathe redondito): las que ya estaban
             // conservan el suyo mas abajo. Antes esto suavizaba la malla ENTERA (outSmooth).
-            out.F.push_back(q); out.Fmat.push_back(W.Emat); out.Fsmooth.push_back(smooth ? 1 : -1); out.Fuv.push_back(qu);
+            out.F.push_back(q); out.Fmat.push_back(W.Emat); out.Fsmooth.push_back(smooth ? 1 : -1); out.Fuv.push_back(qu); out.Fsrc.push_back(-1);
             std::vector<unsigned char> qc(16,255); out.Fcol.push_back(qc);
         }
     }
     // caras del perfil duplicadas en cada copia (si el perfil tiene caras)
     for (int s=0; s<copies; s++){ int base=s*nP;
         for (size_t f=0;f<W.F.size();f++){ std::vector<int> nf; for(size_t c=0;c<W.F[f].size();c++) nf.push_back(base+W.F[f][c]);
-            out.F.push_back(nf); out.Fmat.push_back(W.Fmat[f]); out.Fsmooth.push_back(PolySmoothOf(W, f)); out.Fuv.push_back(W.Fuv[f]); out.Fcol.push_back(W.Fcol[f]); } }
+            out.F.push_back(nf); out.Fmat.push_back(W.Fmat[f]); out.Fsmooth.push_back(PolySmoothOf(W, f)); out.Fuv.push_back(W.Fuv[f]); out.Fcol.push_back(W.Fcol[f]);
+            out.Fsrc.push_back(PolySrcOf(W, f)); } }
     W.P.swap(out.P); W.F.swap(out.F); W.Fmat.swap(out.Fmat); W.Fsmooth.swap(out.Fsmooth); W.Fuv.swap(out.Fuv); W.Fcol.swap(out.Fcol); W.E.clear();
+    W.Fsrc.swap(out.Fsrc);
     if (merge) WeldPolyByPos(W); // suelda polos + costura del torno 360
 }
 
@@ -3534,7 +3542,7 @@ static void WeldPolyDist(PolyMesh& W, float dist) {
         if (it != mp.end()) remap[i] = it->second; else { remap[i] = (int)np.size(); mp[k] = remap[i]; np.push_back(W.P[i]); }
     }
     for (int i = 0; i < nP; i++) np[(size_t)remap[i]] = W.P[i];   // (cualquiera de los del grupo: estan a menos de 'dist')
-    std::vector<std::vector<int> > nf; std::vector<int> nfm, nfs; std::vector<std::vector<float> > nfu; std::vector<std::vector<unsigned char> > nfc;
+    std::vector<std::vector<int> > nf; std::vector<int> nfm, nfs, nfsrc; std::vector<std::vector<float> > nfu; std::vector<std::vector<unsigned char> > nfc;
     for (size_t f = 0; f < W.F.size(); f++) { const int m = (int)W.F[f].size();
         std::vector<int> r; std::vector<float> ru; std::vector<unsigned char> rc;
         for (int c = 0; c < m; c++) { const int v = remap[W.F[f][c]]; if (!r.empty() && r.back() == v) continue;
@@ -3542,10 +3550,10 @@ static void WeldPolyDist(PolyMesh& W, float dist) {
             for (int k = 0; k < 4; k++) rc.push_back(W.Fcol[f][c*4+k]); }
         if (r.size() >= 2 && r.front() == r.back()) { r.pop_back(); ru.pop_back(); ru.pop_back(); for (int k = 0; k < 4; k++) rc.pop_back(); }
         if (r.size() < 3) continue;
-        nf.push_back(r); nfm.push_back(W.Fmat[f]); nfs.push_back(PolySmoothOf(W, f)); nfu.push_back(ru); nfc.push_back(rc); }
+        nf.push_back(r); nfm.push_back(W.Fmat[f]); nfs.push_back(PolySmoothOf(W, f)); nfu.push_back(ru); nfc.push_back(rc); nfsrc.push_back(PolySrcOf(W, f)); }
     std::vector<std::pair<int,int> > ne;
     for (size_t e = 0; e < W.E.size(); e++) { const int a = remap[W.E[e].first], b = remap[W.E[e].second]; if (a != b) ne.push_back(std::make_pair(a, b)); }
-    W.P.swap(np); W.F.swap(nf); W.Fmat.swap(nfm); W.Fsmooth.swap(nfs); W.Fuv.swap(nfu); W.Fcol.swap(nfc); W.E.swap(ne);
+    W.P.swap(np); W.F.swap(nf); W.Fmat.swap(nfm); W.Fsmooth.swap(nfs); W.Fuv.swap(nfu); W.Fcol.swap(nfc); W.Fsrc.swap(nfsrc); W.E.swap(ne);
 }
 // ARRAY: 'count' copias; la copia k es C^k aplicada a la original (C = el desplazamiento de UNA copia)
 static void ArrayPoly(PolyMesh& W, int count, const Matrix4& C, bool merge, float mergeDist) {
@@ -3556,10 +3564,11 @@ static void ArrayPoly(PolyMesh& W, int count, const Matrix4& C, bool merge, floa
     for (int k = 1; k < count; k++) {
         const int base = k * nP;
         for (int i = 0; i < nP; i++) W.P.push_back(cur * W.P[(size_t)i]);
+        PolySrcFit(W);
         for (size_t f = 0; f < nF; f++) {
             std::vector<int> nf(W.F[f].size()); for (size_t c = 0; c < nf.size(); c++) nf[c] = base + W.F[f][c];
             W.F.push_back(nf); W.Fmat.push_back(W.Fmat[f]); W.Fsmooth.push_back(PolySmoothOf(W, f));
-            W.Fuv.push_back(W.Fuv[f]); W.Fcol.push_back(W.Fcol[f]);
+            W.Fuv.push_back(W.Fuv[f]); W.Fcol.push_back(W.Fcol[f]); W.Fsrc.push_back(PolySrcOf(W, f));
         }
         for (size_t e = 0; e < nE; e++) W.E.push_back(std::make_pair(base + W.E[e].first, base + W.E[e].second));
         cur = C * cur;
@@ -3582,6 +3591,33 @@ bool W3dStackGeneratesMesh(const Mesh* m) {
     const bool inEdit = ((const Object*)m == (const Object*)g_editMesh);
     for (size_t i = 0; i < m->modifiers.size(); i++)
         if (ModifierGeneratesMesh(m->modifiers[i], inEdit)) return true;
+    return false;
+}
+
+// el render a archivo tiene que REGENERAR esta malla? Si su stack sale distinto con los niveles del render (una
+// Subdivision con otro nivel de render, o que el visor de una GPU chica recorta a 1; un Screw con otros pasos) o si
+// sigue a OTRO objeto (el target del Mirror / Array / Boolean, que puede estar animado: el visor no lo sigue al
+// reproducir, el render a archivo si). Antes se regeneraban TODAS dos veces por cuadro: el piso de Marte con 1200
+// piedritas del Scatter tardaba 3 s por cuadro (2026-11-28). El Scatter lee sus fuentes con el nivel del visor
+bool W3dStackNeedsRender(const Mesh* m) {
+    if (!m) return false;
+    const bool inEdit = ((const Object*)m == (const Object*)g_editMesh);
+    for (size_t i = 0; i < m->modifiers.size(); i++) {
+        const Modifier* md = m->modifiers[i];
+        if (!ModifierGeneratesMesh(md, inEdit)) continue;
+        if (md->type == ModifierType::SubdivisionSurface) {
+            int v = (int)(md->subLevel + 0.5f), r = (int)(md->subRenderLevel + 0.5f);
+            if (v < 0) v = 0; if (v > 6) v = 6; if (r < 0) r = 0; if (r > 6) r = 6;   // (los topes del stack)
+            if (v != r || (v > 1 && W3dSmallGPU())) return true;
+        } else if (md->type == ModifierType::Screw) {
+            int v = (int)(md->screwSteps + 0.5f), r = (int)(md->screwRenderSteps + 0.5f);
+            if (v < 2) v = 2; if (v > 512) v = 512; if (r < 2) r = 2; if (r > 512) r = 512;
+            if (v != r) return true;
+        } else if ((md->type == ModifierType::Mirror || md->type == ModifierType::Array ||
+                    md->type == ModifierType::Boolean) && md->target && md->target != (const Object*)m) {
+            return true;
+        }
+    }
     return false;
 }
 
@@ -3763,7 +3799,8 @@ void W3dTriangulateFace(const float* pos, const std::vector<int>& idx, std::vect
 // poligono para que el Apply lo baje a faces3d.
 static void PolyARenderVerts(const PolyMesh& W, bool smooth,
         std::vector<GLfloat>& gvp, std::vector<GLbyte>& gvn, std::vector<GLfloat>& gvu, std::vector<GLubyte>& gvc,
-        std::vector<std::vector<int> >& poly, std::vector<int>& polyMat, std::vector<int>* polySmooth = NULL) {
+        std::vector<std::vector<int> >& poly, std::vector<int>& polyMat, std::vector<int>* polySmooth = NULL,
+        std::vector<int>* polySrc = NULL) {
     std::vector<char> isSmooth(W.F.size(), 0);
     for (size_t f=0; f<W.F.size(); f++){ const int fs = PolySmoothOf(W, f); isSmooth[f] = (fs >= 0) ? (fs != 0) : smooth; }
     std::vector<Vector3> faceN(W.F.size());
@@ -3795,6 +3832,7 @@ static void PolyARenderVerts(const PolyMesh& W, bool smooth,
             ci[c]=gi;
         }
         poly.push_back(ci); polyMat.push_back(W.Fmat[f]); if (polySmooth) polySmooth->push_back(PolySmoothOf(W, f));
+        if (polySrc) polySrc->push_back(PolySrcOf(W, f));
     }
 }
 
@@ -4281,14 +4319,14 @@ void Mesh::GenerateMeshModified() {
     const bool smooth = meshSmooth || outSmooth;
 
     std::vector<GLfloat> gvp; std::vector<GLbyte> gvn; std::vector<GLfloat> gvu; std::vector<GLubyte> gvc;
-    std::vector<std::vector<int> > poly; std::vector<int> polyMat, polySmooth;
-    PolyARenderVerts(W, smooth, gvp,gvn,gvu,gvc, poly, polyMat, &polySmooth);
+    std::vector<std::vector<int> > poly; std::vector<int> polyMat, polySmooth, polySrc;
+    PolyARenderVerts(W, smooth, gvp,gvn,gvu,gvc, poly, polyMat, &polySmooth, &polySrc);
     // triangular los poligonos (fan) para el render GL
-    std::vector<MeshIndex> tri; std::vector<int> triMat;
+    std::vector<MeshIndex> tri; std::vector<int> triMat, triSrc;
     for (size_t f=0; f<poly.size(); f++){ int m=(int)poly[f].size();
         const size_t prev = tri.size();
         W3dTriangulateFace(&gvp[0], poly[f], tri);                                 // abanico si es convexo, ear clipping si no
-        for (size_t t = prev; t < tri.size(); t += 3) triMat.push_back(polyMat[f]); }
+        for (size_t t = prev; t < tri.size(); t += 3) { triMat.push_back(polyMat[f]); triSrc.push_back(polySrc[f]); } }
     genVertexSize=(int)(gvp.size()/3);
     if (genVertexSize<=0 || tri.empty()){ genValid=false; return; }
     genVertex=new GLfloat[gvp.size()]; for(size_t k=0;k<gvp.size();k++) genVertex[k]=gvp[k];
@@ -4304,8 +4342,10 @@ void Mesh::GenerateMeshModified() {
         if (W.extraMats[k]) g.name = W.extraMats[k]->name;
         genMaterialsGroup.push_back(g);
     }
+    genTriSrc.clear(); genTriSrc.reserve(triMat.size());
     for (size_t g=0; g<genMaterialsGroup.size(); g++){ genMaterialsGroup[g].startDrawn=(int)vf2.size();
-        for (size_t t=0;t<triMat.size();t++) if (triMat[t]==(int)g){ vf2.push_back(tri[t*3]); vf2.push_back(tri[t*3+1]); vf2.push_back(tri[t*3+2]); }
+        for (size_t t=0;t<triMat.size();t++) if (triMat[t]==(int)g){ vf2.push_back(tri[t*3]); vf2.push_back(tri[t*3+1]); vf2.push_back(tri[t*3+2]);
+            genTriSrc.push_back(triSrc[t]); }
         genMaterialsGroup[g].indicesDrawnCount=(int)vf2.size()-genMaterialsGroup[g].startDrawn; }
     genFacesSize=(int)vf2.size();
     genFaces=new MeshIndex[vf2.size()]; for(size_t k=0;k<vf2.size();k++) genFaces[k]=vf2[k];

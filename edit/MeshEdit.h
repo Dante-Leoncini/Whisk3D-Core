@@ -60,6 +60,9 @@ int  W3dVisInfo(Mesh* m, int* activeCell, int* trisList, bool* sorted); // nCell
 // encendido en el viewport (en Edit Mode, ademas, en edit). La MISMA regla que usa el stack; la
 // carga del juego la usa para saber si una malla .w3db necesita sus bloques de edicion ya.
 bool W3dStackGeneratesMesh(const Mesh* m);
+// el render a archivo tiene que regenerar esta malla (con el nivel de render y de vuelta al del visor)? Solo si su
+// stack sale distinto con los niveles del render o sigue a otro objeto (ver MeshEdit.cpp)
+bool W3dStackNeedsRender(const Mesh* m);
 
 // LA MALLA COMO SE VE, en poligonos: su stack de modificadores corrido (niveles del viewport) o, sin stack, sus caras.
 // La usa el Scatter (modo unida) para sumar las copias de una fuente que tiene su propia Subdivision

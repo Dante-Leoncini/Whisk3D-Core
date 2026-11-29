@@ -88,6 +88,10 @@ int  W3dArmatureClipByName(const Armature* a, const std::string& name); // -1 = 
 // de las instancias los nombres se repiten (tres proxies del mismo marciano tienen tres "Marciano") y cada uno baila su
 // clip. (Pedido del duenio, 2026-11-28: "el gatito y los marcianos tienen que ser proxys de los assets")
 bool W3dSkeletonTrackIs(const std::string& track, const Object* a);
+// el cuadro del CLIP (con fraccion) que toca una tira (empieza en el cuadro 'start' de la escena, con su escala y sus
+// repeticiones: SceneAnimation::SkeletonTrack) en el cuadro 'sceneFrame' de la escena, para un clip de c0 a c1. Como el
+// NLA de Blender: cada repeticion vuelve a c0 y, antes de la tira, la primera pose; despues, la ultima
+float W3dSkeletonTrackClipFrame(int start, float scale, float repeat, int c0, int c1, float sceneFrame);
 
 // ===== MIX de animaciones (capas; ver W3dLayerAnim en objects/Armature.h) =====
 // g_animMix: el editor esta en modo Mix (el selector del timeline dice "Mix"). Los armatures con capas muestran

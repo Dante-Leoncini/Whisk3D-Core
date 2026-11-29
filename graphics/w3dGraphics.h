@@ -622,6 +622,11 @@ W3D_BACKEND_CLOSE
     // un draw con indices de cliente (ELEMENT_ARRAY_BUFFER). Todo puntero y todo bind de buffer tiene que pasar por
     // aca (el GL crudo no se ve); Invalidate y DeleteBuffer olvidan lo que corresponde
     extern bool g_pointersCache;       // default true; false = como antes (A/B: harness 'punteroscache')
+    // PRUEBAS de las mallas GRANDES en un GL ES sin OES_element_index_uint (el backend ES2 las dibuja en TRAMOS de 16
+    // bits, ver w3dGraphicsGLES2.cpp): true = hace como si el driver no tuviera la extension aunque la tenga (la PC).
+    // g_indexChunks = cuantos tramos armo la ultima malla que subio asi. Los otros backends no los usan. Harness 'gles2tramos'
+    extern bool g_indices16;
+    extern int  g_indexChunks;
 
     // --- PRIMITIVAS de GL ES 1.1 (la Rutina: "dibujar elementos" con la primitiva que se elija). QUADS,
     //     QUAD_STRIP y POLYGON no existen en GL ES: los SIMULA quien llama, pasando los indices ya convertidos a

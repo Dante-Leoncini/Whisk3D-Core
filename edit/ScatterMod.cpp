@@ -388,7 +388,7 @@ void W3dScatterRun(Modifier* md, Mesh* emitter, PolyMesh& W, bool render) {
     }
     // el emisor apagado: en modo unida se van sus caras (en instancias lo saltea el dibujo, W3dScatterRender)
     if (md->scatMode == 0 && !md->scatShowEmitter) {
-        W.F.clear(); W.Fmat.clear(); W.Fsmooth.clear(); W.Fuv.clear(); W.Fcol.clear();
+        W.F.clear(); W.Fmat.clear(); W.Fsmooth.clear(); W.Fuv.clear(); W.Fcol.clear(); W.Fsrc.clear();
     }
     if (md->scatMode != 0 || pool.empty() || S.empty() || gScatterDepth > 1) return;
     // ---- MODO UNIDA: la geometria de cada copia se suma a W (cada malla de cada fuente, evaluada una sola vez) ----
@@ -440,7 +440,8 @@ void W3dScatterRun(Modifier* md, Mesh* emitter, PolyMesh& W, bool render) {
                 else k2 = it->second;
                 int sm2 = f < B.Fsmooth.size() ? B.Fsmooth[f] : -1;
                 if (sm2 < 0) sm2 = sm->meshSmooth ? 1 : 0;   // (hereda el de SU malla, no el del emisor)
-                W.F.push_back(F); W.Fmat.push_back(baseParts + k2); W.Fsmooth.push_back(sm2);
+                PolySrcFit(W);
+                W.F.push_back(F); W.Fmat.push_back(baseParts + k2); W.Fsmooth.push_back(sm2); W.Fsrc.push_back(-1);
                 W.Fuv.push_back(uv); W.Fcol.push_back(col);
             }
         }

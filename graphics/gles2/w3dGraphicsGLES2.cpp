@@ -3154,7 +3154,7 @@ static void drawIndexedMI(GLenum mode,int count,const MeshIndex* indices,int nV)
         drawIndexed(mode,count,&idx[0]);
         return;
     }
-    if(Indices32()){
+    if(Indices32() && !g_indices16){
         gLastIdx = count; gLastVBO = 0;
         const GLint b = noVBO ? 0 : (GLint)ibo;
         if(bufIndicesGL != b){ W3D_GLC(glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,(GLuint)b)); bufIndicesGL = b; }
@@ -3375,7 +3375,7 @@ void IndexBufferData(unsigned int h, const void* data, int bytes){
     const int n = bytes / (int)sizeof(MeshIndex);
     int maxI = 0; for(int i=0;i<n;i++) if((int)idx[i] > maxI) maxI = (int)idx[i];
     const bool big = sizeof(MeshIndex) == 4 && maxI > 65535;
-    const bool u32 = big && Indices32();
+    const bool u32 = big && Indices32() && !g_indices16;
     BufInfo& b = buffers[h]; b.chunks.clear();
     if(bufIndicesGL != (GLint)h){ W3D_GLC(glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,h)); bufIndicesGL = (GLint)h; }
     if(u32 || sizeof(MeshIndex) == 2) W3D_GLC(glBufferData(GL_ELEMENT_ARRAY_BUFFER,(GLsizeiptr)bytes,data,GL_STATIC_DRAW));
@@ -3383,6 +3383,7 @@ void IndexBufferData(unsigned int h, const void* data, int bytes){
         static std::vector<unsigned short> i16;
         if(big){
             const int lost = BuildChunks(idx, n, b.chunks, i16);
+            g_indexChunks = (int)b.chunks.size();
             w3dLogf("[w3dGLES2] malla de %d vertices sin indices de 32 bits en el driver: va en %d tramos",
                      maxI + 1, (int)b.chunks.size());
             if(lost) w3dLogfW("[w3dGLES2] %d triangulos no entran en un tramo de 16 bits (no se dibujan)", lost);
@@ -3440,6 +3441,8 @@ bool g_matricesLazy = true;
 #endif
 #ifndef W3D_BACKEND_NS   // (con varios backends lo define graphics/w3dGraphicsDispatch.cpp)
 bool g_pointersCache = true;
+bool g_indices16 = false;   // (ver w3dGraphics.h: las pruebas de los tramos de 16 bits del ES2)
+int  g_indexChunks = 0;
 #endif
 void MatricesSync() {}
 

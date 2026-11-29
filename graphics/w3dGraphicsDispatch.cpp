@@ -46,6 +46,8 @@ int g_statDcCat[StatCatCount_] = { 0 };
 FrameStats g_statFrame;
 bool g_measureDraws = false;
 bool g_pointersCache = true;
+bool g_indices16 = false;   // (ver w3dGraphics.h: las pruebas de los tramos de 16 bits del ES2)
+int  g_indexChunks = 0;
 bool g_auditScene    = false;
 int  g_auditDesyncs  = 0;
 

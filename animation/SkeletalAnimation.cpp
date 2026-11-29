@@ -1190,6 +1190,20 @@ bool W3dSkeletonTrackIs(const std::string& track, const Object* a) {
     return inst && track.compare(0, sl, inst->name) == 0;
 }
 
+float W3dSkeletonTrackClipFrame(int start, float scale, float repeat, int c0, int c1, float sceneFrame) {
+    if (!(scale > 0.001f)) scale = 1.0f;     // (0 o negativa en un archivo a mano: a velocidad normal)
+    if (!(repeat > 0.001f)) repeat = 1.0f;
+    const float len = (float)(c1 - c0);
+    const float t = (sceneFrame - (float)start) / scale;   // cuadros del clip desde que empezo la tira
+    if (t <= 0.0f || len <= 0.0f) return (float)c0;
+    const float total = len * repeat;
+    if (t >= total) {   // despues: la ultima pose (la de la ultima repeticion; con repeticiones enteras, c1)
+        const float r = fmodf(total, len);
+        return (r < 1e-4f || len - r < 1e-4f) ? (float)c1 : (float)c0 + r;
+    }
+    return (float)c0 + fmodf(t, len);
+}
+
 float g_poseFraction = 0.0f;   // (ver SkeletalAnimation.h)
 void EvaluatePoseSkeleton(Armature* a, int frame){
     if (!a) return;
@@ -1208,25 +1222,31 @@ void EvaluatePoseSkeleton(Armature* a, int frame){
     // truncado un clip de 30 fps dibujado a 45-55 fps avanzaba 1,1,0,1,0... (micro saltos en las cinematicas).
     float frameF = (float)frame;
     bool continuous = false;
+    bool byTrack = false;   // (el cuadro del clip ya sale de la tira, con la fraccion del desenfoque adentro)
     // UNA ESCENA con TIRAS de esqueleto (SceneAnimation::esqueletos): el clip que le toca a este armature, en el frame
     // de la escena (asi el timeline de la escena mueve a todos, como una pelicula)
     if (ActiveAnimKind == 0 && animPlay < 0 && ActiveSceneAnim >= 0 && ActiveSceneAnim < (int)SceneAnimations.size()) {
         const SceneAnimation* e = SceneAnimations[ActiveSceneAnim];
         if (e && !e->isClip)
             for (size_t t = 0; t < e->skeletons.size(); t++) {
-                if (!W3dSkeletonTrackIs(e->skeletons[t].armature, a)) continue;
-                const int c = W3dArmatureClipByName(a, e->skeletons[t].clip);
+                const SceneAnimation::SkeletonTrack& tr = e->skeletons[t];
+                if (!W3dSkeletonTrackIs(tr.armature, a)) continue;
+                const int c = W3dArmatureClipByName(a, tr.clip);
                 if (c < 0) break;
                 const SkeletalAnimation* cl = a->animations[c];
-                int f = cl->startFrame + (frame - e->skeletons[t].frame);
-                if (f < cl->startFrame) f = cl->startFrame;
-                if (f > cl->endFrame) f = cl->endFrame;
-                animPlay = c; frame = f; frameF = (float)f;
+                const float sf = (float)frame + (g_poseFraction > 0.0f ? g_poseFraction : 0.0f);
+                const bool part = tr.clipEnd >= tr.clipStart;   // (un pedazo del clip, o el clip entero)
+                const float cf = W3dSkeletonTrackClipFrame(tr.frame, tr.scale, tr.repeat, part ? tr.clipStart : cl->startFrame,
+                                                           part ? tr.clipEnd : cl->endFrame, sf);
+                animPlay = c; frame = (int)floorf(cf); frameF = cf; byTrack = true;
+                // con escala (o el desenfoque) cae ENTRE dos cuadros del clip: la pose se interpola. A velocidad
+                // normal cae justo en uno, como antes
+                continuous = (tr.scale != 1.0f || g_poseFraction > 0.0f || cf != (float)frame);
                 break;
             }
     }
     // (el desenfoque trazado: el instante entre este cuadro y el siguiente)
-    if (g_poseFraction > 0.0f && animPlay >= 0 && animPlay < (int)a->animations.size()) {
+    if (g_poseFraction > 0.0f && !byTrack && animPlay >= 0 && animPlay < (int)a->animations.size()) {
         frameF = (float)frame + g_poseFraction;
         if (frameF > (float)a->animations[animPlay]->endFrame) frameF = (float)a->animations[animPlay]->endFrame;
         continuous = true;

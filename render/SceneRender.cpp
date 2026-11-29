@@ -7,6 +7,7 @@
 #include "objects/CameraBase.h"   // g_renderFrame: el cuadro de la imagen (lo miden los Recortes)
 #include "graphics/w3dGraphics.h"
 #include "objects/Objects.h"
+#include "objects/Empty.h"   // las imagenes de referencia, detras de todo (W3dEmptyImagesPrePass)
 #include "objects/Mesh.h"       // w3dBatchStamp + los diferidos (calcomanias / luces aditivas)
 #include "objects/Particles.h"  // particulas diferidas (billboards translucidos)
 #include "objects/Light.h"           // MAX_LIGHTS: apagar los GL lights antes del pase
@@ -766,6 +767,7 @@ void W3dScene3DBackgroundFileEnd() {
     gfx::Environment(0, 0, NULL);
     gEnvProbe = NULL;
 }
+static void RefImagesAgain() { W3dEmptyImagesPrePass(SceneCollection); }
 void W3dScene3DPass() {
     if (!SceneCollection || !W3dScene3DActive()) return;
     RealTimeProbes();   // (antes que nada: las de tiempo real que tocan, con el mismo pase, fuera de pantalla)
@@ -790,7 +792,13 @@ void W3dScene3DPass() {
     if (!gCapturingProbe) W3dShadowsPass();     // LAS SOMBRAS EN TIEMPO REAL: sus mapas, con la vista de la camara (antes del cielo)
     if (w3dRenderLights) DrawSky();  // el FONDO 360 (Rendered / el juego): antes que todo, detras de todo
     W3dLightsPrePass(SceneCollection);   // las luces ANTES de la geometria (el fogonazo ilumina todo)
+    // LAS IMAGENES DE REFERENCIA detras de todo (objects/Empty.h): primero, sin escribir z; en el recorrido, solo su marco
+    W3dEmptyImagesPrePass(SceneCollection);
+    g_emptyImagesPrePass = true;
+    g_w3dRefImagesAfterClearHook = RefImagesAgain;   // (la rutina "Limpiar pantalla" del arbol: despues de limpiar, otra vez)
     SceneCollection->Render();
+    g_w3dRefImagesAfterClearHook = NULL;
+    g_emptyImagesPrePass = false;
 #ifndef W3D_NO_EDITOR
     // PROXY de edicion de una Curve (sus nodos, o sus puntos y manijas): vive FUERA del arbol a proposito y se
     // dibuja explicito, solo mientras se edita (como en el render a archivo, ViewPort3D::RenderStripes). Sin esto

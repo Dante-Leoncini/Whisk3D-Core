@@ -1405,6 +1405,8 @@ static void NoVBO() { if (w3d_vboOk && gArrBuf != 0) BindArrBuf(0); }
 // (0xFFFFFFFF = no se sabe). La unidad 1 (mezcla de texturas) lleva su propio cache: gUV1Puesto*
 #ifndef W3D_BACKEND_NS   // (con varios backends lo define graphics/w3dGraphicsDispatch.cpp)
 bool g_pointersCache = true;
+bool g_indices16 = false;   // (ver w3dGraphics.h: las pruebas de los tramos de 16 bits del ES2)
+int  g_indexChunks = 0;
 #endif
 struct PlacedPointer { unsigned buf; const void* ptr; int size; unsigned type; int step; };
 static PlacedPointer gPtr[4];

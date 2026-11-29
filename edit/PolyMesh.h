@@ -24,6 +24,10 @@ struct PolyMesh {
     std::vector<int>                        Fsmooth; // shading por cara: -1 hereda (global / del modificador), 0 flat, 1 smooth
     std::vector<std::vector<float> >        Fuv;  // uv POR CORNER (2 por corner)
     std::vector<std::vector<unsigned char> >Fcol; // color POR CORNER (4 por corner)
+    // DE QUE CARA DE LA MALLA viene cada cara (el indice de faces3d; -1 = la hizo el modificador, como las del Screw o
+    // las de un Boolean): con esto la malla generada sabe que partes del ESPEJO son de una cara seleccionada (el velo y
+    // la mascara "solo lo seleccionado" de la pintura). Puede quedar mas corto que F: PolySrcOf da -1 a lo que falta
+    std::vector<int>                        Fsrc;
     std::vector<std::pair<int,int> >        E;    // aristas topologicas (perfil) -> las usa el Screw para barrer
     int                                     Emat; // material para las caras que genera el Screw desde las aristas
     // MATERIALES QUE NO SON DE LA MALLA: los de las copias del Scatter (modo unida, edit/ScatterMod.h). Una cara con
@@ -37,5 +41,9 @@ struct PolyMesh {
 void BuildPolyMesh(Mesh* m, PolyMesh& W);
 // shading de la cara f (tolera un PolyMesh sin Fsmooth: -1 = hereda)
 inline int PolySmoothOf(const PolyMesh& W, size_t f) { return (f < W.Fsmooth.size()) ? W.Fsmooth[f] : -1; }
+// la cara de origen de la cara f (-1 = ninguna / desconocida)
+inline int PolySrcOf(const PolyMesh& W, size_t f) { return (f < W.Fsrc.size()) ? W.Fsrc[f] : -1; }
+// antes de AGREGAR caras a W en el lugar: Fsrc del largo de F (si no, los origenes quedarian corridos)
+inline void PolySrcFit(PolyMesh& W) { if (W.Fsrc.size() != W.F.size()) W.Fsrc.resize(W.F.size(), -1); }
 
 #endif // POLYMESH_H

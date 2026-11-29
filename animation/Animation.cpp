@@ -1266,15 +1266,42 @@ static float* MatChannelPtr(Material* m, int prop, int comp) {
         case AnimMatTransmission: return one ? &m->transmission : NULL;
         // (la capa que no esta -una dormida que todavia no desperto, una que se borro- no se toca)
         case AnimMatLayerForce:   return (comp >= 0 && comp < (int)m->layers.size()) ? &m->layers[(size_t)comp].force : NULL;
-        default:                  return NULL;
+        case AnimMatIOR:          return one ? &m->ior : NULL;
+        case AnimMatAlphaTest:    return one ? &m->alphaTest : NULL;
+        case AnimMatLineWidth:    return one ? &m->thicknessLine : NULL;
+        default:                  return NULL;   // (AnimMatFlag: un bool, ver W3dMatFlagPtr)
     }
 }
-bool W3dIsMatChannel(int prop) { return prop >= AnimMatColor && prop <= AnimMatLayerForce; }
+bool* W3dMatFlagPtr(Material* m, int comp) {
+    if (!m) return NULL;
+    switch (comp) {
+        case AnimMatFlagLighting:      return &m->lighting;
+        case AnimMatFlagLightIndirect: return &m->lightIndirect;
+        case AnimMatFlagVertexColor:   return &m->vertexColor;
+        case AnimMatFlagFiltered:      return &m->filtered;
+        case AnimMatFlagRepeat:        return &m->repeat;
+        case AnimMatFlagReflection:    return &m->chrome;
+        case AnimMatFlagLines:         return &m->lines;
+        case AnimMatFlagCulling:       return &m->culling;
+        case AnimMatFlagSSR:           return &m->ssr;
+        default:                       return NULL;
+    }
+}
+const char* W3dMatFlagName(int comp) {
+    static const char* const kN[AnimMatFlags] = { "Lighting", "Indirect light", "Vertex Color", "Filtering", "Repeat",
+                                                  "Reflection", "Lines", "Culling", "Screen Space Reflections" };
+    return (comp >= 0 && comp < AnimMatFlags) ? kN[comp] : NULL;
+}
+bool W3dIsMatChannel(int prop) {
+    return prop >= AnimMatColor && prop <= AnimMatFlag && (prop < AnimMatRetired32 || prop > AnimMatRetired34);   // (ver el enum)
+}
 float W3dMatChannelGet(const Material* m, int prop, int comp) {
+    if (prop == AnimMatFlag) { const bool* b = W3dMatFlagPtr(const_cast<Material*>(m), comp); return (b && *b) ? 1.0f : 0.0f; }
     const float* f = MatChannelPtr(const_cast<Material*>(m), prop, comp);
     return f ? *f : 0.0f;
 }
 void W3dMatChannelSet(Material* m, int prop, int comp, float v) {
+    if (prop == AnimMatFlag) { bool* b = W3dMatFlagPtr(m, comp); if (b) *b = v >= 0.5f; return; }
     float* f = MatChannelPtr(m, prop, comp);
     if (f) *f = v;
 }
@@ -1295,6 +1322,10 @@ const char* W3dMatChannelBase(int prop) {
         case AnimMatMetallic:     return "Metallic";
         case AnimMatTransmission: return "Transmission";
         case AnimMatLayerForce:   return "Layer";
+        case AnimMatIOR:          return "IOR";
+        case AnimMatAlphaTest:    return "Alpha Test";
+        case AnimMatLineWidth:    return "Line Width";
+        case AnimMatFlag:         return "Flag";   // (el nombre de verdad es el del tilde: W3dMatFlagName)
         default:                  return NULL;
     }
 }
@@ -1320,6 +1351,13 @@ bool W3dApplyMaterialCurves(Material* m, const std::vector<AnimProperty>& props,
     for (size_t p = 0; p < props.size(); p++) {
         const AnimProperty& ap = props[p];
         if (ap.keyframes.empty()) continue;
+        if (ap.Property == AnimMatFlag) {   // un TILDE: la curva 0 / 1, como la visibilidad
+            bool* b = W3dMatFlagPtr(m, ap.component);
+            if (!b) continue;
+            *b = ap.EvalF(frame, *b ? 1.0f : 0.0f) >= 0.5f;
+            wrote = true;
+            continue;
+        }
         float* f = MatChannelPtr(m, ap.Property, ap.component);
         if (!f) continue;
         *f = ap.EvalF(frame, *f);
@@ -1343,6 +1381,8 @@ void W3dMatRest::Read(Material* mt) {
     for (int k = 0; k < 4; k++) dif[k] = mt->diffuse[k];
     for (int k = 0; k < 3; k++) { emi[k] = mt->emission[k]; spe[k] = mt->specular[k]; }
     emiK = mt->emissionStrength; rug = mt->rtRoughness; met = mt->rtMetallic; trans = mt->transmission;
+    ior = mt->ior; alphaTest = mt->alphaTest; lineWidth = mt->thicknessLine;
+    for (int k = 0; k < AnimMatFlags; k++) { const bool* b = W3dMatFlagPtr(mt, k); flags[k] = b && *b; }
     layers.resize(mt->layers.size());
     for (size_t c = 0; c < mt->layers.size(); c++) layers[c] = mt->layers[c].force;
 }
@@ -1351,6 +1391,8 @@ void W3dMatRest::Write() const {
     for (int k = 0; k < 4; k++) m->diffuse[k] = dif[k];
     for (int k = 0; k < 3; k++) { m->emission[k] = emi[k]; m->specular[k] = spe[k]; }
     m->emissionStrength = emiK; m->rtRoughness = rug; m->rtMetallic = met; m->transmission = trans;
+    m->ior = ior; m->alphaTest = alphaTest; m->thicknessLine = lineWidth;
+    for (int k = 0; k < AnimMatFlags; k++) { bool* b = W3dMatFlagPtr(m, k); if (b) *b = flags[k]; }
     for (size_t c = 0; c < layers.size() && c < m->layers.size(); c++) m->layers[c].force = layers[c];
 }
 void W3dMaterialsRestBegin(std::vector<W3dMatRest>& saved, const Material* only) {
