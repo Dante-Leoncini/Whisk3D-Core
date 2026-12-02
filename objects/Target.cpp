@@ -30,8 +30,9 @@ void Target::ReloadTarget(Object* me) {
         return;
     }
 
-    // 2) Evitar apuntar a ancestros
-    if (IsMyAncestor(me, FindTarget)) {
+    // La cámara solo lee la posición base del objetivo. Para los objetos
+    // que recorren o dibujan su objetivo, un ancestro produciría recursión.
+    if (me->getType() != ObjectType::camera && IsMyAncestor(me, FindTarget)) {
 #ifndef W3D_SYMBIAN
         std::cout << "ERROR: Target es un ancestro → generaría recursion\n";
 #endif

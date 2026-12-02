@@ -37,6 +37,18 @@ void AddCornerLayers(Mesh* m, int srcL);
 void CompactLayers(Mesh* m, const std::vector<int>& survCorner);
 void RebuildLayersFrom(Mesh* m, const std::vector<CornerSrc>& src);
 
+struct TrianglesToQuadsOptions {
+    float faceAngle, shapeAngle; // degrees
+    float topologyInfluence;
+    bool compareUVs, compareColors, compareSeam, compareSharp, compareMaterials, deselectJoined;
+    TrianglesToQuadsOptions() : faceAngle(40.0f), shapeAngle(40.0f), topologyInfluence(0.0f),
+        compareUVs(false), compareColors(false), compareSeam(false), compareSharp(false),
+        compareMaterials(false), deselectJoined(false) {}
+};
+
+bool W3dHasSelectedTriangles(Mesh* m);
+int W3dTrianglesToQuads(Mesh* m, const TrianglesToQuadsOptions& options, void (*beforeEdit)(Mesh*) = NULL);
+
 // ===== PVS: modificador "Culling" POR TRIANGULO (sectores precalculados estilo PS1) =====
 // Los datos viven en el sidecar <origen sin ext>.pvs.json = {"sectores": M, "tris": [[...]]}
 // (tri = indice 0-based en el ORDEN DE CARAS del OBJ). Ver el bloque en MeshEdit.cpp.
@@ -71,6 +83,8 @@ void W3dMeshPolyEvaluated(Mesh* m, PolyMesh& W);
 
 // LO OCULTO en Edit Mode (H / Shift+H / Alt+H: EditMesh::Hide / Reveal) se olvida: al salir de Edit Mode todo se ve
 void W3dEditHiddenForget(Mesh* m);
+void W3dEditHiddenSync(Mesh* m);                  // la memoria de lo oculto = lo oculto de la jaula de ahora
+bool W3dEditHiddenRemembered(const Mesh* m);      // hay algo oculto guardado (la jaula puede no existir)
 
 // LAS NORMALES DE LO QUE SE EDITA (Mesh > Normals): editando solo se recalculan las de las caras que tocan lo elegido (y
 // lo nuevo); el resto queda como estaba. Con el candado (g_w3dLockNormals) solo lo NUEVO recibe una normal calculada.

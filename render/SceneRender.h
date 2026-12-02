@@ -97,7 +97,7 @@ void W3dScene3DLights(int view);
 // EL PASE: recorrido de la escena + los tres diferidos, en el orden que el
 // editor viene usando (calcomanias -> luces aditivas -> particulas). No limpia
 // la pantalla ni toca la proyeccion: eso lo decide el que llama.
-void W3dScene3DPass();
+void W3dScene3DPass(void (*afterScene)() = 0);
 // EL FONDO de una imagen del render a archivo (las franjas de ViewPort3D::RenderStripes, que dibujan la escena por su
 // cuenta): el entorno de los reflejos y el CIELO 360, como el pase de la vista. Fin: lo apaga (despues de la escena)
 void W3dScene3DBackgroundFile();

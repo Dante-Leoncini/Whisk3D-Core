@@ -768,7 +768,7 @@ void W3dScene3DBackgroundFileEnd() {
     gEnvProbe = NULL;
 }
 static void RefImagesAgain() { W3dEmptyImagesPrePass(SceneCollection); }
-void W3dScene3DPass() {
+void W3dScene3DPass(void (*afterScene)()) {
     if (!SceneCollection || !W3dScene3DActive()) return;
     RealTimeProbes();   // (antes que nada: las de tiempo real que tocan, con el mismo pase, fuera de pantalla)
     g_w3dPass++;   // (Mesh::drawnPass: lo que una rutina dibujo en este cuadro)
@@ -828,6 +828,7 @@ void W3dScene3DPass() {
     gEnvProbe = NULL;
     W3dFogRestart();                // nada de niebla para lo que se dibuja despues (overlays, HUD, UI)
     gfx::BaseState();               // ni el alpha test, el sesgo o la matriz de textura que dejo la escena
+    if (afterScene) afterScene();   // postprocesado de la imagen completa, antes de las capturas y el HUD
     if (!gCapturingProbe) W3dCapturesDo();   // las capturas que pidio lua: la imagen 3D sola (el HUD todavia no)
 }
 

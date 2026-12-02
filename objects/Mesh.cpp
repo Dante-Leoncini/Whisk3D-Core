@@ -787,7 +787,27 @@ static bool NormalInShader(const Material* m, bool withLight, bool solid) {
 
 // la malla que se PINTA (Pintura de Textura) en la vista de Alambre: con su textura y SIN luz (esa vista no tiene luces).
 // La prende PaintedMeshView (Mesh::RenderObject) solo mientras se dibuja esa malla
-static bool gPaintUnlit = false;   // la malla que se pinta, en Alambre: con su textura y SIN luz (la vista no tiene luces)
+static bool gPaintUnlit = false;
+
+// LO OCULTO CON H (ver Mesh.h): en Edit Mode, y pintando la malla activa con el ojo cerrado
+bool g_w3dPaintShowHidden = false;
+bool W3dMeshHidesHidden(const Mesh* m) {
+    if (!m || !m->edit || m->edit->numHidden <= 0) return false;
+    if ((const Object*)m == g_editMesh) return true;
+    if (g_w3dPaintShowHidden || (const Object*)m != ActiveObj) return false;
+    return InteractionMode == WeightPaint || InteractionMode == VertexPaint || InteractionMode == TexturePaint;
+}
+bool W3dMeshHiddenFaces(const Mesh* m, std::vector<char>& out) {
+    out.clear();
+    if (!W3dMeshHidesHidden(m)) return false;
+    const EditMesh* e = m->edit;
+    out.assign(m->faces3d.size(), 0);
+    bool any = false;
+    for (size_t f = 0; f < e->faceHid.size() && f < e->faceSrc.size(); f++)
+        if (e->faceHid[f]) { const int fs = e->faceSrc[f]; if (fs >= 0 && fs < (int)out.size()) { out[(size_t)fs] = 1; any = true; } }
+    if (!any) out.clear();
+    return any;
+}   // la malla que se pinta, en Alambre: con su textura y SIN luz (la vista no tiene luces)
 
 void Mesh::ApplyMaterial(Material* mat, bool withLight, bool solid, bool offsetEdit) {
     namespace gfx = w3dEngine;
@@ -1911,6 +1931,19 @@ static size_t W3dFirstGroupLines(const std::vector<MaterialGroup>& gs) {
 // ===========================================================================
 unsigned int g_w3dForcedTexture = 0;
 
+static unsigned MeshDrawIndexBuffer(Mesh& m) {
+    namespace gfx = w3dEngine;
+    if (m.mesh && (m.dataComp & W3DMD_FACES) && W3dMeshResourceEnsureVBO(m.mesh) && m.mesh->vboIdx)
+        return m.mesh->vboIdx;
+    if (!m.vboIdx || m.vboIdxGeomVer != m.skinGeomVersion || m.vboIdxN != m.facesSize) {
+        if (!m.vboIdx) m.vboIdx = gfx::GenBuffer();
+        gfx::IndexBufferData(m.vboIdx, m.faces, m.facesSize * (int)sizeof(MeshIndex));
+        m.vboIdxN = m.facesSize;
+        m.vboIdxGeomVer = m.skinGeomVersion;
+    }
+    return m.vboIdx;
+}
+
 void Mesh::RawPrepare() {
     namespace gfx = w3dEngine;
     rawVBO = false;
@@ -1938,13 +1971,18 @@ void Mesh::RawPrepare() {
             rawVBO = true; vboUVInUse = hUV;
         }
     }
+    vboRenderActive = rawVBO;
     if (!rawVBO) {
         gfx::VertexPointer3f(0, posBuf);
         if (norBuf)      gfx::NormalPointer3b(norBuf);
         if (vertexColor) gfx::ColorPointer4ub(vertexColor);
         if (uv)          gfx::TexCoordPointer2f(0, uv);
+        // La pose cambia las posiciones, pero el mapa de sombras puede usar el mismo IBO que el dibujo normal.
+        if (gfx::VBOSupported() && posBuf && faces && facesSize >= 3) {
+            const unsigned indices = MeshDrawIndexBuffer(*this);
+            if (indices) { gfx::BindIndexVBO(indices); rawVBO = true; }
+        }
     }
-    vboRenderActive = rawVBO;
 }
 void Mesh::RawPart(int part, bool withMaterial) {
     namespace gfx = w3dEngine;
@@ -2688,7 +2726,7 @@ void Mesh::RenderObject() {
             if (useGen) gfx::DrawTriangles(genFacesSize, genFaces);
             // CON ALGO OCULTO (H): solo las caras que se ven (EditMesh::visTris), como sin rayos X. Antes el relleno de
             // los rayos X dibujaba la malla entera y lo ocultado seguia a la vista
-            else if (edit && edit->numHidden > 0) { if (!edit->visTris.empty()) gfx::DrawTriangles((int)edit->visTris.size(), &edit->visTris[0]); }
+            else if (W3dMeshHidesHidden(this)) { if (!edit->visTris.empty()) gfx::DrawTriangles((int)edit->visTris.size(), &edit->visTris[0]); }
             else if (faces && facesSize >= 3) gfx::DrawTriangles(facesSize, faces);
             gfx::Enable(gfx::DepthTest); gfx::DepthMask(true);
             gfx::Disable(gfx::Blend);
@@ -2711,7 +2749,8 @@ void Mesh::RenderObject() {
         const bool usePvs = (!useGen && !editActive && pvsFaces &&
                              pvsGroups.size() == materialsGroup.size());
         // EDIT MODE CON CARAS OCULTAS (H, EditMesh::Hide): las caras que se ven, por mesh part (los indices de la jaula)
-        const bool useHid = (!useGen && editActive && edit && edit->numHidden > 0 &&
+        // (y en la PINTURA con el ojo cerrado: W3dMeshHidesHidden)
+        const bool useHid = (!useGen && W3dMeshHidesHidden(this) &&
                              edit->visStart.size() == materialsGroup.size());
         bool drawVBO = false;
         unsigned int vboIdxInUse = 0;   // el IBO del dibujo en curso (el propio o el del recurso)
@@ -2808,15 +2847,7 @@ void Mesh::RenderObject() {
         unsigned int iboRam = 0;
         if (!drawVBO && !usePvs && gfx::VBOSupported() && !useGen && !weightPaintOn && !vertexPaintOn && !editActive &&
             faces && facesSize >= 3) {
-            if (mesh && (dataComp & W3DMD_FACES) && W3dMeshResourceEnsureVBO(mesh) && mesh->vboIdx) iboRam = mesh->vboIdx;
-            else {
-                if (!vboIdx || vboIdxGeomVer != skinGeomVersion || vboIdxN != facesSize) {
-                    if (!vboIdx) vboIdx = gfx::GenBuffer();
-                    gfx::IndexBufferData(vboIdx, faces, facesSize * (int)sizeof(MeshIndex));
-                    vboIdxN = facesSize; vboIdxGeomVer = skinGeomVersion;
-                }
-                iboRam = vboIdx;
-            }
+            iboRam = MeshDrawIndexBuffer(*this);
         }
 
         // override PVS/Vis (modificador Culling por triangulo): dibuja SOLO los indices

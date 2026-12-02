@@ -71,5 +71,7 @@ void UndoModAdd(Mesh* m, int type);
 void UndoModRemove(Mesh* m);
 void UndoModMove(Mesh* m, int dir);
 void UndoModEmpty(Mesh* m);
+class Modifier;
+void UndoModRemoveBaked(Mesh* m, const std::vector<Modifier*>& baked);
 
 #endif // W3D_HOST_H

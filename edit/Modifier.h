@@ -18,7 +18,23 @@ class Object; // el target del Mirror puede ser CUALQUIER objeto de la escena (s
 struct ModifierType {
     // AL FINAL a proposito (los ids viejos no se mueven): CullingTri = culling de la malla
     // POR TRIANGULO, sector a sector, con datos PRECALCULADOS (PVS estilo PS1). Ver abajo.
-    enum Enum { Screw = 0, Mirror, Array, SubdivisionSurface, Boolean, Armature, CullingTri, Scatter };
+    enum Enum { Screw = 0, Mirror, Array, SubdivisionSurface, Boolean, Armature, CullingTri, Scatter, Decimate };
+};
+
+struct DecimateOptions {
+    enum Mode { Collapse, Unsubdivide, Planar };
+    int mode;
+    float ratio, iterations, angleLimit;
+    bool symmetry, triangulate;
+    int axis; // X/Y/Z internos
+    std::string group;
+    bool invertGroup;
+    float factor;
+    bool delimitNormal, delimitMaterial, delimitSeam, delimitSharp, delimitUV, boundaries;
+    DecimateOptions() : mode(Collapse), ratio(1.0f), iterations(0.0f), angleLimit(5.0f),
+        symmetry(false), triangulate(false), axis(0), invertGroup(false), factor(1.0f),
+        delimitNormal(true), delimitMaterial(false), delimitSeam(false), delimitSharp(false),
+        delimitUV(false), boundaries(false) {}
 };
 
 // SCATTER (edit/ScatterMod.h): DE DONDE salen las copias y DESDE DONDE de la malla
@@ -89,6 +105,8 @@ class Modifier {
         float subLevel;         // niveles en el VIEWPORT (default 1)
         float subRenderLevel;   // niveles en el RENDER (default 2)
         bool  subSimple;        // false = Catmull-Clark (suaviza), true = Simple (subdivide sin mover verts)
+        DecimateOptions decimate;
+        int decimateFaces; // conteo evaluado, solo para la interfaz
 
         // --- SCREW --- barre el perfil (aristas) alrededor de un eje. steps como float (PropFloat entero).
         float screwAngle;       // grados que gira del primero al ultimo (default 360)
@@ -227,6 +245,7 @@ class Modifier {
               axisX(true), axisY(false), axisZ(false), target(NULL),
               merge(true), mergeDist(0.001f), clipping(true),
               subLevel(1.0f), subRenderLevel(2.0f), subSimple(false),
+              decimateFaces(-1),
               screwAngle(360.0f), screwHeight(0.0f), screwSteps(16.0f), screwRenderSteps(32.0f),
               screwAxis(1), screwStretchU(true), screwStretchV(true),
               screwSmooth(true), screwMerge(true), screwFlip(false),
@@ -252,6 +271,7 @@ inline const char* ModifierTypeName(int t) {
         case ModifierType::Armature:           return "Armature";
         case ModifierType::CullingTri:         return "Occlusion";   // culling POR TRIANGULO con dato precalculado (el buen nombre, pedido del dueno)
         case ModifierType::Scatter:            return "Scatter";
+        case ModifierType::Decimate:           return "Decimate";
     }
     return "Modifier";
 }

@@ -91,7 +91,7 @@ static GLbyte* BuildVertexNormals(
 
 VertexAnimation::VertexAnimation(Mesh* tgt, const std::string& animName, bool useNormals, float Speed, bool Repeat, int NextAnimation):
       frameCount(0), nextAnimation(NextAnimation), speed(Speed),
-      padding(0), repeat(Repeat), target(tgt), UseNormals(useNormals), UseUV(false), vcount(0),
+      padding(0), repeat(Repeat), syncSceneFrame(false), target(tgt), UseNormals(useNormals), UseUV(false), vcount(0),
       notLoaded(false), startFrame(1), endFrame(250), fps(30) {
     name = animName;
     dataRec = 0;   // frames propios hasta que LoadFrames los comparta
@@ -197,6 +197,7 @@ VertexAnimation* VertexAnimClone(const VertexAnimation* src, Mesh* newTarget) {
     d->startFrame = src->startFrame;
     d->endFrame   = src->endFrame;
     d->fps        = src->fps;
+    d->syncSceneFrame = src->syncSceneFrame;
     d->UseUV      = src->UseUV;
     d->vcount     = src->vcount;
     d->notLoaded  = src->notLoaded;   // una anim rota se copia rota: la copia tampoco se guarda encima
@@ -285,6 +286,7 @@ VertexAnimation* VertexAnimShare(VertexAnimation* src, Mesh* newTarget) {
     d->startFrame = src->startFrame;
     d->endFrame   = src->endFrame;
     d->fps        = src->fps;
+    d->syncSceneFrame = src->syncSceneFrame;
     d->notLoaded  = src->notLoaded;
     d->curves     = src->curves;
     AdoptFrom(*d, (W3dResource*)src->dataRec);
@@ -1342,7 +1344,7 @@ void VertexAnimationActive::UpdateAnimation(float dtSeg){
     if (currentAnim < 0 || currentAnim >= (int)meshToAnim->animations.size()) return;
 
     VertexAnimation* anim = meshToAnim->animations[currentAnim];
-    if (!anim || anim->frames.empty()) return;
+    if (!anim || anim->frames.empty() || anim->syncSceneFrame) return;
 
     // rango de reproduccion: el PROPIO de la anim (start..end @ fps). Si no cubre
     // los keyframes (anim vieja / mal configurada), usar el span real de estos.
@@ -1641,6 +1643,21 @@ void UpdateAnimations(float dtSeg){
         if (ActiveAnimKind == 3 && ActiveAnimMesh &&
             VertexAnimationActives[i]->meshToAnim == ActiveAnimMesh) continue;
         VertexAnimationActives[i]->UpdateAnimation(dtSeg);
+    }
+}
+
+void ApplySceneVertexAnimations(float frame) {
+    for (size_t i = 0; i < VertexAnimationActives.size(); ++i) {
+        VertexAnimationActive* active = VertexAnimationActives[i];
+        Mesh* mesh = active->meshToAnim;
+        const int index = active->currentAnim;
+        if (!mesh || index < 0 || index >= (int)mesh->animations.size()) continue;
+        VertexAnimation* anim = mesh->animations[index];
+        if (!anim || !anim->syncSceneFrame || anim->frames.empty() ||
+            !W3dAttachedTo(mesh, SceneCollection)) continue;
+        active->playFrame = frame;
+        if (mesh->onlyRoutine) mesh->posePending = true;
+        else EvalVertexAnim(*anim, mesh, frame);
     }
 }
 

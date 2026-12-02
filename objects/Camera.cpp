@@ -1,6 +1,7 @@
 #include "w3dGraphics.h" // abstraccion de graficos (independencia de OpenGL)
 #include "config/W3dLang.h"   // el nombre por defecto nace en el idioma del usuario
 #include "Camera.h"
+#include "objects/CameraBase.h"
 #include "animation/Animation.h" // hooks de la pista "Camara activa" (g_activeCameraHook / g_animFovHook)
 #include <math.h>
 #include <algorithm>
@@ -114,6 +115,72 @@ ObjectType Camera::getType() {
     return ObjectType::camera;
 }
 
+// Con escala no uniforme, los ejes dibujados pueden quedar oblicuos.
+// Conservar la dirección de mirada y proyectar el eje vertical sobre la imagen.
+static bool CameraRotation(const Vector3& back, const Vector3& up, Quaternion& rotation) {
+    const Vector3 z = back.Normalized();
+    const Vector3 right = Vector3::Cross(up.Normalized(), z);
+    if (right.LengthSq() <= 1e-12f) return false;
+    const Vector3 x = right.Normalized();
+    const Vector3 y = Vector3::Cross(z, x);
+    Matrix4 basis;
+    basis.Identity();
+    basis.m[0] = x.x; basis.m[1] = x.y; basis.m[2] = x.z;
+    basis.m[4] = y.x; basis.m[5] = y.y; basis.m[6] = y.z;
+    basis.m[8] = z.x; basis.m[9] = z.y; basis.m[10] = z.z;
+    rotation = Quaternion::FromMatrix(basis);
+    rotation.normalize();
+    return true;
+}
+
+CameraBase Camera::WorldView() const {
+    Matrix4 world;
+    GetWorldMatrix(world);
+    CameraBase view;
+    view.pos = Vector3(world.m[12], world.m[13], world.m[14]);
+    if (!CameraRotation(Vector3(world.m[8], world.m[9], world.m[10]),
+                        Vector3(world.m[4], world.m[5], world.m[6]), view.rot)) {
+        view.rot = Parent ? RotGlobalOf(Parent) * Rot() : Rot();
+        view.rot.normalize();
+    }
+    view.fov = fov;
+    view.nearZ = nearClip;
+    view.farZ = farClip;
+    return view;
+}
+
+// Al editar pos/rot se escribe la transform base, en el espacio del padre.
+static bool CameraParentInverse(const Camera& camera, Matrix4& inverse) {
+    if (!camera.Parent) { inverse.Identity(); return true; }
+    Matrix4 parent;
+    camera.Parent->GetWorldMatrixBase(parent);
+    return Matrix4::InvertAffine(parent, inverse);
+}
+
+static Vector3 CameraTransformAxis(const Matrix4& matrix, const Vector3& axis) {
+    return Vector3(matrix.m[0]*axis.x + matrix.m[4]*axis.y + matrix.m[8]*axis.z,
+                   matrix.m[1]*axis.x + matrix.m[5]*axis.y + matrix.m[9]*axis.z,
+                   matrix.m[2]*axis.x + matrix.m[6]*axis.y + matrix.m[10]*axis.z);
+}
+
+static bool CameraLocalRotation(const Camera& camera, const Matrix4& parentInverse,
+                                const Vector3& back, const Vector3& up, Quaternion& rotation) {
+    const Vector3 localBack = CameraTransformAxis(parentInverse, back) * (camera.scale.z < 0.0f ? -1.0f : 1.0f);
+    const Vector3 localUp = CameraTransformAxis(parentInverse, up) * (camera.scale.y < 0.0f ? -1.0f : 1.0f);
+    return CameraRotation(localBack, localUp, rotation);
+}
+
+bool Camera::SetWorldPose(const Vector3& position, const Quaternion& rotation) {
+    Matrix4 inverse;
+    if (!CameraParentInverse(*this, inverse)) return false;
+    Quaternion local;
+    if (!CameraLocalRotation(*this, inverse, rotation * Vector3(0, 0, 1),
+                             rotation * Vector3(0, 1, 0), local)) return false;
+    pos = inverse * position;
+    SetRot(local);
+    return true;
+}
+
 // el aspecto DECLARADO por esta camara: el propio (`aspecto:` del .w3d) o, si esta
 // en 0, la cabecera `aspecto` del .cap de su riel. 0 = nadie declara.
 // ---- la PROFUNDIDAD DE CAMPO (ver Camera.h) ----
@@ -170,10 +237,7 @@ void Camera::UpdateLookAt() {
     if (LookHandlesRail()) return;
     if (!target) return;
 
-    //std::cout << "Camara pos X: " << pos.x << " Y: " << pos.y << " Z: " << pos.z << std::endl;
-    //std::cout << "Target X: " << target->pos.x << " Y: " << target->pos.y << " Z: " << target->pos.z << std::endl;
-
-    LookTowards(target->pos - pos);
+    LookTowards(target->GetGlobalPositionBase() - GetGlobalPositionBase());
 }
 
 void Camera::LookTowards(const Vector3& dir, float rollDegrees) {
@@ -208,30 +272,11 @@ void Camera::LookTowards(const Vector3& dir, float rollDegrees) {
         up = u2.Normalized();
     }
 
-    // 4. Forward (Eje Z cámara de Vista)
-    Vector3 forward = (-forwardVector).Normalized();
-    
-    // 5. Construcción de matriz (column-major)
-    // Los signos deben ser: [-Right | -Up | +Forward] o [+Right | +Up | -Forward]
-    Matrix4 M;
-    M.Identity();
-
-    // Columna X (Right): Invertimos el signo para corregir el Yaw.
-    M.m[0] = -rightVector.x;
-    M.m[1] = -rightVector.y;
-    M.m[2] = -rightVector.z;
-
-    // Columna Y (Up):
-    M.m[4] = -up.x;
-    M.m[5] = -up.y;
-    M.m[6] = -up.z;
-
-    // Columna Z (Forward): Positivo (mira a lo largo de -Z)
-    M.m[8]  = forward.x;
-    M.m[9]  = forward.y;
-    M.m[10] = forward.z;
-
-    SetRot(Quaternion::FromMatrix(M));   // por la puerta: el euler que se guarda queda al dia
+    Matrix4 inverse;
+    Quaternion rotation;
+    if (CameraParentInverse(*this, inverse) &&
+        CameraLocalRotation(*this, inverse, -forwardVector, -up, rotation))
+        SetRot(rotation);
 }
 
 void Camera::SetRail(const std::string& NewValue) {
@@ -315,7 +360,7 @@ bool Camera::SetRailObject(Curve* newValue) {
 }
 
 Vector3 Camera::RailPoint(float index) const {
-    if (!Rail || Rail->vertexSize <= 0) return this->pos;
+    if (!Rail || Rail->vertexSize <= 0) return GetGlobalPositionBase();
     const int last = Rail->vertexSize - 1;
     if (index < 0.0f) index = 0.0f;
     if (index > (float)last) index = (float)last;
@@ -455,6 +500,8 @@ void Camera::RenderObject() {
 // menos es DETERMINISTA.
 void Camera::UpdatePosition() {
     if (!Rail) return;
+    Matrix4 inverse;
+    if (!CameraParentInverse(*this, inverse)) return;
 
     // el indice DONDE LA CAMARA SE PARA de verdad: RailPoint clampea la POSICION a
     // [0, ultimo], asi que el indice reportado (railIndex -> rielDe() de lua, VisZone,
@@ -471,7 +518,7 @@ void Camera::UpdatePosition() {
     // El indice es FINAL -offsetRail NO se le resta-: el que maneja el indice a mano ya sabe
     // en que nodo quiere estar (el caso que lo pidio: el indice ES el progreso de un viaje).
     if (railNode >= 0.0f) {
-        this->pos = RailPoint(railNode);
+        pos = inverse * RailPoint(railNode);
         railIndex = (railNode > lastIdx) ? lastIdx : railNode;
         ApplyRailLook();
         return;
@@ -513,7 +560,7 @@ void Camera::UpdatePosition() {
     railIndex = finalIndexFloat - (float)offsetRail;
     if (railIndex < 0.0f) railIndex = 0.0f;              // el riel se acabo: parada en el nodo 0
     else if (railIndex > lastIdx) railIndex = lastIdx; // (o en el ultimo, del otro lado)
-    this->pos = RailPoint(railIndex);
+    pos = inverse * RailPoint(railIndex);
     ApplyRailLook();
 }
 
@@ -577,7 +624,6 @@ Camera::~Camera() {
 //  W3dPVSSetSectorHook y W3dParticlesEmitHook.
 // ============================================================================
 #include "script/BindsGame.h"
-#include "objects/CameraBase.h"     // View/ProjectionMatrix para proyectar mundo -> lienzo
 #include "objects/Curve.h"
 #include "base/W3dNoNearFar.h"   // (otra vez: estos headers pueden traer windows.h por primera vez)
 
@@ -594,12 +640,7 @@ Camera* AsCamera(Object* o) {
 bool ProjectToScreen(Object* obj, float canvasW, float canvasH,
                         float* sx, float* sy, bool* front) {
     if (!obj || !CameraActive) return false;
-    CameraBase cam;
-    cam.pos   = CameraActive->GetGlobalPosition();
-    cam.rot   = CameraActive->Rot();
-    cam.fov   = CameraActive->fov;
-    cam.nearZ = CameraActive->nearClip;
-    cam.farZ  = CameraActive->farClip;
+    const CameraBase cam = CameraActive->WorldView();
     // el MISMO aspecto que dibuja el modo juego: el DECLARADO por la camara (propio
     // o del riel) manda; sino el del render; sino (antes del primer render) el lienzo.
     float aspect = CameraActive->DeclaredAspect();
@@ -621,12 +662,7 @@ bool ProjectToScreen(Object* obj, float canvasW, float canvasH,
 // la camara activa como CameraBase + el aspecto del modo juego (lo mismo que usa ProjectToScreen)
 bool MatrixScreen(float canvasW, float canvasH, Matrix4* M) {
     if (!CameraActive) return false;
-    CameraBase cam;
-    cam.pos   = CameraActive->GetGlobalPosition();
-    cam.rot   = CameraActive->Rot();
-    cam.fov   = CameraActive->fov;
-    cam.nearZ = CameraActive->nearClip;
-    cam.farZ  = CameraActive->farClip;
+    const CameraBase cam = CameraActive->WorldView();
     float aspect = CameraActive->DeclaredAspect();
     if (aspect <= 0.01f) aspect = (g_renderAspect > 1e-4f) ? g_renderAspect
                                             : ((canvasH > 0.0f) ? canvasW / canvasH : 1.0f);

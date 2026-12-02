@@ -191,7 +191,8 @@ struct Armature2D {
     std::vector<Armature2DAnimation*> anims;   // clips PROPIOS de ESTE armature (punteros: se liberan aca)
     int activeAnim;                            // clip activo (-1 = ninguno)
     int activeBone;                            // hueso activo del editor UV (-1 = ninguno; transitorio)
-    Armature2D(const std::string& n = "Armature 2D") : name(n), activeAnim(-1), activeBone(-1) {}
+    bool visible;                              // el OJO del outliner: false = no se dibuja ni se agarra en el editor UV
+    Armature2D(const std::string& n = "Armature 2D") : name(n), activeAnim(-1), activeBone(-1), visible(true) {}
     ~Armature2D();                             // libera anims (definido en Mesh.cpp: el tipo es incompleto aca)
 private: // no copiable (es dueno de punteros): la lista guarda Armature2D*
     Armature2D(const Armature2D&);
@@ -1264,6 +1265,7 @@ class Mesh : public Object {
         void DeleteSelectionEdit(int mode, bool noRests = false);
 
         bool DeleteEdgeLoopEdit(); // Delete > Edge Loops: disuelve el loop seleccionado (inverso del loop cut)
+        bool DissolveVerticesEdit();
         // EXTRUDE en Edit Mode segun el modo (Vertex/Edge/Face): vertex->arista,
         // arista->quad (cadena=pared), face->cap+paredes de contorno. Duplica la
         // "tapa" (offset epsilon) y la deja seleccionada para que el editor la mueva.
@@ -1574,6 +1576,14 @@ extern unsigned g_w3dPass;
 // UNA GPU CHICA (los Android 2.3, Symbian, las de ES 2.0 que dibujan con un programa por draw): el visor simplifica lo
 // que en su pantalla no se ve (la subdivision del visor, la luz por pixel de lo mate). El render final no cambia
 bool W3dSmallGPU();
+
+// LO OCULTO CON H (EditMesh: vertHid / edgeHid / faceHid) sigue oculto en Edit Mode y en los modos de PINTURA (pedido del
+// duenio, 2026-11-29: ocultar lo que estorba y pintar comodo). En Modo Objeto la malla se ve entera. En la pintura el OJO
+// de la barra (g_w3dPaintShowHidden) lo muestra. true = esta malla AHORA se dibuja (y se pinta) sin lo oculto
+extern bool g_w3dPaintShowHidden;
+bool W3dMeshHidesHidden(const Mesh* m);
+// las caras de faces3d ocultas ahora (1 = oculta). false = no hay nada oculto que respetar (out queda vacio)
+bool W3dMeshHiddenFaces(const Mesh* m, std::vector<char>& out);
 
 #include "animation/VertexAnimation.h"
 

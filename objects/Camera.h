@@ -29,6 +29,7 @@ extern const GLushort CameraEdges[CameraEdgesSize];
 
 // Forward declarations
 class Camera;
+class CameraBase;
 
 extern Camera* CameraActive;
 
@@ -111,10 +112,14 @@ class Camera : public Object, public Target {
         ObjectType getType() W3D_OVERRIDE;
 
         void Reload() W3D_OVERRIDE;
+
+        // Pose efectiva en el mundo, compartida por el visor y el juego.
+        CameraBase WorldView() const;
+        bool SetWorldPose(const Vector3& position, const Quaternion& rotation);
         
         void UpdateLookAt();
 
-        // orienta la camara hacia 'dir' (no hace falta normalizarla) con 'rollDegrees' de
+        // orienta la camara hacia 'dir' en el mundo con 'rollDegrees' de
         // alabeo alrededor de esa misma direccion. Es el UNICO lugar donde se arma la base
         // de la camara: lo comparten el look-at al target y la mirada del riel, asi los dos
         // modos producen exactamente la misma clase de rotacion.

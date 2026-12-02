@@ -296,9 +296,14 @@ void W3dScatterForgetAll() {
     for (std::set<W3dScatterRuntime*>::iterator it = all.begin(); it != all.end(); ++it) FreeProxy(**it);
 }
 
+bool W3dScatterCircularCollection(int source, Object* target, const Object* emitter) {
+    return source == ScatterSource::Coll && target && target->getType() == ObjectType::collection &&
+           Inside(emitter, target);
+}
+
 void W3dScatterPool(Modifier* md, Mesh* emitter, std::vector<Object*>& out) {
     out.clear();
-    if (!md) return;
+    if (!md || W3dScatterCircularCollection(md->scatSource, md->target, emitter)) return;
     switch (md->scatSource) {
         case ScatterSource::Obj:
             if (md->target && md->target != (Object*)emitter && !Inside((Object*)emitter, md->target) && HasMesh(md->target))
@@ -338,6 +343,7 @@ void W3dScatterSourceMatrix(const float* copy16, Object* src, Matrix4& out) {
 }
 
 unsigned W3dScatterSignature(Modifier* md, Mesh* emitter) {
+    if (md && W3dScatterCircularCollection(md->scatSource, md->target, emitter)) return 0;
     std::vector<Object*> pool; W3dScatterPool(md, emitter, pool);
     unsigned h = 2166136261u;
     h = (h ^ (unsigned)pool.size()) * 16777619u;
@@ -356,8 +362,13 @@ bool W3dScatterStale(Mesh* m) {
     if (!m) return false;
     for (size_t i = 0; i < m->modifiers.size(); i++) {
         Modifier* md = m->modifiers[i];
-        if (!ScatterOn(m, md) || md->scatMode != 0) continue;   // (las instancias dibujan la fuente como esta)
-        if (W3dScatterSignature(md, m) != md->scatRt.sig) return true;
+        if (!ScatterOn(m, md)) continue;
+        if (md->scatMode == 0) {
+            if (W3dScatterSignature(md, m) != md->scatRt.sig) return true;
+        } else if (md->scatSource == ScatterSource::Coll && md->target &&
+                   (md->scatRt.sig == 0) != W3dScatterCircularCollection(md->scatSource, md->target, m)) {
+            return true;
+        }
     }
     return false;
 }
@@ -366,8 +377,9 @@ void W3dScatterRun(Modifier* md, Mesh* emitter, PolyMesh& W, bool render) {
     (void)render;
     W3dScatterRuntime& rt = md->scatRt;
     rt.mats.clear(); rt.pick.clear();
-    std::vector<Object*> pool; W3dScatterPool(md, emitter, pool);
     rt.sig = W3dScatterSignature(md, emitter);
+    if (!rt.sig) return;   // fuente circular: conserva la geometría del emisor
+    std::vector<Object*> pool; W3dScatterPool(md, emitter, pool);
     int count = (int)(md->scatCount + 0.5f);
     if (count < 0) count = 0;
     if (count > 1000000) count = 1000000;
@@ -453,7 +465,8 @@ bool W3dScatterHasInstances(const Mesh* m) {
     if (!m) return false;
     for (size_t i = 0; i < m->modifiers.size(); i++) {
         const Modifier* md = m->modifiers[i];
-        if (ScatterOn(m, md) && md->scatMode == 1 && !md->scatRt.mats.empty()) return true;
+        if (ScatterOn(m, md) && md->scatMode == 1 && !md->scatRt.mats.empty() &&
+            !W3dScatterCircularCollection(md->scatSource, md->target, m)) return true;
     }
     return false;
 }
@@ -492,6 +505,7 @@ bool W3dScatterRender(Mesh* m, bool draw) {
     for (size_t i = 0; i < m->modifiers.size(); i++) {
         Modifier* md = m->modifiers[i];
         if (!ScatterOn(m, md) || md->scatMode != 1) continue;
+        if (W3dScatterCircularCollection(md->scatSource, md->target, m)) continue;
         if (!md->scatShowEmitter) hide = true;
         if (!draw || md->scatRt.mats.empty() || gScatterDepth > 1) continue;
         std::vector<Object*> pool; W3dScatterPool(md, m, pool);

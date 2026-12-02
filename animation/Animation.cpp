@@ -1,3 +1,4 @@
+#include "objects/Particles.h"
 #include "Animation.h"
 #include "W3dNames.h"   // LA regla de nombres unicos (compartida)
 #include "VertexAnimation.h"   // guardar el rango en la animacion propia (kind 3)
@@ -1433,6 +1434,7 @@ void W3dMaterialsRestEnd(std::vector<W3dMatRest>& saved) {
 // de jerarquia con retarget "rotaciones" deja a los descendientes solo con su rotacion
 enum { kChannelPos = 1, kChannelRot = 2, kChannelEsc = 4, kChannelAll = 7 };
 static void ApplyCurvesGameChannels(Object* o, std::vector<AnimProperty>& props, float fr, int transform) {
+    if (o->getType() == ObjectType::particles) W3dApplyParticleCurves(*static_cast<Particles*>(o), props, fr);
     const int frame = (int)fr;
     bool hasP = false, hasR = false, hasS = false, hasV = false, hasRnd = false;
     bool hasCol = false, hasAmb = false, hasSpec = false, hasAtt = false, hasSpot = false;
@@ -1550,6 +1552,7 @@ void W3dAnimSceneTick(float dt) {
     }
     W3dActiveCamApply(gEscGame, f);   // los CORTES de camara de la cinematica
     W3dApplyMaterialTracks(gEscGame, gEscGameF);   // los MATERIALES animados (frame continuo, como los objetos)
+    ApplySceneVertexAnimations(gEscGameF);
 }
 
 int W3dAnimSceneFrame() { return gEscGame < 0 ? -1 : (int)gEscGameF; }

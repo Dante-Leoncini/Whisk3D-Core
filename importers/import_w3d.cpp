@@ -46,6 +46,7 @@
 #include "ViewPorts/LayoutInput.h" // LayoutDefault: el fallback de un .w3d sin bloque Layout
 #include "ViewPorts/Timeline.h"
 #include "ViewPorts/UVEditor.h"  // BuildLayout: faltaban en el mapeo de lectura y un
+#include "ViewPorts/ViewportTabs.h"   // BuildLayout: el modo pestanias de un viewport
 #include "ViewPorts/Console.h"   // layout guardado con UV/Console caia al default
 #include "ViewPorts/IDE.h"       // layouts con el editor de texto de scripts (IDE)
 #include "ViewPorts/LayoutTree.h" // abrir un proyecto LIBERA el layout anterior (ViewportDeleteTree)
@@ -458,10 +459,33 @@ ViewportBase* BuildLayout(Node* n){
         ApplyTimelineProps(t, n->props);
         return t;
     }
-    if(n->type == "UVEditor")  return new UVEditor();
+    if(n->type == "UVEditor") {   // (con lo que se ve: su menu View, ver SaveW3D)
+        UVEditor* uv = new UVEditor();
+        struct BGet { const std::map<std::string,std::string>& p; BGet(const std::map<std::string,std::string>& m):p(m){}
+            bool operator()(const char* k, bool def) const {
+                std::map<std::string,std::string>::const_iterator it = p.find(k);
+                return it != p.end() ? (it->second == "true" || it->second == "1") : def; } } B(n->props);
+        uv->syncSelection = B("syncSelection", uv->syncSelection);
+        uv->repeatTexture = B("repeatTexture", uv->repeatTexture);
+        uv->showUV        = B("showUV", uv->showUV);
+        uv->showArm2D     = B("showArm2D", uv->showArm2D);
+        uv->showCursor2D  = B("showCursor2D", uv->showCursor2D);
+        uv->showGizmo     = B("showGizmo", uv->showGizmo);
+        uv->uvOnlySel     = B("onlySelected", uv->uvOnlySel);
+        uv->uvShowHidden  = B("showHidden", uv->uvShowHidden);
+        return uv;
+    }
     if(n->type == "Console")   return new Console();
     if(n->type == "IDE")       return new IDE();
 
+    // EL MODO PESTANIAS: cada hijo es una pestania; "Active" la que se ve (las otras quedan minimizadas, vivas)
+    if(n->type == "ViewportTabs"){
+        std::vector<ViewportBase*> list;
+        for (size_t k = 0; k < n->children.size(); k++) { ViewportBase* c = BuildLayout(n->children[k]); if (c) list.push_back(c); }
+        if (list.empty()) return new Viewport3D();
+        const int act = (int)GetFloatOrDefault(n->props, "Active", 0.0f);
+        return new ViewportTabs(list, act);
+    }
     if(n->type == "ViewportRow" || n->type == "ViewportColumn"){
         bool isRow = (n->type == "ViewportRow");
         float split = GetFloatOrDefault(n->props, "Split", 0.5f);
@@ -1273,6 +1297,8 @@ Object* CreateObjectFromNode(Node* n, Object* parent){
         // la textura se resuelve contra la carpeta del .w3d (como filePath del Wavefront)
         if (p.count("texture")) pt->texture = GetFilePath(w3dMapAt(p, "texture"));
         pt->count      = GetFloatOrDefault(p, "count",   pt->count);
+        pt->startTime = Particles::ClampStart(GetFloatOrDefault(p, "startTime", 0.0f));
+        pt->seed = Particles::ClampSeed(GetFloatOrDefault(p, "seed", 0.0f));
         pt->life       = GetFloatOrDefault(p, "life",       pt->life);
         pt->size       = GetFloatOrDefault(p, "size",        pt->size);
         pt->vel        = GetFloatOrDefault(p, "vel",        pt->vel);
@@ -1992,6 +2018,7 @@ static void LoadAnimsVertex(JVal* j, Mesh* mesh, const std::string& base) {
         anim->startFrame= JI(a, "start", 1);
         anim->endFrame  = JI(a, "end", 250);
         anim->fps       = JI(a, "fps", 30);
+        anim->syncSceneFrame = JB(a, "syncSceneFrame", false);
         anim->target    = mesh;
         // FRAMES: preferir el blob binario (self-contained). Legacy: frameCount + .obj.
         std::string buffers = JS(a, "buffers", "");
@@ -2078,6 +2105,7 @@ static int ModTypeInt(const std::string& t) {
     if (t == "mirror")  return ModifierType::Mirror;
     if (t == "array")   return ModifierType::Array;
     if (t == "subsurf") return ModifierType::SubdivisionSurface;
+    if (t == "decimate") return ModifierType::Decimate;
     if (t == "boolean") return ModifierType::Boolean;
     if (t == "cullingtri") return ModifierType::CullingTri;
     if (t == "scatter") return ModifierType::Scatter;
@@ -2131,6 +2159,26 @@ static void LoadModifiers(JVal* j, Mesh* mesh) {
             md->subLevel       = JF(e, "level", md->subLevel);
             md->subRenderLevel = JF(e, "renderLevel", md->subRenderLevel);
             md->subSimple      = JB(e, "simple", md->subSimple);
+        } else if (type == ModifierType::Decimate) {
+            DecimateOptions& d = md->decimate;
+            const std::string mode = JS(e, "mode", "collapse");
+            d.mode = mode == "planar" ? DecimateOptions::Planar :
+                mode == "unsubdivide" ? DecimateOptions::Unsubdivide : DecimateOptions::Collapse;
+            d.ratio = std::max(0.0f, std::min(1.0f, JF(e, "ratio", d.ratio)));
+            d.iterations = std::max(0.0f, std::min(100.0f, JF(e, "iterations", d.iterations)));
+            d.angleLimit = std::max(0.0f, std::min(180.0f, JF(e, "angleLimit", d.angleLimit)));
+            d.symmetry = JB(e, "symmetry", d.symmetry);
+            d.axis = std::max(0, std::min(2, JI(e, "axis", d.axis)));
+            d.triangulate = JB(e, "triangulate", d.triangulate);
+            d.group = JS(e, "vertexGroup", "");
+            d.invertGroup = JB(e, "invertGroup", d.invertGroup);
+            d.factor = std::max(0.0f, std::min(1000.0f, JF(e, "factor", d.factor)));
+            d.delimitNormal = JB(e, "normal", d.delimitNormal);
+            d.delimitMaterial = JB(e, "material", d.delimitMaterial);
+            d.delimitSeam = JB(e, "seam", d.delimitSeam);
+            d.delimitSharp = JB(e, "sharp", d.delimitSharp);
+            d.delimitUV = JB(e, "uv", d.delimitUV);
+            d.boundaries = JB(e, "boundaries", d.boundaries);
         } else if (type == ModifierType::Screw) {
             md->screwAngle       = JF(e, "angle", md->screwAngle);
             md->screwHeight      = JF(e, "height", md->screwHeight);
@@ -2520,6 +2568,7 @@ static void JsonArm2DLoad(JVal* j, Mesh* mesh) {
             Armature2D* arm = mesh->armatures2d[idx];
             JsonArm2DBones(JChild(e, "bones", 5), arm);
             JsonArm2DClips(JChild(e, "anims", 5), arm);
+            arm->visible = JB(e, "visible", true);   // (el ojo del outliner)
             if (!arm->anims.empty()) {
                 arm->activeAnim = JI(e, "activeAnim", 0);
                 // indice de lista: fuera de rango (por arriba O por abajo) -> el primero
@@ -2939,6 +2988,9 @@ static Object* JsonObjectCreate(JVal* j, Object* parent, const std::string& base
         // LA FORMA (tubo / cinta) y su material (ausentes = solo la linea, como siempre). Antes que las splines:
         // la primera teselacion ya arma la geometria con todo esto
         cv->resolution      = JF(j, "resolution", cv->resolution);
+        cv->overrideSplineResolution = JB(j, "overrideSplineResolution", false);
+        cv->renderResolution = JF(j, "renderResolution", cv->renderResolution);
+        cv->useRenderResolution = JB(j, "useRenderResolution", false);
         cv->bevelDepth      = JF(j, "bevelDepth", 0.0f);
         cv->bevelResolution = JF(j, "bevelResolution", cv->bevelResolution);
         cv->extrude         = JF(j, "extrude", 0.0f);
@@ -3533,6 +3585,8 @@ static Object* JsonObjectCreate(JVal* j, Object* parent, const std::string& base
         CommonJson(j, pt);
         pt->texture    = JsonPathField(JS(j, "texture", ""), base);   // entrada del contenedor v4 (o ruta externa)
         pt->count      = JF(j, "count",   pt->count);
+        pt->startTime = Particles::ClampStart(JF(j, "startTime", 0.0f));
+        pt->seed = Particles::ClampSeed(JF(j, "seed", 0.0f));
         pt->life       = JF(j, "life",       pt->life);
         pt->size       = JF(j, "size",        pt->size);
         pt->vel        = JF(j, "vel",        pt->vel);
@@ -3577,7 +3631,7 @@ static Object* JsonObjectCreate(JVal* j, Object* parent, const std::string& base
             }
             JVal* cf = JChild(j, "colorFinal", 5);
             if (cf) {
-                pt->useColorFinal = true;
+                pt->useColorFinal = JB(j, "useColorFinal", true);
                 for (size_t k = 0; k < cf->list.size() && k < 4; k++)
                     if (cf->list[k] && cf->list[k]->type == 1) pt->colorFinal[k] = (float)cf->list[k]->num;
             }

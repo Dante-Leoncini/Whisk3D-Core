@@ -828,8 +828,9 @@ void EditMesh::SelectLoopEdge(int edgeK, bool onlyThis) {
             cur = next;
         }
     }
+    const unsigned char select = onlyThis || !edgeSel[edgeK];
     if (onlyThis) edgeSel.assign(nE, 0);
-    for (int e=0;e<nE;e++) if (inLoop[e]) edgeSel[e]=1;
+    for (int e=0;e<nE;e++) if (inLoop[e]) edgeSel[e]=select;
     activeIdx = -1;
     Recolor();
 }

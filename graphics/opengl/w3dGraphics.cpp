@@ -1104,13 +1104,13 @@ static GLenum LightFvGL(LightFv p) {
         case LightSpecular: return GL_SPECULAR;
         case LightPosition: return GL_POSITION;
         case LightArea:     break;   // (sin luces de area: no llega, ver LightNfv)
-        case LightSunSize:  break;   // (idem el tamanio del sol: no llega)
+        case LightSourceSize:  break;   // (idem el tamanio de la fuente: no llega)
     }
     return GL_AMBIENT;
 }
 // (la POSICION se transforma con la modelview vigente: la perezosa tiene que estar en GL)
 // (LA DE AREA: el GL fijo no la tiene, Light.cpp ya la armo como foco)
-void Light0fv(LightFv p, const float* v) { if (p == LightArea || p == LightSunSize) return; if (p == LightPosition) MatricesSync(); W3D_GLC(glLightfv(GL_LIGHT0, LightFvGL(p), v)); }
+void Light0fv(LightFv p, const float* v) { if (p == LightArea || p == LightSourceSize) return; if (p == LightPosition) MatricesSync(); W3D_GLC(glLightfv(GL_LIGHT0, LightFvGL(p), v)); }
 static GLenum LightFGL(LightF p) {
     switch (p) {
         case LightConstantAtt:  return GL_CONSTANT_ATTENUATION;
@@ -1128,7 +1128,7 @@ void SetLightEnabled(unsigned int id, bool on) {
     if (on) W3D_GLC(glEnable(id)); else W3D_GLC(glDisable(id));
 }
 void LightNfv(int i, LightFv p, const float* v) {
-    if (i < 0 || i >= LightsMax || p == LightArea || p == LightSunSize) return;
+    if (i < 0 || i >= LightsMax || p == LightArea || p == LightSourceSize) return;
     if (p == LightPosition) MatricesSync();
     g_otherStat++;
     W3D_GLC(glLightfv(GL_LIGHT0 + (GLenum)i, LightFvGL(p), v));

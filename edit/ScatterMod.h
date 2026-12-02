@@ -39,6 +39,9 @@ class Object;
 class Material;
 struct PolyMesh;
 
+// Una colección fuente no puede contener al emisor, ni siquiera en un descendiente.
+bool W3dScatterCircularCollection(int source, Object* target, const Object* emitter);
+
 // las FUENTES del modificador, resueltas ahora (el objeto, los de la coleccion, los de la escena, los de la libreria
 // cargada). Nunca el emisor ni algo que lo contenga
 void W3dScatterPool(Modifier* md, Mesh* emitter, std::vector<Object*>& out);

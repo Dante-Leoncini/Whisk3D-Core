@@ -6,6 +6,7 @@
 // ============================================================================
 #include "w3dGraphics.h"           // abstraccion de graficos (independencia de OpenGL)
 #include "Particles.h"
+#include "animation/Animation.h"
 #include "objects/CameraBase.h"   // g_renderCamRight/Up: la vista bindeada (billboards)
 #include "objects/Culling.h"      // W3dMeasureCamera: el ojo del emissionRadius
 #include "objects/Camera.h"       // Camera (la activa del juego)
@@ -22,6 +23,165 @@
 #include "base/W3dNoNearFar.h"   // (Windows: windows.h define near/far como macros vacias)
 
 namespace gfx = w3dEngine;
+
+float Particles::ClampSeed(float value) {
+    if (!(value > 0.0f)) return 0.0f;
+    if (value >= 1000000.0f) return 1000000.0f;
+    return (float)floor((double)value + 0.5);
+}
+
+float Particles::ClampStart(float value) {
+    if (value != value) return 0.0f;
+    if (value < -60.0f) return -60.0f;
+    return value <= 3600.0f ? value : 3600.0f;
+}
+
+namespace {
+template <class T, T Particles::*Member>
+float ParticleGet(const Particles& e) { return (float)(e.*Member); }
+template <float Particles::*Member>
+void ParticleFloat(Particles& e, float v) { e.*Member = v; }
+template <bool Particles::*Member>
+void ParticleBool(Particles& e, float v) { e.*Member = v >= 0.5f; }
+template <int Particles::*Member>
+void ParticleInt(Particles& e, float v) {
+    e.*Member = v > 0.0f ? (int)(v >= 4096.0f ? 4096.0f : v + 0.5f) : 0;
+}
+void ParticleSeed(Particles& e, float v) { e.seed = Particles::ClampSeed(v); }
+template <int N, float (Particles::*Member)[N], int I>
+float ParticleArrayGet(const Particles& e) { return (e.*Member)[I]; }
+template <int N, float (Particles::*Member)[N], int I>
+void ParticleArraySet(Particles& e, float v) { (e.*Member)[I] = v; }
+
+struct ParticleChannelInfo {
+    const char* name;
+    float (*get)(const Particles&);
+    void (*set)(Particles&, float);
+    bool step;
+};
+#define PART_FLOAT(name, field) { name, ParticleGet<float, &Particles::field>, ParticleFloat<&Particles::field>, false }
+#define PART_BOOL(name, field)  { name, ParticleGet<bool, &Particles::field>, ParticleBool<&Particles::field>, true }
+#define PART_INT(name, field)   { name, ParticleGet<int, &Particles::field>, ParticleInt<&Particles::field>, true }
+#define PART_SEED(name, field)  { name, ParticleGet<float, &Particles::field>, ParticleSeed, true }
+#define PART_ARRAY(name, field, n, i) { name, ParticleArrayGet<n, &Particles::field, i>, ParticleArraySet<n, &Particles::field, i>, false }
+const ParticleChannelInfo kParticleChannels[PartChannelCount] = {
+    PART_BOOL("Active", active),
+    PART_FLOAT("Rate", count),
+    PART_FLOAT("Lifetime", life),
+    PART_SEED("Seed", seed),
+    PART_FLOAT("Size", size),
+    PART_FLOAT("Velocity", vel),
+    PART_FLOAT("Spread", dispersion),
+    PART_FLOAT("Gravity", gravity),
+    PART_FLOAT("Variation", variation),
+    PART_FLOAT("Turbulence", turbulence),
+    PART_FLOAT("Drag (speed kept per second)", drag),
+    PART_FLOAT("Growth (size per second)", growth),
+    PART_FLOAT("Growth kept per second", brakeGrowth),
+    PART_BOOL("Random angle (0-360)", rotation),
+    PART_FLOAT("Start angle", initialRot),
+    PART_FLOAT("Angle random", rotRandom),
+    PART_FLOAT("Spin", velRotation),
+    PART_FLOAT("Spin random", velRotRandom),
+    PART_BOOL("Random spin direction", turnSignRandom),
+    PART_BOOL("Smooth texture", filtered),
+    PART_BOOL("Fade out", fade),
+    PART_FLOAT("Alpha kept per second", alphaDecays),
+    PART_FLOAT("Dies below alpha", alphaDeath),
+    PART_FLOAT("Fade in", appear),
+    PART_BOOL("End color", useColorFinal),
+    PART_ARRAY("Near fade from", fadeNear, 2, 0),
+    PART_ARRAY("Near fade to", fadeNear, 2, 1),
+    PART_ARRAY("Far fade from", fadeFar, 2, 0),
+    PART_ARRAY("Far fade to", fadeFar, 2, 1),
+    PART_FLOAT("Stretch (seconds of velocity)", stretch),
+    PART_FLOAT("Trail step", trailStep),
+    PART_FLOAT("Line width", thicknessLine),
+    PART_FLOAT("Frame rate (0 = whole life)", flipFps),
+    PART_BOOL("Play once (dies at the end)", flipOnce),
+    PART_INT("Trail points", trailPoints),
+    PART_INT("Flipbook frames", flipFrames),
+    PART_INT("Columns", flipCols),
+    PART_INT("Rows", flipRows),
+    PART_ARRAY("Color R", color, 4, 0),
+    PART_ARRAY("Color G", color, 4, 1),
+    PART_ARRAY("Color B", color, 4, 2),
+    PART_ARRAY("Color A", color, 4, 3),
+    PART_ARRAY("Color at death R", colorFinal, 4, 0),
+    PART_ARRAY("Color at death G", colorFinal, 4, 1),
+    PART_ARRAY("Color at death B", colorFinal, 4, 2),
+    PART_ARRAY("Color at death A", colorFinal, 4, 3),
+    PART_ARRAY("Base velocity X", velLocal, 3, 0),
+    PART_ARRAY("Base velocity Y", velLocal, 3, 1),
+    PART_ARRAY("Base velocity Z", velLocal, 3, 2),
+    PART_ARRAY("Random velocity X", velRandom, 3, 0),
+    PART_ARRAY("Random velocity Y", velRandom, 3, 1),
+    PART_ARRAY("Random velocity Z", velRandom, 3, 2),
+    PART_ARRAY("Acceleration X", acceleration, 3, 0),
+    PART_ARRAY("Acceleration Y", acceleration, 3, 1),
+    PART_ARRAY("Acceleration Z", acceleration, 3, 2),
+    PART_ARRAY("Random spawn position X", posRandom, 3, 0),
+    PART_ARRAY("Random spawn position Y", posRandom, 3, 1),
+    PART_ARRAY("Random spawn position Z", posRandom, 3, 2),
+};
+#undef PART_FLOAT
+#undef PART_BOOL
+#undef PART_INT
+#undef PART_SEED
+#undef PART_ARRAY
+
+bool ParticleChannelValid(int channel) { return channel >= 0 && channel < PartChannelCount; }
+
+void SyncSeed(Particles& e) {
+    const unsigned value = (unsigned)Particles::ClampSeed(e.seed);
+    const unsigned actual = value ? value : 2463534242u;
+    if (e.appliedSeed != actual) {
+        e.appliedSeed = actual;
+        e.sys.rng = actual;
+    }
+}
+} // namespace
+
+const char* W3dParticleChannelName(int c) {
+    return ParticleChannelValid(c) ? kParticleChannels[c].name : NULL;
+}
+
+bool W3dParticleChannelIsStep(int c) {
+    return ParticleChannelValid(c) && kParticleChannels[c].step;
+}
+
+float W3dParticleChannelGet(const Particles& e, int c) {
+    return ParticleChannelValid(c) ? kParticleChannels[c].get(e) : 0.0f;
+}
+
+void W3dParticleChannelSet(Particles& e, int c, float v) {
+    if (ParticleChannelValid(c)) kParticleChannels[c].set(e, v);
+}
+
+float W3dParticleCurveValue(const AnimProperty& curve, float frame, float fallback) {
+    if (curve.keyframes.empty()) return fallback;
+    if (!W3dParticleChannelIsStep(curve.component)) return curve.EvalF(frame, fallback);
+    // Los tildes y enteros se mantienen hasta la clave siguiente, incluso con curvas importadas.
+    size_t lo = 0, hi = curve.keyframes.size();
+    while (lo + 1 < hi) {
+        const size_t mid = (lo + hi) / 2;
+        if (curve.keyframes.Frame(mid) <= frame) lo = mid;
+        else hi = mid;
+    }
+    return curve.keyframes.Value(lo);
+}
+
+bool W3dApplyParticleCurves(Particles& e, const std::vector<AnimProperty>& curves, float frame) {
+    bool applied = false;
+    for (size_t i = 0; i < curves.size(); ++i) {
+        const AnimProperty& curve = curves[i];
+        const int c = curve.component;
+        if (curve.Property != AnimParticle || !ParticleChannelValid(c) || curve.keyframes.empty()) continue;
+        W3dParticleChannelSet(e, c, W3dParticleCurveValue(curve, frame, W3dParticleChannelGet(e, c)));
+        applied = true;
+    }
+    return applied;
+}
 
 // ---------------------------------------------------------------------------
 //  La ruta de la textura -> lo que decodifica stb. Mismo contrato que el
@@ -89,8 +249,8 @@ static void SyncConfig(Particles* p) {
     s.fadeIn = 0.0f;
     s.fadeOut = p->fade ? 1.0f : 0.0f;   // 1 = el alfa baja a 0 a lo largo de TODA la vida
     // tope de vivas: lo que pide el rate + margen para las rafagas
-    int limit = (int)(p->count * v) + 64;
-    if (limit < 64) limit = 64; if (limit > 4096) limit = 4096;
+    const float expected = p->count * v;
+    int limit = expected > 0.0f ? (expected >= 4032.0f ? 4096 : (int)expected + 64) : 64;
     s.maxParts = limit;
     // FLIPBOOK por edad: el Core recorre la grilla del atlas segun la edad de cada particula
     s.flipCols = p->flipCols > 0 ? p->flipCols : 1;
@@ -117,8 +277,7 @@ static void SyncConfig(Particles* p) {
 // origen (mundo) + eje +Y local llevado a mundo (la direccion del cono). La matriz
 // EFECTIVA: el chorro sale de donde se VE el emisor (mismo criterio que Culling).
 // los ejes LOCALES del emisor en mundo (normalizados): para las cajas de azar y la aceleracion propia
-static void LocalAxes(Particles* p, Vector3& ex, Vector3& ey, Vector3& ez) {
-    Matrix4 W; p->GetWorldMatrix(W);
+static void LocalAxes(const Matrix4& W, Vector3& ex, Vector3& ey, Vector3& ez) {
     ex = Vector3(W.m[0], W.m[1], W.m[2]); ey = Vector3(W.m[4], W.m[5], W.m[6]); ez = Vector3(W.m[8], W.m[9], W.m[10]);
     float l;
     l = ex.Length(); if (l > 1e-6f) ex = ex * (1.0f / l);
@@ -127,14 +286,14 @@ static void LocalAxes(Particles* p, Vector3& ex, Vector3& ey, Vector3& ez) {
 }
 // lo AVANZADO de una particula recien nacida: caja de posicion, azar de velocidad y aceleracion propia
 // (en ejes locales del emisor, llevados a mundo). Sin nada seteado no toca el LCG (secuencia intacta).
-static void ApplyAdvanced(Particles* p, w3dEngine::Particle* q) {
+static void ApplyAdvanced(Particles* p, w3dEngine::Particle* q, const Matrix4& world) {
     if (!q) return;
     bool hasPos = p->posRandom[0] != 0.0f || p->posRandom[1] != 0.0f || p->posRandom[2] != 0.0f;
     bool hasVel = p->velRandom[0] != 0.0f || p->velRandom[1] != 0.0f || p->velRandom[2] != 0.0f;
     bool hasBase = p->velLocal[0] != 0.0f || p->velLocal[1] != 0.0f || p->velLocal[2] != 0.0f;
     bool hasAcc = p->acceleration[0] != 0.0f || p->acceleration[1] != 0.0f || p->acceleration[2] != 0.0f;
     if (!hasPos && !hasVel && !hasAcc && !hasBase) return;
-    Vector3 ex, ey, ez; LocalAxes(p, ex, ey, ez);
+    Vector3 ex, ey, ez; LocalAxes(world, ex, ey, ez);
     w3dEngine::ParticleSystem& s = p->sys;
     if (hasPos) {
         Vector3 d = ex * (p->posRandom[0] * s.rnd(-1.0f, 1.0f)) + ey * (p->posRandom[1] * s.rnd(-1.0f, 1.0f)) + ez * (p->posRandom[2] * s.rnd(-1.0f, 1.0f));
@@ -154,8 +313,7 @@ static void ApplyAdvanced(Particles* p, w3dEngine::Particle* q) {
     }
 }
 
-static void OriginAndAxis(Particles* p, Vector3& pos, Vector3& axis) {
-    Matrix4 W; p->GetWorldMatrix(W);
+static void OriginAndAxis(const Matrix4& W, Vector3& pos, Vector3& axis) {
     pos  = Vector3(W.m[12], W.m[13], W.m[14]);
     axis = Vector3(W.m[4], W.m[5], W.m[6]);   // columna Y (column-major)
     float l = sqrtf(axis.x*axis.x + axis.y*axis.y + axis.z*axis.z);
@@ -199,20 +357,29 @@ static void ApplyRotation(Particles* p, w3dEngine::Particle* q) {
 
 void Particles::Emit(int n) {
     if (n <= 0 || !active) return;   // activo false = apagado del todo (tampoco rafagas)
+    SyncSeed(*this);
     SyncConfig(this);
-    Vector3 o, e; OriginAndAxis(this, o, e);
+    Matrix4 world; GetWorldMatrix(world);
+    Vector3 o, e; OriginAndAxis(world, o, e);
+    const int textures = sys.nTex;
+    if (seed != 0.0f) sys.nTex = 0;
     for (int i = 0; i < n; i++) {
         w3dEngine::Particle* q = sys.EmitCone(o.x, o.y, o.z, e.x, e.y, e.z, VelWithVariation(this), dispersion);
         if (!q) break;
         ApplyRotation(this, q);
-        ApplyAdvanced(this, q);
+        ApplyAdvanced(this, q, world);
     }
+    sys.nTex = textures;
     g_redraw = true;
 }
 
-void Particles::Tick(float dt, bool canEmit) {
+void Particles::Tick(float dt, bool canEmit, const Matrix4* world) {
     if (dt <= 0.0f) return;
+    SyncSeed(*this);
     SyncConfig(this);
+    const int textures = sys.nTex;
+    if (world || seed != 0.0f) sys.nTex = 0;
+
     // la EMISION respeta 'canEmit' (visible); la SIMULACION (sys.Update, abajo) corre SIEMPRE -> las
     // particulas VIVAS (mundo) avanzan y MUEREN aunque el emisor se oculte. Antes, si el objeto era !visible,
     // W3dParticlesTick lo salteaba entero -> las ya emitidas se congelaban y NUNCA morian (acumulacion infinita).
@@ -221,19 +388,48 @@ void Particles::Tick(float dt, bool canEmit) {
         // a proposito, el Emit() del Core no sabe de conos ni del transform)
         emAcc += count * dt;
         if (emAcc >= 1.0f) {
-            Vector3 o, e; OriginAndAxis(this, o, e);
+            Matrix4 current;
+            if (!world) { GetWorldMatrix(current); world = &current; }
+            Vector3 o, e; OriginAndAxis(*world, o, e);
             while (emAcc >= 1.0f) {
                 emAcc -= 1.0f;
                 w3dEngine::Particle* q = sys.EmitCone(o.x, o.y, o.z, e.x, e.y, e.z, VelWithVariation(this), dispersion);
                 if (!q) { emAcc = 0.0f; break; }
                 ApplyRotation(this, q);
-                ApplyAdvanced(this, q);
+                ApplyAdvanced(this, q, *world);
             }
         }
     } else {
         emAcc = 0.0f;
     }
+    sys.nTex = textures;
     sys.Update(dt);   // gravedad + vida en espacio de MUNDO
+}
+
+void Particles::RefreshDrawConfig() { SyncConfig(this); }
+
+void Particles::ResetSimulation() {
+    sys.Clear();
+    sys.phase = 0.0f;
+    emAcc = 0.0f;
+    appliedSeed = 0;
+    runtimeStarted = false;
+    runtimeElapsed = 0.0f;
+}
+
+void Particles::TickRuntime(float dt, bool canEmit) {
+    const float start = ClampStart(startTime);
+    if (!runtimeStarted) {
+        runtimeStarted = true;
+        if (canEmit && active && count > 0.0f && start < 0.0f) {
+            const float step = 1.0f / (AnimFPS > 0 ? (float)AnimFPS : 30.0f);
+            const int frames = (int)floorf(-start / step + 0.0001f);
+            for (int i = 0; i < frames; ++i) Tick(step);
+        }
+    }
+    const float delta = runtimeElapsed >= start ? dt : std::max(0.0f, runtimeElapsed + dt - start);
+    if (runtimeElapsed < start) runtimeElapsed += dt;
+    if (delta > 0.0f) Tick(delta, canEmit);
 }
 
 // ---------------------------------------------------------------------------
@@ -274,7 +470,7 @@ void Particles::RenderObject() {
 
     // gizmo del EMISOR (overlay del editor, jamas en el render final): una flechita
     // +Y local (la boca del cono), con el color de seleccion de siempre
-    if (!g_showOverlays) return;
+    if (!g_showOverlays || !select) return;
     { extern bool g_showParticles; if (!g_showParticles) return; } // toggle "Particles": oculta SOLO el gizmo (la flecha), no las particulas
     static const GLfloat arrow[] = {
         0,0,0,       0,0.6f,0,                 // el tallo (+Y local)
@@ -458,29 +654,34 @@ static void CollectEmitters(Object* o) {
     if (o->getType() == ObjectType::particles) gEmitters.push_back((Particles*)o);
     for (size_t i = 0; i < o->Childrens.size(); i++) CollectEmitters(o->Childrens[i]);
 }
-void W3dParticlesTick(float dt) {
-    if (!SceneCollection || dt <= 0.0f) return;
+const std::vector<Particles*>& W3dSceneEmitters() {
     static unsigned built = 0;
     static Object* root = 0;
     static int age = 0;
     if (built != W3dLiveChanges() || root != SceneCollection || ++age >= 120) {
         gEmitters.clear();
-        if (!W3dLiveOfType((int)ObjectType::particles).empty()) CollectEmitters(SceneCollection);
+        if (SceneCollection && !W3dLiveOfType((int)ObjectType::particles).empty()) CollectEmitters(SceneCollection);
         built = W3dLiveChanges(); root = SceneCollection; age = 0;
     }
-    if (gEmitters.empty()) return;
+    return gEmitters;
+}
+
+void W3dParticlesTick(float dt) {
+    if (!SceneCollection || dt <= 0.0f) return;
+    const std::vector<Particles*>& emitters = W3dSceneEmitters();
+    if (emitters.empty()) return;
     // el "ojo" de la medida: la camara del juego jugando, o la vista que dibuja
     Vector3 eye; bool hasEye = false;
     Camera* cam = W3dMeasureCamera(false);
     if (cam) { eye = cam->GetGlobalPosition(); hasEye = true; }
     else if (g_viewBound) { eye = g_renderCamPos; hasEye = true; }
-    for (size_t i = 0; i < gEmitters.size(); i++) {
-        Particles* p = gEmitters[i];
+    for (size_t i = 0; i < emitters.size(); i++) {
+        Particles* p = emitters[i];
         // INACTIVO (sin vivas y sin emision continua: las rafagas de emitir() salen en el acto, no pasan por aca):
         // nada que simular ni emitir. Se saltea ANTES de la cadena de visibilidad y de la posicion de mundo (con un
         // Child Of a un hueso cuesta posar el esqueleto): en un nivel con decenas de emisores de efectos esperando
         // su rafaga, en el N95 eran ~14 ms por cuadro.
-        if (p->sys.parts.empty() && !(p->active && p->count > 0.0f)) { p->emAcc = 0.0f; continue; }
+        if (p->sys.parts.empty() && !(p->active && p->count > 0.0f) && p->startTime <= 0.0f) { p->emAcc = 0.0f; continue; }
         bool vis = true;
         const Object* a = p;
         const Object* limit = p;
@@ -491,7 +692,7 @@ void W3dParticlesTick(float dt) {
             Vector3 d = p->GetGlobalPosition() - eye;
             near = d.LengthSq() <= p->emissionRadius * p->emissionRadius;
         }
-        p->Tick(dt, vis && near);  // sin emitir: NO emite, SI simula lo vivo
+        p->TickRuntime(dt, vis && near);  // sin emitir: NO emite, SI simula lo vivo
     }
 }
 

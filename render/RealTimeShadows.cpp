@@ -226,8 +226,15 @@ void DrawProjector(const Piece& p) {
     Mesh* m = p.m;
     if (m->genValid && m->genVertex && m->genFaces && m->genFacesSize >= 3) {
         gfx::UnbindVBOs();
-        gfx::VertexPointer3f(0, m->genVertex);
-        gfx::DrawTriangles(m->genFacesSize, m->genFaces);
+        if (m->vboGenVer == m->genVersion && m->vboGenPos && m->vboGenIdx) {
+            gfx::VertexVBO(m->vboGenPos);
+            gfx::BindIndexVBO(m->vboGenIdx);
+            gfx::DrawTrianglesVBO(m->genFacesSize, 0);
+            gfx::UnbindVBOs();
+        } else {
+            gfx::VertexPointer3f(0, m->genVertex);
+            gfx::DrawTriangles(m->genFacesSize, m->genFaces);
+        }
         return;
     }
     m->RawPrepare();

@@ -607,8 +607,7 @@ static void RenderScene3D(int winW, int winH, float sl, float st, float safeW, f
     if (CameraActive) {
         CameraActive->UpdatePosition();     // riel + mirada (lo mismo que hace el viewport)
         CameraActive->UpdateLookAt();
-        v.cam.pos = CameraActive->pos;
-        v.cam.rot = CameraActive->Rot();
+        v.cam = CameraActive->WorldView();
         v.fov   = CameraActive->fov;
         v.nearC = CameraActive->nearClip;
         v.farC  = CameraActive->farClip;
@@ -914,6 +913,7 @@ void UndoCaptureRenames(const std::vector<W3dRenameDest>&) {}
 void UndoMergeLast(int) {}
 void UndoModRemove(Mesh*) {}
 void UndoModEmpty(Mesh*) {}
+void UndoModRemoveBaked(Mesh*, const std::vector<Modifier*>&) {}
 void UndoModAdd(Mesh*, int) {}
 void UndoModMove(Mesh*, int) {}
 bool UndoMoveLayerMesh(Mesh*, int, int, int) { return false; }

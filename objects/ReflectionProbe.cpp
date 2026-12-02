@@ -257,8 +257,12 @@ bool ReflectionProbeBakeFinish(ReflectionProbe* s, std::string* reason) {
     const int h = w / 2;
     std::vector<unsigned char> rgba;
     if (!RTProbeTakeReflection(rgba) || (int)rgba.size() != w * h * 4) { if (reason) *reason = "Nothing to bake"; return false; }
-    // LA TEXTURA: la misma si ya tenia una del mismo tamanio; si no, una nueva del proyecto (en memoria hasta guardar)
+    // Reusar solo una textura propia del mismo tamanio. Proyectos anteriores pueden tener sondas con la misma ruta.
     Texture* t = s->texture.empty() ? NULL : TextureFind(s->texture);
+    if (t && TexEditIsExternal(t)) t = NULL;
+    for (size_t i = 0; t && i < gProbes.size(); i++) {
+        if (gProbes[i] != s && gProbes[i]->texture == s->texture) t = NULL;
+    }
     TextureEditable* te = t ? TexEditGet(t) : NULL;
     if (te && te->w == w && te->h == h && (int)te->rgba.size() == w * h * 4) {
         te->rgba = rgba;
@@ -294,7 +298,17 @@ ReflectionProbe* ReflectionProbeDuplicate(ReflectionProbe* src) {
     for (int k = 0; k < 4; k++) d->backgroundColor[k] = src->backgroundColor[k];
     d->resolution = src->resolution; d->background = src->background; d->near = src->near; d->eachSeg = src->eachSeg;
     d->samples = src->samples; d->bounces = src->bounces;
-    d->texture = src->texture;   // (la misma imagen hasta que se hornee otra: el horneado de la copia crea la suya)
+#ifndef W3D_NO_EDITOR
+    if (src->type == W3D_REFLECTION_BAKED) {
+        TextureEditable* image = TexEditGet(src->Image());
+        if (image) {
+            Texture* copy = TexEditCreate("Reflejo " + src->name, image->rgba, image->w, image->h, image->alpha);
+            if (copy) d->texture = copy->path;
+        }
+        return d;
+    }
+#endif
+    d->texture = src->texture;
     return d;
 }
 

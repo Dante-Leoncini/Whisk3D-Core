@@ -69,6 +69,70 @@
 //  de las pisadas, un estallido puntual); con cantidad: 0 el emisor emite
 //  SOLO por rafagas. El comando del harness es partinfo (config + vivas).
 // ============================================================================
+enum ParticleChannel {
+    PartActive,
+    PartCount,
+    PartLife,
+    PartSeed,
+    PartSize,
+    PartSpeed,
+    PartDispersion,
+    PartGravity,
+    PartVariation,
+    PartTurbulence,
+    PartDrag,
+    PartGrowth,
+    PartGrowthBrake,
+    PartRotation,
+    PartInitialRot,
+    PartRandomRot,
+    PartRotSpeed,
+    PartRandomRotSpeed,
+    PartRandomSign,
+    PartFiltering,
+    PartFade,
+    PartAlphaDecay,
+    PartAlphaDeath,
+    PartAppear,
+    PartUseEndColor,
+    PartNearFrom,
+    PartNearTo,
+    PartFarFrom,
+    PartFarTo,
+    PartStretch,
+    PartTrailStep,
+    PartThickness,
+    PartFlipFps,
+    PartFlipOnce,
+    PartTrailPoints,
+    PartFlipFrames,
+    PartFlipCols,
+    PartFlipRows,
+    PartColorR,
+    PartColorG,
+    PartColorB,
+    PartColorA,
+    PartEndColorR,
+    PartEndColorG,
+    PartEndColorB,
+    PartEndColorA,
+    PartLocalVelX,
+    PartLocalVelY,
+    PartLocalVelZ,
+    PartRandomVelX,
+    PartRandomVelY,
+    PartRandomVelZ,
+    PartAccelerationX,
+    PartAccelerationY,
+    PartAccelerationZ,
+    PartRandomPosX,
+    PartRandomPosY,
+    PartRandomPosZ,
+    PartChannelCount
+};
+
+class AnimProperty;
+
 class Particles : public Object {
 public:
     // ---- propiedades (texto + v4 + panel; ver el contrato de arriba) ----
@@ -156,9 +220,15 @@ public:
     float trailStep;        // linea: segundos entre puntos
     float thicknessLine;    // linea: ancho en pixeles
 
+    float startTime;             // segundos respecto al inicio de la escena (negativo = precalentar)
+    float seed;                  // entero exacto en un float; 0 conserva la secuencia de los proyectos anteriores
+
     // ---- runtime (no se guarda) ----
     w3dEngine::ParticleSystem sys; // el sistema del Core: simula y dibuja
     float emAcc;                   // acumulador de la emision continua (cantidad/seg)
+    unsigned appliedSeed;
+    bool runtimeStarted;
+    float runtimeElapsed;
 
     Particles(Object* parent = NULL, Vector3 pos = Vector3(0,0,0))
         : Object(parent, "Particles", pos) {
@@ -179,6 +249,8 @@ public:
         appear = 0.0f; fadeNear[0] = fadeNear[1] = 0.0f; fadeFar[0] = fadeFar[1] = 0.0f;
         flipFps = 0.0f; flipOnce = false;
         shape = 0; stretch = 0.05f; trailPoints = 4; trailStep = 1.0f / 30.0f; thicknessLine = 1.0f;
+        startTime = 0.0f; seed = 0.0f;
+        appliedSeed = sys.rng; runtimeStarted = false; runtimeElapsed = 0.0f;
         sys.rate = 0.0f;      // la emision continua la lleva Tick (con cono), no el Core
         sys.spinMin = 0.0f; sys.spinMax = 0.0f; // sin giro azaroso: predecible (y testeable)
         sys.swayAmp = 0.0f;
@@ -187,7 +259,12 @@ public:
 
     void RenderObject() W3D_OVERRIDE;    // NO dibuja: anota el emisor para el pase de translucidas
     bool DrawsSomething() W3D_OVERRIDE;  // con particulas vivas o con su flecha (overlay): si no, ni se apila
-    void Tick(float dt, bool canEmit = true); // sincroniza config; emite el rate SOLO si canEmit (visible); la sim (mundo) corre SIEMPRE
+    void Tick(float dt, bool canEmit = true, const Matrix4* world = NULL);
+    void TickRuntime(float dt, bool canEmit);
+    void ResetSimulation();
+    void RefreshDrawConfig();
+    static float ClampSeed(float value);
+    static float ClampStart(float value);
     void Emit(int n);            // rafaga de n particulas YA (lua emitir / harness)
 
     // "r, g, b, a" <-> color[4] (el idioma del panel y del .w3d de texto)
@@ -203,6 +280,17 @@ void W3dParticlesClearPending();
 // dibuja todos los emisores anotados mirando a la vista bindeada y vacia la lista
 // (llamar DESPUES de SceneCollection->Render(), con la modelview = matriz de vista)
 void W3dParticlesDrawPending();
+
+// Los emisores de la escena activa, en orden del árbol.
+const std::vector<Particles*>& W3dSceneEmitters();
+
+// Canales del timeline y sus valores, compartidos por editor, juego y guardado.
+const char* W3dParticleChannelName(int channel);
+bool W3dParticleChannelIsStep(int channel);
+float W3dParticleChannelGet(const Particles& emitter, int channel);
+void W3dParticleChannelSet(Particles& emitter, int channel, float value);
+float W3dParticleCurveValue(const AnimProperty& curve, float frame, float fallback);
+bool W3dApplyParticleCurves(Particles& emitter, const std::vector<AnimProperty>& curves, float frame);
 
 // corre TODOS los emisores de la escena (una vez por frame; dt en segundos).
 // Respeta 'visible' del arbol: un emisor oculto no emite ni simula.

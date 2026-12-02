@@ -28,6 +28,9 @@ struct PolyMesh {
     // las de un Boolean): con esto la malla generada sabe que partes del ESPEJO son de una cara seleccionada (el velo y
     // la mascara "solo lo seleccionado" de la pintura). Puede quedar mas corto que F: PolySrcOf da -1 a lo que falta
     std::vector<int>                        Fsrc;
+    // Esquina de faces3d de la que proviene cada esquina. Solo se lleva mientras
+    // los pasos de Decimate trabajen directamente a partir de la malla original.
+    std::vector<std::vector<int> >          Fcorner;
     std::vector<std::pair<int,int> >        E;    // aristas topologicas (perfil) -> las usa el Screw para barrer
     int                                     Emat; // material para las caras que genera el Screw desde las aristas
     // MATERIALES QUE NO SON DE LA MALLA: los de las copias del Scatter (modo unida, edit/ScatterMod.h). Una cara con
@@ -38,7 +41,7 @@ struct PolyMesh {
 
 // arma la PolyMesh desde faces3d de la malla (dedupe de verts de render por posicion).
 // Def en MeshEdit.cpp.
-void BuildPolyMesh(Mesh* m, PolyMesh& W);
+void BuildPolyMesh(Mesh* m, PolyMesh& W, bool trackCorners = false);
 // shading de la cara f (tolera un PolyMesh sin Fsmooth: -1 = hereda)
 inline int PolySmoothOf(const PolyMesh& W, size_t f) { return (f < W.Fsmooth.size()) ? W.Fsmooth[f] : -1; }
 // la cara de origen de la cara f (-1 = ninguna / desconocida)

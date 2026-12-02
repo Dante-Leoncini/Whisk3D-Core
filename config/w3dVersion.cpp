@@ -9,12 +9,11 @@
 #endif
 
 const char* W3dVersion() {
+#ifdef W3D_VERSION
+    return W3D_VERSION;
+#else
     static char show[16] = {0};
     if (show[0]) return show;
-#ifdef W3D_VERSION
-    // el build system ya la paso en "YY.MM.DD" (CMake string(TIMESTAMP) / Android.mk `date`)
-    snprintf(show, sizeof(show), "%s", W3D_VERSION);
-#else
     // fallback: parsear __DATE__ ("Mmm DD YYYY", ej "Jul 10 2026") -> "YY.MM.DD"
     const char* d = __DATE__;
     static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
@@ -24,8 +23,8 @@ const char* W3dVersion() {
     int day  = (d[4]==' ' ? 0 : (d[4]-'0'))*10 + (d[5]-'0');
     int year = ((d[9]-'0')*10 + (d[10]-'0')); // ultimos 2 digitos del anio
     snprintf(show, sizeof(show), "%02d.%02d.%02d", year, month, day);
-#endif
     return show;
+#endif
 }
 
 const char* W3dVersionBuild() {

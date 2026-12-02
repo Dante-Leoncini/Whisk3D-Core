@@ -5,6 +5,7 @@
 #include "edit/PolyMesh.h"      // la malla de POLIGONOS sobre la que corre el stack (compartida con el Boolean)
 #include "edit/BooleanMod.h"    // el CSG del modificador Boolean (BSP sobre poligonos)
 #include "edit/ScatterMod.h"    // el modificador Scatter (copias de otros objetos sobre la malla)
+#include "edit/Decimate.h"
 #include "io/W3dMeshBin.h"      // W3dMeshBinIndices (el index buffer canonico del .w3db) + materializar la edicion
 #include "objects/MeshResource.h" // la malla como recurso: las puertas al render anotan la malla editada
 #include "animation/SkeletalAnimation.h" // SkinMesh (Apply del modificador Armature: hornear la pose)
@@ -71,8 +72,17 @@ void Mesh::RefreshRender() {
 // noEditable: escenario cerrado a edicion (sin posRep/edges) -> NUNCA construir el
 // cage (cubre todos los llamadores: render, undo, weight paint, tests).
 // lo OCULTO de cada malla mientras su jaula no existe (una op que cambia la geometria la rearma): por serial (no se
-// recicla), por POSICION. Se vacia al salir de Edit Mode (W3dEditHiddenForget): en Modo Objeto todo se ve
+// recicla), por POSICION. NO se vacia al salir de Edit Mode (pedido del duenio, 2026-11-29): en Modo Objeto la malla se
+// ve entera (W3dMeshHidesHidden), pero al volver a Edit Mode -o a pintar- lo oculto sigue oculto
 static std::map<unsigned, EditSelSnap>& EditHiddenMemory() { static std::map<unsigned, EditSelSnap> m; return m; }
+// la memoria al dia con la jaula (se oculto / se mostro / se deshizo): lo oculto de ahora, o nada
+void W3dEditHiddenSync(Mesh* m) {
+    if (!m || !m->edit) return;
+    if (m->edit->numHidden > 0) { EditSelSnap s; m->edit->SaveHidden(s); EditHiddenMemory()[m->serial] = s; }
+    else EditHiddenMemory().erase(m->serial);
+}
+// hay algo oculto guardado (aunque la jaula no exista ahora)
+bool W3dEditHiddenRemembered(const Mesh* m) { return m && EditHiddenMemory().count(m->serial) > 0; }
 void W3dEditHiddenForget(Mesh* m) {
     if (!m) return;
     const bool had = (m->edit && m->edit->numHidden > 0) || EditHiddenMemory().count(m->serial);
@@ -518,6 +528,66 @@ void MergeVertsEdit(Mesh* m, int mode, float dist, const Vector3& cursorLocal) {
     m->RebuildEditSelByPos(posSel);
 }
 
+typedef std::vector<std::vector<int> > FaceRings;
+
+static int DissolveRep(const std::vector<int>& reps, int vertex) {
+    return reps.empty() ? vertex : reps[vertex];
+}
+
+static void DissolveFaceRings(const std::vector<MeshFace>& faces, FaceRings& rings, FaceRings& corners) {
+    rings.resize(faces.size());
+    corners.resize(faces.size());
+    int corner = 0;
+    for (size_t face = 0; face < faces.size(); face++) {
+        rings[face] = faces[face].idx;
+        for (size_t i = 0; i < rings[face].size(); i++) corners[face].push_back(corner++);
+    }
+}
+
+// Shared edges cancel in opposite directions. The remaining edges must form one closed contour.
+// Keep the source corners so the edit can rebuild the UVs, colors and normals.
+static bool DissolveFaceContour(const FaceRings& rings, const FaceRings& corners,
+                                const std::vector<int>& faces, const std::vector<int>& reps,
+                                std::vector<int>& result, std::vector<int>& resultCorners) {
+    struct BoundaryEdge { int from, to, vertex, corner; bool paired; };
+    typedef std::pair<int,int> EdgeKey;
+    std::map<EdgeKey, BoundaryEdge> edges;
+    for (size_t i = 0; i < faces.size(); i++) {
+        const int face = faces[i];
+        const std::vector<int>& ring = rings[face];
+        for (size_t j = 0; j < ring.size(); j++) {
+            const int from = DissolveRep(reps, ring[j]);
+            const int to = DissolveRep(reps, ring[(j + 1) % ring.size()]);
+            if (from == to) continue;
+            const EdgeKey key(std::min(from, to), std::max(from, to));
+            std::map<EdgeKey, BoundaryEdge>::iterator edge = edges.find(key);
+            if (edge == edges.end()) {
+                BoundaryEdge boundary = { from, to, ring[j], corners[face][j], false };
+                edges.insert(std::make_pair(key, boundary));
+            } else {
+                if (edge->second.paired || edge->second.from == from) return false;
+                edge->second.paired = true;
+            }
+        }
+    }
+    std::map<int, BoundaryEdge> next;
+    for (std::map<EdgeKey, BoundaryEdge>::const_iterator i = edges.begin(); i != edges.end(); ++i) {
+        if (!i->second.paired && !next.insert(std::make_pair(i->second.from, i->second)).second)
+            return false;
+    }
+    if (next.size() < 3) return false;
+    const int start = next.begin()->first;
+    int from = start;
+    do {
+        std::map<int, BoundaryEdge>::const_iterator edge = next.find(from);
+        if (edge == next.end() || result.size() == next.size()) return false;
+        result.push_back(edge->second.vertex);
+        resultCorners.push_back(edge->second.corner);
+        from = edge->second.to;
+    } while (from != start);
+    return result.size() == next.size();
+}
+
 // DELETE > EDGE LOOPS (inverso del loop cut): disuelve el edge loop seleccionado uniendo los quads de
 // cada lado. Por cada borde del loop fusiona sus 2 caras (union-find + splice de los rings), y despues saca los verts
 // del loop (quedan valencia-2). false si la seleccion no es un loop INTERNO disolvible (no fusiono nada).
@@ -553,8 +623,10 @@ bool Mesh::DeleteEdgeLoopEdit() {
 
     // 2) ring (gv) + corn (indice de corner VIEJO, para preservar las capas) por cara + edge->faces
     const int nF = (int)faces3d.size();
-    std::vector<std::vector<int> > ring(nF), corn(nF);
-    { int L=0; for (int f=0;f<nF;f++){ const std::vector<int>& idx=faces3d[f].idx; for (size_t c=0;c<idx.size();c++){ ring[f].push_back(idx[c]); corn[f].push_back(L+(int)c); } L+=(int)idx.size(); } }
+    FaceRings ring, corn;
+    DissolveFaceRings(faces3d, ring, corn);
+    const std::vector<int> noReps;
+    const std::vector<int>& reps = hasRep ? posRep : noReps;
     std::map<std::pair<int,int>, std::vector<int> > edgeFaces;
     for (int f=0;f<nF;f++){ int m=(int)ring[f].size(); for (int c=0;c<m;c++){ int ra=LREP(ring[f][c]), rb=LREP(ring[f][(c+1)%m]); if(ra==rb)continue; edgeFaces[ra<rb?std::make_pair(ra,rb):std::make_pair(rb,ra)].push_back(f); } }
 
@@ -582,33 +654,8 @@ bool Mesh::DeleteEdgeLoopEdit() {
     for (std::map<int, std::vector<int> >::iterator g=groups.begin(); g!=groups.end(); ++g){
         const std::vector<int>& mem = g->second;
         if (mem.size() < 2) continue;
-        // las aristas DIRIGIDAS de las caras del grupo (por rep de posicion), con su vertice y su corner de origen
-        std::vector<int> fromR, toR, fromV, fromC;
-        std::map<std::pair<int,int>, int> dirCount;
-        for (size_t q=0;q<mem.size();q++){ const int f=mem[q]; const int m=(int)ring[f].size();
-            for (int c=0;c<m;c++){ const int ra=LREP(ring[f][c]), rb=LREP(ring[f][(c+1)%m]); if (ra==rb) continue;
-                fromR.push_back(ra); toR.push_back(rb); fromV.push_back(ring[f][c]); fromC.push_back(corn[f][c]);
-                dirCount[std::make_pair(ra,rb)]++; } }
-        // el contorno: las que no tienen su gemela en el otro sentido. Un vertice con dos salidas = no es un lazo simple
-        std::map<int,int> next;   // rep -> indice de la arista de contorno que sale de el
-        bool ok = true; int nb = 0;
-        for (size_t k=0;k<fromR.size() && ok;k++){
-            if (dirCount.count(std::make_pair(toR[k], fromR[k]))) continue;   // interna
-            if (dirCount[std::make_pair(fromR[k], toR[k])] > 1) { ok = false; break; }
-            if (next.count(fromR[k])) { ok = false; break; }
-            next[fromR[k]] = (int)k; nb++;
-        }
-        if (!ok || nb < 3) continue;
         std::vector<int> nr, nc;
-        int k = next.begin()->second; const int start = fromR[(size_t)k];
-        for (int steps=0; steps<nb; steps++){
-            nr.push_back(fromV[(size_t)k]); nc.push_back(fromC[(size_t)k]);
-            std::map<int,int>::iterator nx = next.find(toR[(size_t)k]);
-            if (nx == next.end()) { ok = false; break; }
-            k = nx->second;
-            if (fromR[(size_t)k] == start) { if (steps + 1 != nb) ok = false; break; }
-        }
-        if (!ok || (int)nr.size() != nb) continue;   // mas de un lazo (un agujero) o abierto: el grupo queda como estaba
+        if (!DissolveFaceContour(ring, corn, mem, reps, nr, nc)) continue;
         const int keep = mem[0];
         ring[keep].swap(nr); corn[keep].swap(nc);
         for (size_t q=1;q<mem.size();q++){ uf[mem[q]]=keep; ring[mem[q]].clear(); corn[mem[q]].clear(); }
@@ -645,6 +692,157 @@ bool Mesh::DeleteEdgeLoopEdit() {
     CompactLayers(this,survCorner);
     GenerateRender(false);        // (conserva las normales: ver DeleteSelectionEdit) descarta los verts del loop (sin referencia) + remapea + re-triangula + ComputeBorders
     std::vector<Vector3> noSel; RebuildEditSelByPos(noSel); // el loop ya no existe -> sin seleccion
+    return true;
+}
+
+static void DissolveRemoveCorner(std::vector<int>& ring, std::vector<int>& corners,
+                                const std::vector<int>& reps, int vertex) {
+    for (size_t i = 0; i < ring.size(); i++) {
+        if (DissolveRep(reps, ring[i]) != vertex) continue;
+        ring.erase(ring.begin() + i);
+        corners.erase(corners.begin() + i);
+        return;
+    }
+}
+
+static bool DissolveValidRing(const std::vector<int>& ring, const std::vector<int>& reps,
+                              const FaceRings& rings, const FaceRings& incident,
+                              const std::vector<int>& replaced, const GLfloat* positions) {
+    if (ring.size() < 3) return false;
+    std::set<int> vertices;
+    for (size_t i = 0; i < ring.size(); i++)
+        if (!vertices.insert(DissolveRep(reps, ring[i])).second) return false;
+
+    const GLfloat* first = positions + ring[0] * 3;
+    const Vector3 origin(first[0], first[1], first[2]);
+    Vector3 area;
+    for (size_t i = 1; i + 1 < ring.size(); i++) {
+        const GLfloat* a = positions + ring[i] * 3;
+        const GLfloat* b = positions + ring[i + 1] * 3;
+        area += Vector3::Cross(Vector3(a[0], a[1], a[2]) - origin, Vector3(b[0], b[1], b[2]) - origin);
+    }
+    if (area.LengthSq() <= 0.0f) return false;
+
+    // A closed fan can expose the exact outline of another face (for example a tetrahedron).
+    const std::vector<int>& adjacent = incident[*vertices.begin()];
+    for (size_t i = 0; i < adjacent.size(); i++) {
+        const int face = adjacent[i];
+        if (rings[face].size() != ring.size() ||
+            std::find(replaced.begin(), replaced.end(), face) != replaced.end()) continue;
+        size_t matches = 0;
+        for (size_t j = 0; j < rings[face].size(); j++)
+            matches += vertices.count(DissolveRep(reps, rings[face][j]));
+        if (matches == ring.size()) return false;
+    }
+    return true;
+}
+
+bool Mesh::DissolveVerticesEdit() {
+    EnsureEdit();
+    if (!edit || !vertex || faces3d.empty()) return false;
+    std::vector<char> selected;
+    SelRepByMode(edit, EditSelectMode, vertexSize, selected);
+    if (std::find(selected.begin(), selected.end(), 1) == selected.end()) return false;
+
+    const std::vector<int> noReps;
+    const std::vector<int>& reps = (int)posRep.size() == vertexSize ? posRep : noReps;
+    FaceRings rings, corners;
+    DissolveFaceRings(faces3d, rings, corners);
+    FaceRings incident(vertexSize);
+    for (size_t f = 0; f < rings.size(); f++) {
+        for (size_t i = 0; i < rings[f].size(); i++) {
+            const int index = rings[f][i];
+            if (index < 0 || index >= vertexSize) return false;
+            incident[DissolveRep(reps, index)].push_back((int)f);
+        }
+    }
+
+    std::vector<char> attachedWire(vertexSize, 0);
+    for (size_t i = 0; i < looseEdges.size(); i++)
+        if (looseEdges[i] >= 0 && looseEdges[i] < vertexSize)
+            attachedWire[DissolveRep(reps, looseEdges[i])] = 1;
+
+    bool changed = false;
+    for (int v = 0; v < vertexSize; v++) {
+        if (!selected[v] || attachedWire[v] || incident[v].empty()) continue;
+        const std::vector<int> affected = incident[v];
+        if (std::adjacent_find(affected.begin(), affected.end()) != affected.end()) continue;
+        std::set<int> neighbors;
+        for (size_t f = 0; f < affected.size(); f++) {
+            const std::vector<int>& ring = rings[affected[f]];
+            for (size_t i = 0; i < ring.size(); i++) {
+                if (DissolveRep(reps, ring[i]) != v) continue;
+                neighbors.insert(DissolveRep(reps, ring[(i + ring.size() - 1) % ring.size()]));
+                neighbors.insert(DissolveRep(reps, ring[(i + 1) % ring.size()]));
+                break;
+            }
+        }
+
+        // A point along a shared edge can leave both faces intact. A fan becomes one face.
+        const bool mergeFaces = neighbors.size() > 2;
+        if (!mergeFaces && affected.size() > 2) continue;
+        FaceRings nextRings(mergeFaces ? 1 : affected.size()), nextCorners(nextRings.size());
+        if (mergeFaces) {
+            const MeshFace& first = faces3d[affected[0]];
+            bool compatible = true;
+            for (size_t i = 1; i < affected.size(); i++) {
+                const MeshFace& face = faces3d[affected[i]];
+                if (face.mat != first.mat || face.smooth != first.smooth) { compatible = false; break; }
+            }
+            if (!compatible ||
+                !DissolveFaceContour(rings, corners, affected, reps, nextRings[0], nextCorners[0])) continue;
+        } else {
+            for (size_t i = 0; i < affected.size(); i++) {
+                nextRings[i] = rings[affected[i]];
+                nextCorners[i] = corners[affected[i]];
+            }
+        }
+        bool valid = true;
+        for (size_t i = 0; i < nextRings.size(); i++) {
+            DissolveRemoveCorner(nextRings[i], nextCorners[i], reps, v);
+            if (!DissolveValidRing(nextRings[i], reps, rings, incident, affected, vertex)) {
+                valid = false;
+                break;
+            }
+        }
+        if (!valid) continue;
+
+        for (size_t i = 0; i < affected.size(); i++) {
+            const int face = affected[i];
+            for (size_t j = 0; j < rings[face].size(); j++) {
+                std::vector<int>& at = incident[DissolveRep(reps, rings[face][j])];
+                at.erase(std::remove(at.begin(), at.end(), face), at.end());
+            }
+            rings[face].clear();
+        }
+        for (size_t i = 0; i < nextRings.size(); i++) {
+            const int face = affected[i];
+            rings[face].swap(nextRings[i]);
+            corners[face].swap(nextCorners[i]);
+            for (size_t j = 0; j < rings[face].size(); j++)
+                incident[DissolveRep(reps, rings[face][j])].push_back(face);
+        }
+        selected[v] = 0;
+        changed = true;
+    }
+    if (!changed) return false;
+
+    UndoCaptureMeshGeo(this);
+    const std::vector<Vector3> keepSelected = CapturePosSel(selected);
+    PopulateLayers();
+    std::vector<MeshFace> keptFaces;
+    std::vector<int> keptCorners;
+    for (size_t i = 0; i < rings.size(); i++) {
+        if (rings[i].empty()) continue;
+        MeshFace face = faces3d[i];
+        face.idx.swap(rings[i]);
+        keptFaces.push_back(face);
+        keptCorners.insert(keptCorners.end(), corners[i].begin(), corners[i].end());
+    }
+    faces3d.swap(keptFaces);
+    CompactLayers(this, keptCorners);
+    GenerateRender(false);
+    RebuildEditSelByPos(keepSelected);
     return true;
 }
 
@@ -2879,6 +3077,330 @@ bool Mesh::TriangulateSelectionEdit() {
     return true;
 }
 
+namespace {
+
+// Las caras conservan sus índices de render por esquina. Para la vecindad,
+// las copias de un mismo vértice separadas por UV o normales son un solo punto.
+typedef std::pair<int, int> QuadEdgeKey;
+struct QuadFaceSide {
+    int face, corner;
+};
+struct QuadEdge {
+    QuadFaceSide side[2];
+    int count;
+    QuadEdge() : count(0) {}
+};
+typedef std::map<QuadEdgeKey, QuadEdge> QuadEdges;
+
+struct QuadCandidate {
+    int first, second;
+    int vertex[4], corner[4];
+    float cost;
+    bool operator<(const QuadCandidate& other) const {
+        if (cost != other.cost) return cost < other.cost;
+        if (first != other.first) return first < other.first;
+        return second < other.second;
+    }
+};
+
+static int QuadRep(const Mesh* m, int v) {
+    if ((int)m->posRep.size() != m->vertexSize) return v;
+    const int rep = m->posRep[v];
+    return rep >= 0 && rep < m->vertexSize ? rep : v;
+}
+
+static QuadEdgeKey QuadKey(int a, int b) {
+    return a < b ? QuadEdgeKey(a, b) : QuadEdgeKey(b, a);
+}
+
+static int QuadSelection(const Mesh* m, std::vector<char>& selected) {
+    selected.assign(m->faces3d.size(), 0);
+    const EditMesh& edit = *m->edit;
+    int triangles = 0;
+    for (size_t f = 0; f < edit.faceSrc.size(); f++) {
+        if (edit.Hidden(SelFace, (int)f)) continue;
+        bool chosen = false;
+        if (EditSelectMode == SelFace) chosen = edit.faceSel[f] != 0;
+        else {
+            const bool edges = EditSelectMode == SelEdge;
+            const IntRows::Row elements = edges ? edit.faceEdges[f] : edit.faces[f];
+            const std::vector<unsigned char>& flags = edges ? edit.edgeSel : edit.vertSel;
+            chosen = !elements.empty();
+            for (size_t i = 0; chosen && i < elements.size(); i++) chosen = flags[elements[i]] != 0;
+        }
+        if (!chosen) continue;
+        const int src = edit.faceSrc[f];
+        selected[src] = 1;
+        if (m->faces3d[src].idx.size() == 3) triangles++;
+    }
+    return triangles;
+}
+
+static bool QuadUVsMatch(const Mesh* m, int a, int b, int av, int bv, int corners) {
+    bool hasActive = false;
+    for (size_t layer = 0; layer < m->uvMaps.size(); layer++) {
+        const std::vector<GLfloat>& uv = m->uvMaps[layer]->uv;
+        if ((int)uv.size() != corners * 2) continue;
+        if ((int)layer == m->uvActiveMap) hasActive = true;
+        for (int axis = 0; axis < 2; axis++)
+            if (fabsf(uv[a*2 + axis] - uv[b*2 + axis]) > 1e-6f) return false;
+    }
+    if (!hasActive && m->uv)
+        for (int axis = 0; axis < 2; axis++)
+            if (fabsf(m->uv[av*2 + axis] - m->uv[bv*2 + axis]) > 1e-6f) return false;
+    if (m->uvMaps.empty()) {
+        for (size_t layer = 0; layer < m->uvExtra.size(); layer++) {
+            const std::vector<GLfloat>& uv = m->uvExtra[layer];
+            if ((int)uv.size() != m->vertexSize * 2) continue;
+            for (int axis = 0; axis < 2; axis++)
+                if (fabsf(uv[av*2 + axis] - uv[bv*2 + axis]) > 1e-6f) return false;
+        }
+    }
+    return true;
+}
+
+static bool QuadColorsMatch(const Mesh* m, int a, int b, int av, int bv, int corners) {
+    bool hasActive = false;
+    for (size_t layer = 0; layer < m->colorLayers.size(); layer++) {
+        const ColorLayer& col = *m->colorLayers[layer];
+        if ((int)col.color.size() != corners * 4) continue;
+        if ((int)layer == m->activeColor) hasActive = true;
+        for (int ch = 0; ch < 4; ch++) if (col.color[a*4 + ch] != col.color[b*4 + ch]) return false;
+        if (col.byIndex && (int)col.index.size() == corners && col.index[a] != col.index[b]) return false;
+    }
+    if (!hasActive && m->vertexColor)
+        for (int ch = 0; ch < 4; ch++)
+            if (m->vertexColor[av*4 + ch] != m->vertexColor[bv*4 + ch]) return false;
+    return true;
+}
+
+static bool QuadMaterialsMatch(const Mesh* m, int a, int b) {
+    if (a == b) return true;
+    if (a < 0 || b < 0 || a >= (int)m->materialsGroup.size() || b >= (int)m->materialsGroup.size()) return false;
+    const MaterialGroup& first = m->materialsGroup[a];
+    const MaterialGroup& second = m->materialsGroup[b];
+    return first.material == second.material && first.layersMat == second.layersMat;
+}
+
+static Vector3 QuadPosition(const Mesh* m, int v) {
+    const GLfloat* p = m->vertex + v*3;
+    return Vector3(p[0], p[1], p[2]);
+}
+
+static float QuadTopologySupport(const Mesh* m, const QuadEdges& edges, const QuadCandidate& join,
+                                 const Vector3* points) {
+    float support = 0.0f;
+    for (int i = 0; i < 4; i++) {
+        const int j = (i+1)%4;
+        const int a = QuadRep(m, join.vertex[i]), b = QuadRep(m, join.vertex[j]);
+        const QuadEdges::const_iterator entry = edges.find(QuadKey(a, b));
+        if (entry == edges.end() || entry->second.count != 2) continue;
+        for (int k = 0; k < 2; k++) {
+            const QuadFaceSide side = entry->second.side[k];
+            const std::vector<int>& quad = m->faces3d[side.face].idx;
+            if (quad.size() != 4 || QuadRep(m, quad[side.corner]) != b) continue;
+            const Vector3 incoming = (points[(i+3)%4] - points[i]).Normalized();
+            const Vector3 outgoing = (points[(j+1)%4] - points[j]).Normalized();
+            const Vector3 adjacentA = (QuadPosition(m, quad[(side.corner+2)%4]) - points[i]).Normalized();
+            const Vector3 adjacentB = (QuadPosition(m, quad[(side.corner+3)%4]) - points[j]).Normalized();
+            support += (2.0f - incoming.Dot(adjacentA) - outgoing.Dot(adjacentB)) * 0.25f;
+        }
+    }
+    return support * 0.25f;
+}
+
+static bool PlanQuad(const Mesh* m, const QuadEdges& edges, const QuadEdge& edge,
+                     const std::vector<int>& offset, const std::vector<int>& valence,
+                     const std::vector<char>& boundary, const TrianglesToQuadsOptions& options,
+                     float faceLimit, float shapeLimit, QuadCandidate& join) {
+    const QuadFaceSide a = edge.side[0], b = edge.side[1];
+    const MeshFace& f = m->faces3d[a.face];
+    const MeshFace& g = m->faces3d[b.face];
+    if (f.idx.size() != 3 || g.idx.size() != 3 || a.face == b.face) return false;
+    const int a0 = a.corner, a1 = (a.corner+1)%3, a2 = (a.corner+2)%3;
+    const int b0 = b.corner, b1 = (b.corner+1)%3, b2 = (b.corner+2)%3;
+    const int start = QuadRep(m, f.idx[a0]), end = QuadRep(m, f.idx[a1]);
+    if (start != QuadRep(m, g.idx[b1]) || end != QuadRep(m, g.idx[b0])) return false;
+    const int oppositeA = QuadRep(m, f.idx[a2]), oppositeB = QuadRep(m, g.idx[b2]);
+    if (oppositeA == oppositeB || oppositeA == start || oppositeA == end ||
+        oppositeB == start || oppositeB == end) return false;
+    if (options.compareMaterials && !QuadMaterialsMatch(m, f.mat, g.mat)) return false;
+    if (options.compareSeam || options.compareSharp) {
+        const std::string key = Mesh::SharpEdgeKey(&m->vertex[f.idx[a0]*3], &m->vertex[f.idx[a1]*3]);
+        if ((options.compareSeam && m->seamEdges.count(key)) ||
+            (options.compareSharp && m->sharpEdges.count(key))) return false;
+    }
+    const int ca = offset[a.face] + a0, cb = offset[a.face] + a1;
+    const int da = offset[b.face] + b1, db = offset[b.face] + b0;
+    if (options.compareUVs &&
+        (!QuadUVsMatch(m, ca, da, f.idx[a0], g.idx[b1], offset.back()) ||
+         !QuadUVsMatch(m, cb, db, f.idx[a1], g.idx[b0], offset.back()))) return false;
+    if (options.compareColors &&
+        (!QuadColorsMatch(m, ca, da, f.idx[a0], g.idx[b1], offset.back()) ||
+         !QuadColorsMatch(m, cb, db, f.idx[a1], g.idx[b0], offset.back()))) return false;
+
+    join.first = a.face;
+    join.second = b.face;
+    join.vertex[0] = f.idx[a0]; join.corner[0] = ca;
+    join.vertex[1] = g.idx[b2]; join.corner[1] = offset[b.face] + b2;
+    join.vertex[2] = f.idx[a1]; join.corner[2] = cb;
+    join.vertex[3] = f.idx[a2]; join.corner[3] = offset[a.face] + a2;
+    Vector3 p[4];
+    for (int i = 0; i < 4; i++) p[i] = QuadPosition(m, join.vertex[i]);
+    const Vector3 normalA = Vector3::Cross(p[2] - p[0], p[3] - p[0]);
+    const Vector3 normalB = Vector3::Cross(p[1] - p[0], p[2] - p[0]);
+    const float areaA = normalA.Length(), areaB = normalB.Length();
+    if (!(areaA > 0.0f && areaB > 0.0f)) return false;
+    const Vector3 na = normalA * (1.0f / areaA), nb = normalB * (1.0f / areaB);
+    const float faceCos = std::max(-1.0f, std::min(1.0f, na.Dot(nb)));
+    if (faceCos + 1e-6f < faceLimit) return false;
+    const Vector3 normal = (na + nb).Normalized();
+    float shapeError = 0.0f;
+    for (int i = 0; i < 4; i++) {
+        const Vector3 prev = (p[(i+3)%4] - p[i]).Normalized();
+        const Vector3 next = (p[(i+1)%4] - p[i]).Normalized();
+        if (normal.Dot(Vector3::Cross(next, prev)) <= 1e-6f) return false;
+        shapeError = std::max(shapeError, fabsf(prev.Dot(next)));
+    }
+    if (shapeError > shapeLimit + 1e-6f) return false;
+    join.cost = shapeError + 0.5f*(1.0f - faceCos) + 0.25f*fabsf(areaA-areaB)/(areaA+areaB);
+    if (options.topologyInfluence > 0.0f) {
+        const int preferredA = boundary[start] ? 3 : 4;
+        const int preferredB = boundary[end] ? 3 : 4;
+        const float regularity = 0.125f * ((valence[start] > preferredA ? 1 : -1) +
+                                           (valence[end] > preferredB ? 1 : -1));
+        join.cost -= options.topologyInfluence * (QuadTopologySupport(m, edges, join, p) + regularity);
+    }
+    return true;
+}
+
+static void RestoreQuadSelection(EditMesh* e, const EditSelSnap& previous, const std::vector<char>& selected,
+                                 const std::vector<char>& joined, bool deselect, int activeFace) {
+    e->RestoreSelection(previous);
+    if (EditSelectMode == SelFace) {
+        e->activeIdx = -1;
+        for (size_t f = 0; f < e->faceSrc.size(); f++) {
+            const int src = e->faceSrc[f];
+            e->faceSel[f] = selected[src] && !(deselect && joined[src]);
+            if (src == activeFace && e->faceSel[f]) e->activeIdx = (int)f;
+        }
+    } else if (deselect) {
+        const bool edges = EditSelectMode == SelEdge;
+        std::vector<unsigned char>& flags = edges ? e->edgeSel : e->vertSel;
+        std::vector<unsigned char> uses(flags.size(), 0);
+        for (size_t f = 0; f < e->faceSrc.size(); f++) {
+            const int src = e->faceSrc[f];
+            if (!selected[src]) continue;
+            const IntRows::Row elements = edges ? e->faceEdges[f] : e->faces[f];
+            for (size_t i = 0; i < elements.size(); i++) uses[elements[i]] |= joined[src] ? 1 : 2;
+        }
+        for (size_t i = 0; i < flags.size(); i++) if (uses[i] == 1) flags[i] = 0;
+        if (e->activeIdx >= 0 && !flags[e->activeIdx]) e->activeIdx = -1;
+    }
+    e->Recolor();
+}
+
+} // namespace
+
+bool W3dHasSelectedTriangles(Mesh* m) {
+    if (!m) return false;
+    m->EnsureEdit();
+    std::vector<char> selected;
+    return m->edit && QuadSelection(m, selected) >= 2;
+}
+
+int W3dTrianglesToQuads(Mesh* m, const TrianglesToQuadsOptions& options, void (*beforeEdit)(Mesh*)) {
+    if (!m) return 0;
+    m->EnsureEdit();
+    std::vector<char> selected;
+    if (!m->edit || !m->vertex || QuadSelection(m, selected) < 2) return 0;
+    QuadEdges edges;
+    std::vector<int> offset(m->faces3d.size()+1, 0);
+    for (size_t f = 0; f < m->faces3d.size(); f++) {
+        const std::vector<int>& p = m->faces3d[f].idx;
+        offset[f+1] = offset[f] + (int)p.size();
+        bool valid = p.size() >= 3;
+        for (size_t c = 0; valid && c < p.size(); c++) valid = p[c] >= 0 && p[c] < m->vertexSize;
+        if (!valid) continue;
+        for (size_t c = 0; c < p.size(); c++) {
+            const int a = p[c], b = p[(c+1)%p.size()];
+            const QuadEdgeKey key = QuadKey(QuadRep(m, a), QuadRep(m, b));
+            if (key.first == key.second) continue;
+            QuadEdge& edge = edges[key];
+            if (edge.count < 2) { edge.side[edge.count].face = (int)f; edge.side[edge.count].corner = (int)c; }
+            edge.count++;
+        }
+    }
+    std::vector<int> valence(m->vertexSize, 0);
+    std::vector<char> boundary(m->vertexSize, 0);
+    if (options.topologyInfluence > 0.0f) {
+        for (QuadEdges::const_iterator i = edges.begin(); i != edges.end(); ++i) {
+            valence[i->first.first]++;
+            valence[i->first.second]++;
+            if (i->second.count == 1) boundary[i->first.first] = boundary[i->first.second] = 1;
+        }
+    }
+    const float radians = 3.14159265358979323846f / 180.0f;
+    const float faceLimit = cosf(std::max(0.0f, std::min(180.0f, options.faceAngle)) * radians);
+    const float shapeLimit = sinf(std::max(0.0f, std::min(90.0f, options.shapeAngle)) * radians);
+    std::vector<QuadCandidate> candidates;
+    for (QuadEdges::const_iterator i = edges.begin(); i != edges.end(); ++i) {
+        const QuadEdge& e = i->second;
+        if (e.count != 2 || !selected[e.side[0].face] || !selected[e.side[1].face]) continue;
+        QuadCandidate join;
+        if (PlanQuad(m, edges, e, offset, valence, boundary, options, faceLimit, shapeLimit, join))
+            candidates.push_back(join);
+    }
+    if (candidates.empty()) return 0;
+    std::sort(candidates.begin(), candidates.end());
+    std::vector<int> pair(m->faces3d.size(), -1);
+    int count = 0;
+    for (size_t i = 0; i < candidates.size(); i++) {
+        const QuadCandidate& join = candidates[i];
+        if (pair[join.first] >= 0 || pair[join.second] >= 0) continue;
+        pair[join.first] = pair[join.second] = (int)i;
+        count++;
+    }
+
+    EditSelSnap previous;
+    m->edit->SaveSelection(previous);
+    const int active = (EditSelectMode == SelFace && m->edit->activeIdx >= 0)
+        ? m->edit->faceSrc[m->edit->activeIdx] : -1;
+    int activeFace = -1;
+    std::vector<MeshFace> faces;
+    std::vector<int> corners;
+    std::vector<char> resultSelection, joined;
+    faces.reserve(m->faces3d.size() - count);
+    corners.reserve(offset.back() - 2*count);
+    for (size_t f = 0; f < m->faces3d.size(); f++) {
+        if (pair[f] < 0) {
+            if ((int)f == active) activeFace = (int)faces.size();
+            faces.push_back(m->faces3d[f]);
+            for (int c = offset[f]; c < offset[f+1]; c++) corners.push_back(c);
+            resultSelection.push_back(selected[f]);
+            joined.push_back(0);
+            continue;
+        }
+        const QuadCandidate& join = candidates[pair[f]];
+        if ((int)f != join.first) continue;
+        if (active == join.first || active == join.second) activeFace = (int)faces.size();
+        MeshFace quad = m->faces3d[f];
+        quad.idx.assign(join.vertex, join.vertex+4);
+        faces.push_back(quad);
+        corners.insert(corners.end(), join.corner, join.corner+4);
+        resultSelection.push_back(1);
+        joined.push_back(1);
+    }
+    if (beforeEdit) beforeEdit(m);
+    m->PopulateLayers();
+    CompactLayers(m, corners);
+    m->faces3d.swap(faces);
+    m->GenerateRender(false);
+    m->EnsureEdit();
+    if (m->edit) RestoreQuadSelection(m->edit, previous, resultSelection, joined, options.deselectJoined, activeFace);
+    return count;
+}
+
 // (definidas mas abajo, junto a MirrorPlano; forward-decl para usarlas aca)
 static bool InvAffineMod(const Matrix4& in, Matrix4& out);
 static Vector3 NormMod(Vector3 v);
@@ -3295,7 +3817,7 @@ static bool EdgeInPlaneMirror(Mesh* m, int ra, int rb){
 // viendo todo y ocultar no servia). Solo para DIBUJAR (GenerateMeshModified): aplicar el modificador usa la malla entera
 static bool g_buildSkipHidden = false;
 // arma la PolyMesh desde faces3d: deduplica los verts de render por POSICION (posRep) -> verts topologicos.
-void BuildPolyMesh(Mesh* m, PolyMesh& W) {
+void BuildPolyMesh(Mesh* m, PolyMesh& W, bool trackCorners) {
     // el juego compilado carga el .w3db SIN los bloques de edicion (faces3d/posRep): si esta
     // malla los necesita (un modificador geometrico, o es el target de un Boolean) se leen ACA,
     // una sola vez, de su entrada. En el editor nunca hay nada pendiente.
@@ -3311,8 +3833,7 @@ void BuildPolyMesh(Mesh* m, PolyMesh& W) {
     }
     // las caras OCULTAS de la malla en edicion (faces3d por la cara de la jaula: EditMesh::faceSrc)
     std::vector<char> hiddenF;
-    if (g_buildSkipHidden && (Object*)m == g_editMesh) {
-        m->EnsureEdit();
+    if (g_buildSkipHidden && W3dMeshHidesHidden(m)) {   // (Edit Mode, o pintando con el ojo cerrado)
         const EditMesh* e = m->edit;
         if (e && e->numHidden > 0) {
             hiddenF.assign(m->faces3d.size(), 0);
@@ -3320,7 +3841,10 @@ void BuildPolyMesh(Mesh* m, PolyMesh& W) {
                 if (e->faceHid[ef] && e->faceSrc[ef] >= 0 && e->faceSrc[ef] < (int)hiddenF.size()) hiddenF[(size_t)e->faceSrc[ef]] = 1;
         }
     }
-    for (size_t f=0; f<m->faces3d.size(); f++){ const std::vector<int>& idx=m->faces3d[f].idx; if (idx.size()<3) continue;
+    int nextCorner = 0;
+    for (size_t f=0; f<m->faces3d.size(); f++){ const std::vector<int>& idx=m->faces3d[f].idx;
+        const int firstCorner = nextCorner; nextCorner += (int)idx.size();
+        if (idx.size()<3) continue;
         if (!hiddenF.empty() && hiddenF[f]) continue;   // (oculta con H: no entra al stack)
         std::vector<int> face; std::vector<float> uv; std::vector<unsigned char> col;
         for (size_t c=0;c<idx.size();c++){ int gi=idx[c]; if (gi<0||gi>=nV){ face.clear(); break; }
@@ -3332,13 +3856,17 @@ void BuildPolyMesh(Mesh* m, PolyMesh& W) {
         // lado colapsado) -> uno solo. Para Catmull-Clark esa arista de largo cero rompia el polo (salia en punta);
         // como triangulo se suaviza bien, como en Blender
         { std::vector<int> f2; std::vector<float> u2; std::vector<unsigned char> c2;
+          std::vector<int> sourceCorners;
           for (size_t c = 0; c < face.size(); c++) {
               if (!f2.empty() && face[c] == f2.back()) continue;   // (igual al anterior: se saltea)
               f2.push_back(face[c]); u2.push_back(uv[c*2]); u2.push_back(uv[c*2+1]);
               for (int q=0;q<4;q++) c2.push_back(col[c*4+q]);
+              if (trackCorners) sourceCorners.push_back(firstCorner + (int)c);
           }
           // (y el ultimo, si es igual al primero)
-          while (f2.size() > 1 && f2.back() == f2.front()) { f2.pop_back(); u2.resize(u2.size()-2); c2.resize(c2.size()-4); }
+          while (f2.size() > 1 && f2.back() == f2.front()) { f2.pop_back(); u2.resize(u2.size()-2); c2.resize(c2.size()-4);
+              if (trackCorners) sourceCorners.pop_back(); }
+          if (trackCorners && f2.size() >= 3) W.Fcorner.push_back(sourceCorners);
           face.swap(f2); uv.swap(u2); col.swap(c2); }
         if (face.size()<3) continue;
         PolySrcFit(W);
@@ -3623,19 +4151,26 @@ bool W3dStackNeedsRender(const Mesh* m) {
 
 // aplica el STACK de modificadores sobre poligonos. render=true usa los niveles/steps de RENDER (sino los de
 // viewport). Devuelve false si nada corrio. outSmooth -> normales smooth. (free function: miembros publicos del Mesh)
-static bool Mesh_ApplyStack(Mesh* m, bool render, PolyMesh& W, bool& outSmooth) {
+static bool Mesh_ApplyStack(Mesh* m, bool render, PolyMesh& W, bool& outSmooth,
+                            int end = -1, std::vector<Modifier*>* baked = NULL) {
     // outSmooth = "este stack fuerza shading suave en TODA la malla". Hoy no lo prende nadie: cada
     // modificador marca las caras que genera (W.Fsmooth) y las que ya estaban conservan su flag.
     outSmooth = false;
     const bool inEdit = ((Object*)m == g_editMesh); // en Edit Mode se saltean los mods con showEdit=false
     // ni el Armature (deforma por frame en el render) ni el PVS (elige INDICES) generan malla: un stack
     // que solo tiene esos, o todo apagado, no arma poligonos (W3dStackGeneratesMesh, la MISMA regla)
-    if (!W3dStackGeneratesMesh(m)) return false;
-    BuildPolyMesh(m, W);
+    const int count = end < 0 ? (int)m->modifiers.size() : end;
+    int first = 0;
+    while (first < count && !(baked && first == count-1) &&
+           !ModifierGeneratesMesh(m->modifiers[first], inEdit)) first++;
+    if (first == count) return false;
+    BuildPolyMesh(m, W, m->modifiers[first]->type == ModifierType::Decimate);
     if (W.F.empty() && W.E.empty()) return false; // sin caras ni aristas -> nada que modificar
     int applied = 0;
-    for (size_t i=0; i<m->modifiers.size(); i++){ Modifier* mod = m->modifiers[i];
-        if (!ModifierGeneratesMesh(mod, inEdit)) continue; // Armature/PVS/apagado: no corre en el stack
+    for (int i = first; i < count; i++){ Modifier* mod = m->modifiers[i];
+        if (!(baked && i == count-1) && !ModifierGeneratesMesh(mod, inEdit)) continue;
+        if (baked) baked->push_back(mod);
+        if (mod->type != ModifierType::Decimate) W.Fcorner.clear();
         applied++;
         if (mod->type == ModifierType::SubdivisionSurface){
             int lvl = (int)((render ? mod->subRenderLevel : mod->subLevel) + 0.5f);
@@ -3646,6 +4181,9 @@ static bool Mesh_ApplyStack(Mesh* m, bool render, PolyMesh& W, bool& outSmooth) 
             for (int L=0; L<lvl; L++) SubdivideLevel(W, mod->subSimple);
             // NO se toca el shading: subdividir no es suavizar. Cada cara hija hereda el flag de su madre
             // (SubdivideLevel), asi que una malla plana sigue facetada y una suave sigue suave.
+        } else if (mod->type == ModifierType::Decimate) {
+            DecimatePoly(W, *m, mod->decimate);
+            if (!render) mod->decimateFaces = (int)W.F.size();
         } else if (mod->type == ModifierType::Screw){
             int st = (int)((render ? mod->screwRenderSteps : mod->screwSteps) + 0.5f);
             if (st < 2) st = 2; if (st > 512) st = 512;
@@ -4305,6 +4843,8 @@ bool Mesh_ApplyStackPublic(Mesh* m, PolyMesh& W, bool& outSmooth) { return Mesh_
 void Mesh::GenerateMeshModified() {
     { extern long g_genMeshCount; g_genMeshCount++; } // DIAGNOSTICO (Statistics): contar regeneraciones. Al ROTAR no debe subir.
     FreeMeshModified();
+    for (size_t i = 0; i < modifiers.size(); i++)
+        if (modifiers[i]->type == ModifierType::Decimate) modifiers[i]->decimateFaces = -1;
     W3dPVSSync(this); // PVS (modificador Culling): instala/actualiza/limpia el override de indices segun el stack.
                              // Va ANTES del early-return: al QUITAR el ultimo modificador tambien hay que limpiar.
     // NO exige caras: el Screw barre un PERFIL que puede ser solo aristas sueltas (una botella sin caras).
@@ -4462,6 +5002,37 @@ static void MirrorEditableAxis(Mesh* m, const Vector3& c, const Vector3& n, bool
 }
 
 // "Apply Modifier": hornea el modificador activo en la malla EDITABLE + lo saca del stack.
+static void ApplyDecimateCorners(Mesh* mesh, const PolyMesh& result) {
+    mesh->PopulateLayers();
+    std::vector<int> source;
+    for (size_t f = 0; f < mesh->faces3d.size(); f++)
+        source.insert(source.end(), mesh->faces3d[f].idx.begin(), mesh->faces3d[f].idx.end());
+
+    std::vector<MeshFace> faces;
+    std::vector<int> corners;
+    faces.reserve(result.F.size());
+    {
+        W3dMoveVerts move(mesh);
+        for (size_t f = 0; f < result.F.size(); f++) {
+            MeshFace face;
+            face.mat = result.Fmat[f];
+            face.smooth = PolySmoothOf(result, f);
+            for (size_t i = 0; i < result.F[f].size(); i++) {
+                const int corner = result.Fcorner[f][i], vertex = source[corner];
+                const Vector3& position = result.P[result.F[f][i]];
+                mesh->vertex[vertex*3] = position.x;
+                mesh->vertex[vertex*3+1] = position.y;
+                mesh->vertex[vertex*3+2] = position.z;
+                face.idx.push_back(vertex);
+                corners.push_back(corner);
+            }
+            faces.push_back(face);
+        }
+    }
+    CompactLayers(mesh, corners);
+    mesh->faces3d.swap(faces);
+}
+
 // MIRROR: se aplica sobre faces3d (los QUADS siguen siendo quads, NADA de triangular) y hace el MERGE si estaba
 // activado (suelda la costura). GenerateRender re-mergea y recalcula las normales -> quedan continuas por la
 // costura compartida (arregla "se perdieron las normales" del bake viejo, que triangulada + recalculaba flat).
@@ -4470,6 +5041,7 @@ void Mesh::ApplyActiveModifier() {
     if (activeModifier < 0 || activeModifier >= (int)modifiers.size()) return;
     Modifier* mod = modifiers[activeModifier];
     if (mod->type == ModifierType::CullingTri) return; // el PVS no hornea nada: la malla ya esta intacta (el panel oculta el Apply)
+    if (mod->type == ModifierType::Scatter && W3dScatterCircularCollection(mod->scatSource, mod->target, this)) return;
     if (mod->type == ModifierType::Armature) {
         // APPLY ARMATURE: hornea la POSE deformada del frame actual en la malla editable (mueve vertices + normales a
         // la posicion actual) y saca el modificador. El skinning deja de deformar (queda congelado).
@@ -4512,8 +5084,19 @@ void Mesh::ApplyActiveModifier() {
     // OTROS tipos (Subdivision, Screw): hornear MANTENIENDO LOS QUADS (no triangulado). Usa el mismo pipeline de
     // poligonos y baja los POLIGONOS a faces3d -> quedas con topologia de quads limpia para seguir editando.
     UndoCaptureMeshGeo(this); // Ctrl+Z: snapshot pre-apply
+    const bool decimate = mod->type == ModifierType::Decimate;
+    std::vector<Modifier*> baked;
     PolyMesh W; bool outSmooth=false;
-    if (!Mesh_ApplyStack(this, false, W, outSmooth)){ UndoModRemove(this); UndoMergeLast(2); return; } // nivel de VIEWPORT
+    if (!Mesh_ApplyStack(this, false, W, outSmooth, decimate ? activeModifier+1 : -1, decimate ? &baked : NULL)){
+        UndoModRemove(this); UndoMergeLast(2); return;
+    }
+    if (decimate && W.Fcorner.size() == W.F.size()) {
+        ApplyDecimateCorners(this, W);
+        UndoModRemoveBaked(this, baked);
+        UndoMergeLast(2);
+        GenerateRender();
+        return;
+    }
     const bool smooth = meshSmooth || outSmooth;
     std::vector<GLfloat> gvp; std::vector<GLbyte> gvn; std::vector<GLfloat> gvu; std::vector<GLubyte> gvc;
     std::vector<std::vector<int> > poly; std::vector<int> polyMat, polySmooth;
@@ -4547,7 +5130,9 @@ void Mesh::ApplyActiveModifier() {
     // Por la puerta del undo: los modificadores NO se liberan (los adopta el paso), asi el Ctrl+Z los
     // devuelve y ademas ninguna de sus direcciones queda libre para reciclarse mientras un DeleteUndo
     // todavia se guarda uno de esos punteros (ver UndoModRemove / ModStackUndo en undo/Undo.h).
-    UndoModEmpty(this); UndoMergeLast(2); // EN EL MISMO paso que el snapshot de geo de arriba
+    if (decimate) UndoModRemoveBaked(this, baked);
+    else UndoModEmpty(this);
+    UndoMergeLast(2);
     GenerateRender();           // rebuild desde faces3d (mergea + capas + normales); sin stack -> genValid queda false
 }
 
@@ -4871,10 +5456,19 @@ void CompactLayers(Mesh* m, const std::vector<int>& survCorner) {
         for (size_t i=0;i<survCorner.size();i++){ int L=survCorner[i];
             if (L>=0 && L*2+1<(int)u.size()){ nu.push_back(u[L*2]); nu.push_back(u[L*2+1]); } else { nu.push_back(0); nu.push_back(0); } }
         u.swap(nu); }
-    for (size_t k=0;k<m->colorLayers.size();k++){ std::vector<GLubyte>& c=m->colorLayers[k]->color; std::vector<GLubyte> nc; nc.reserve(survCorner.size()*4);
+    for (size_t k=0;k<m->colorLayers.size();k++){
+        ColorLayer& layer = *m->colorLayers[k];
+        std::vector<GLubyte>& c=layer.color; std::vector<GLubyte> nc; nc.reserve(survCorner.size()*4);
+        std::vector<int> indices;
+        const bool indexed = layer.byIndex && !layer.index.empty();
+        if (indexed) indices.reserve(survCorner.size());
         for (size_t i=0;i<survCorner.size();i++){ int L=survCorner[i];
-            if (L>=0 && L*4+3<(int)c.size()){ for(int q=0;q<4;q++) nc.push_back(c[L*4+q]); } else { for(int q=0;q<4;q++) nc.push_back(255); } }
-        c.swap(nc); }
+            if (L>=0 && L*4+3<(int)c.size()){ for(int q=0;q<4;q++) nc.push_back(c[L*4+q]); } else { for(int q=0;q<4;q++) nc.push_back(255); }
+            if (indexed) indices.push_back(L >= 0 && L < (int)layer.index.size() ? layer.index[L] : -1);
+        }
+        c.swap(nc);
+        if (indexed) layer.index.swap(indices);
+    }
     if (!m->cornerNormal.empty()){ std::vector<GLbyte> nn; nn.reserve(survCorner.size()*3);
         for (size_t i=0;i<survCorner.size();i++){ int L=survCorner[i];
             if (L>=0 && L*3+2<(int)m->cornerNormal.size()){ for(int q=0;q<3;q++) nn.push_back(m->cornerNormal[L*3+q]); } else { nn.push_back(0); nn.push_back(127); nn.push_back(0); } }

@@ -71,7 +71,7 @@ enum { AnimPosition, AnimRotation, AnimScale, AnimVisible, AnimRender, AnimVerte
        // 32..34 RESERVADOS: eran la transformacion UV del material (uvOffset/uvScale/uvRotation), que se saco. Un .w3d viejo
        // que los traiga los tiene que seguir descartando (W3dIsMatChannel): no se reusan
        AnimMatRetired32, AnimMatRetired33, AnimMatRetired34,
-       AnimMatIOR, AnimMatAlphaTest, AnimMatLineWidth, AnimMatFlag };
+       AnimMatIOR, AnimMatAlphaTest, AnimMatLineWidth, AnimMatFlag, AnimParticle };
 //   AnimMat*: los canales de un MATERIAL (sus curvas van en las pistas de material de una animacion de escena,
 //             SceneAnimation::materials, no en las de un objeto; ver formato/material-animado.md). AnimColor y
 //             AnimSpecular siguen siendo los de una LUZ:

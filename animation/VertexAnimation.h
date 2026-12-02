@@ -69,6 +69,7 @@ class VertexAnimation {
         float speed;
         int padding;
         bool repeat;
+        bool syncSceneFrame;   // el cabezal de escena reemplaza el reloj del clip
         // rango/fps PROPIOS de esta animacion (cada animacion del objeto los suyos).
         // Default 1..250 @ 30 (250 cuadros: tener 1 no tiene sentido). Los usa el
         // timeline al seleccionar la animacion, y se guardan con ella.
@@ -394,6 +395,7 @@ void W3dUpToDatePose(Mesh* m);
 // posa la vertex-anim ACTIVA en el timeline (kind 3) al frame del playhead (CurrentFrame). Se llama por frame;
 // re-evalua solo al cambiar de malla/anim/frame. En PC vive inline en main.cpp; el loop de Symbian la invoca.
 void ApplyVertexAnimTimeline();
+void ApplySceneVertexAnimations(float frame);
 void NewActiveVertexAnimation(Mesh* mesh, VertexAnimation* anim);
 
 // ============================================================================

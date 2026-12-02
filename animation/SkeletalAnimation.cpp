@@ -1082,6 +1082,15 @@ static void BCEval(int i){
 // 'Wa' = el mundo del armature, juntado ANTES del FK (BoneConsPrefetch): pedirlo aca adentro podria evaluar
 // los constraints del OBJETO armature y, por un Child Of, la pose de OTRO armature con el scratch del FK
 // (local/world) todavia en uso.
+static void BoneIKChain(const Armature* arm, int owner, const W3dConstraint& constraint, std::vector<int>& chain) {
+    chain.clear();
+    const int n = (int)arm->bones.size();
+    const int limit = constraint.chainLength > 0 ? std::min(constraint.chainLength, n) : n;
+    for (int bone = owner; bone >= 0 && bone < n && (int)chain.size() < limit; bone = arm->bones[bone].parent)
+        chain.push_back(bone);
+    if (!constraint.useTail && !chain.empty()) chain.erase(chain.begin());
+}
+
 static void BoneConsPass(Armature* a, std::vector<Matrix4>& local, std::vector<Matrix4>& world, const Matrix4& Wa){
     const int N = (int)a->bones.size();
     gBC.a = a; gBC.N = N; gBC.local = &local; gBC.world = &world;
@@ -1099,14 +1108,10 @@ static void BoneConsPass(Armature* a, std::vector<Matrix4>& local, std::vector<M
         for (size_t k = 0; k < L.size(); k++) {
             W3dConstraint* c = L[k];
             if (!c || c->type != W3dConstraintType::IK || !W3dConsTypeEffective(c, true)) continue;
-            gBC.up.clear();
-            const int maxLen = (c->chainLength > 0) ? c->chainLength : N;
-            int cur = o, guard = 0;
-            while (cur >= 0 && cur < N && (int)gBC.up.size() < maxLen && guard++ <= N) { gBC.up.push_back(cur); cur = a->bones[cur].parent; }
-            int from = c->useTail ? 0 : 1;   // sin la punta, el dueno no gira (su cabeza es el efector)
-            if ((int)gBC.up.size() <= from) continue;
+            BoneIKChain(a, o, *c, gBC.up);
+            if (gBC.up.empty()) continue;
             W3dBCChain ch; ch.owner = o; ch.c = c; ch.first = (int)gBC.chainBones.size(); ch.solved = false;
-            for (int j = (int)gBC.up.size() - 1; j >= from; j--) { gBC.chainBones.push_back(gBC.up[j]); gBC.inChain[gBC.up[j]] = 1; }
+            for (int j = (int)gBC.up.size() - 1; j >= 0; j--) { gBC.chainBones.push_back(gBC.up[j]); gBC.inChain[gBC.up[j]] = 1; }
             ch.count = (int)gBC.chainBones.size() - ch.first;
             gBC.chains.push_back(ch);
         }
@@ -2157,9 +2162,10 @@ void MoveActiveAnimation(Armature* a, int dir){
 //  forma "dada vuelta" y las vueltas de 360), para que la curva no pegue saltos de 360 entre keys.
 // ============================================================================
 static float BakeNear360(float v, float ref){
-    while (v - ref >  180.0f) v -= 360.0f;
-    while (v - ref < -180.0f) v += 360.0f;
-    return v;
+    float delta = fmodf(v - ref, 360.0f);
+    if (delta > 180.0f) delta -= 360.0f;
+    if (delta < -180.0f) delta += 360.0f;
+    return ref + delta;
 }
 static Vector3 BakeNearEuler(const Vector3& e, const Vector3& ref, int order){
     static const int ax[6][3] = { {0,1,2}, {0,2,1}, {1,2,0}, {1,0,2}, {2,0,1}, {2,1,0} };
@@ -2175,81 +2181,218 @@ static Vector3 BakeNearEuler(const Vector3& e, const Vector3& ref, int order){
     }
     return best;
 }
-int W3dBakeBoneConstraints(Armature* a, int from, int to, bool removeConstraints){
-    if (!a || a->bones.empty() || !a->bones[0].hasRest) return -1;
-    if (a->skinRebuildFK) return -1;   // biped de FK reconstruido: su local NO es T*PreRot*R*S (se avisa arriba)
-    if (a->activeAnim < 0 || a->activeAnim >= (int)a->animations.size() || !a->animations[a->activeAnim]) return -1;
-    if (to < from) { const int t = to; to = from; from = t; }
-    const int N = (int)a->bones.size();
-    // QUE huesos: los duenos de un constraint efectivo y los huesos que mueve cada cadena IK
-    std::vector<char> bake(N, 0);
-    int count = 0;
-    for (int o = 0; o < N; o++) {
-        const std::vector<W3dConstraint*>& L = a->bones[o].constraints.list;
-        for (size_t k = 0; k < L.size(); k++) {
-            const W3dConstraint* c = L[k];
-            if (!W3dConsTypeEffective(c, true)) continue;
-            bake[o] = 1;
-            if (c->type == W3dConstraintType::IK) {
-                const int maxLen = (c->chainLength > 0) ? c->chainLength : N;
-                int cur = o, n = 0;
-                while (cur >= 0 && cur < N && n < maxLen) { bake[cur] = 1; cur = a->bones[cur].parent; n++; }
+struct BakeBonePose {
+    Vector3 t, r, s;
+};
+
+static BakeBonePose BonePoseOf(const W3dBone& b) {
+    BakeBonePose pose;
+    pose.t = b.poseT; pose.r = b.poseR; pose.s = b.poseS;
+    return pose;
+}
+
+static Matrix4 BakeLocal(const std::vector<Matrix4>& world, const Armature* a, int bone, const Matrix4& root) {
+    const int parent = a->bones[bone].parent;
+    Matrix4 inv;
+    if (!Matrix4::InvertAffine(parent >= 0 && parent < (int)world.size() ? world[parent] : root, inv))
+        return world[bone];
+    return inv * world[bone];
+}
+
+static BakeBonePose BakeDecompose(const Matrix4& local, const W3dBone& bone, const Vector3& reference) {
+    BakeBonePose result;
+    result.t = Vector3(local.m[12], local.m[13], local.m[14]);
+    Matrix4 linear = local;
+    linear.m[12] = linear.m[13] = linear.m[14] = 0.0f;
+    Matrix4 rotation = MatRotEuler(bone.preRot, 0).Inverse() * linear;
+    for (int c = 0; c < 3; ++c) {
+        Vector3 axis(rotation.m[c*4], rotation.m[c*4+1], rotation.m[c*4+2]);
+        float scale = axis.Length();
+        if (bone.poseS[c] < 0.0f) scale = -scale;
+        result.s[c] = scale;
+        if (fabsf(scale) > 1e-12f)
+            for (int r = 0; r < 3; ++r) rotation.m[c*4+r] /= scale;
+    }
+    const Vector3 x(rotation.m[0], rotation.m[1], rotation.m[2]);
+    const Vector3 y(rotation.m[4], rotation.m[5], rotation.m[6]);
+    const Vector3 z(rotation.m[8], rotation.m[9], rotation.m[10]);
+    if (Vector3::Cross(x, y).Dot(z) < 0.0f) {
+        result.s.z = -result.s.z;
+        for (int r = 0; r < 3; ++r) rotation.m[8+r] = -rotation.m[8+r];
+    }
+    result.r = BakeNearEuler(W3dEulerFromMatrix(rotation, bone.rotOrder), reference, bone.rotOrder);
+    return result;
+}
+
+static void BakeWriters(const Armature* arm, int owner, const W3dConstraint& constraint, std::vector<int>& bones) {
+    if (constraint.type == W3dConstraintType::IK) BoneIKChain(arm, owner, constraint, bones);
+    else bones.assign(1, owner);
+}
+
+static void BakeWorldPose(const Armature* arm, std::vector<Matrix4>& world) {
+    for (size_t i = 0; i < world.size(); ++i) world[i] = arm->bones[i].poseWorld;
+}
+
+static bool BakeMatches(const std::vector<Matrix4>& expected, const Armature* arm) {
+    for (size_t i = 0; i < expected.size(); ++i)
+        for (int j = 0; j < 12; ++j) {
+            const int k = j + j / 3;
+            if (!(fabsf(expected[i].m[k] - arm->bones[i].poseWorld.m[k]) <= 0.0005f * (1.0f + fabsf(expected[i].m[k]))))
+                return false;
+        }
+    return true;
+}
+
+// Verifica la pose con la restricción ya apagada y las demás activas. La corrección local
+// compensa dependencias del orden del stack cuando el efecto restante admite esa compensación.
+static bool BakeVerifyFrame(Armature* arm, int frame, const std::vector<int>& bones, BakeBonePose* sample,
+                            const std::vector<Matrix4>& expected, std::vector<Matrix4>& current, const Matrix4& root) {
+    const int attempts = 16;
+    for (int attempt = 0; attempt < attempts; ++attempt) {
+        for (size_t i = 0; i < bones.size(); ++i) {
+            W3dBone& b = arm->bones[bones[i]];
+            b.poseT = sample[i].t; b.poseR = sample[i].r; b.poseS = sample[i].s;
+        }
+        arm->poseDirty = true;
+        EvaluatePoseSkeleton(arm, frame);
+        if (BakeMatches(expected, arm)) return true;
+        BakeWorldPose(arm, current);
+        for (size_t i = 0; i < bones.size(); ++i) {
+            const int bone = bones[i];
+            const W3dBone& b = arm->bones[bone];
+            const Matrix4 old = MatTrans(b.poseT) * MatRotEuler(b.preRot, 0) * MatRotEuler(b.poseR, b.rotOrder) * MatScale(b.poseS);
+            Matrix4 inv;
+            if (!Matrix4::InvertAffine(BakeLocal(current, arm, bone, root), inv)) return false;
+            sample[i] = BakeDecompose(BakeLocal(expected, arm, bone, root) * inv * old, b, sample[i].r);
+        }
+    }
+    return false;
+}
+
+int W3dBakeBoneConstraint(Armature* a, int bone, int constraint) {
+    if (!a || !g_skelAnimPreview || a->bones.empty() || !a->bones[0].hasRest || a->skinRebuildFK ||
+        a->retarget == W3D_RETARGET_ROTATIONS ||
+        a->activeAnim < 0 || a->activeAnim >= (int)a->animations.size() || !a->animations[a->activeAnim]) return -1;
+    if (bone < 0 || bone >= (int)a->bones.size()) return 0;
+    W3dBoneConstraints& stack = a->bones[bone].constraints;
+    if (constraint < 0 || constraint >= stack.size()) return 0;
+    W3dConstraint* selected = stack.list[constraint];
+    if (!W3dConsTypeEffective(selected, true)) return 0;
+
+    std::vector<int> bones;
+    BakeWriters(a, bone, *selected, bones);
+    if (bones.empty()) return 0;
+    const size_t n = a->bones.size(), count = bones.size();
+    std::vector<char> affected(n, 0);
+    for (size_t i = 0; i < count; ++i) affected[bones[i]] = 1;
+    std::vector<W3dConstraint*> overlapping;
+    std::vector<int> writers;
+    for (size_t b = 0; b < n; ++b) {
+        const W3dBoneConstraints& list = a->bones[b].constraints;
+        for (int j = 0; j < list.size(); ++j) {
+            W3dConstraint* c = list.list[j];
+            if (c == selected || !W3dConsTypeEffective(c, true)) continue;
+            BakeWriters(a, (int)b, *c, writers);
+            for (size_t k = 0; k < writers.size(); ++k) {
+                if (affected[writers[k]]) { overlapping.push_back(c); break; }
             }
         }
     }
-    for (int i = 0; i < N; i++) if (bake[i]) count++;
-    if (!count) return 0;
-    W3dOwnArmatureAnims(a);   // escribe en el clip: si es de un animset compartido, pasa a ser propio
-    SkeletalAnimation* clip = a->animations[a->activeAnim];
-    // que el evaluador reproduzca ESTE clip (lo mismo que hace el timeline con el armature activo)
-    const int kindSaved = ActiveAnimKind; Armature* armSaved = ActiveAnimArm; const int frameSaved = CurrentFrame;
-    ActiveAnimKind = 1; ActiveAnimArm = a;
-    const int F = to - from + 1;
-    std::vector<Vector3> T((size_t)F * N), R((size_t)F * N), S((size_t)F * N);
-    std::vector<Vector3> prev(N);
-    std::vector<char> havePrev(N, 0);
-    Matrix4 rootSpace; if (a->skinGltf) rootSpace.Identity(); else rootSpace = MatrixNodeToYup();
-    for (int f = from; f <= to; f++) {
-        CurrentFrame = f;
-        a->lastPoseFrame = -999999; a->poseDirty = false;
-        EvaluatePoseSkeleton(a, f);
-        for (int i = 0; i < N; i++) {
-            if (!bake[i]) continue;
-            const W3dBone& b = a->bones[i];
-            const int p = b.parent;
-            Matrix4 iP; Matrix4::InvertAffine((p >= 0 && p < N) ? a->bones[p].poseWorld : rootSpace, iP);
-            const Matrix4 L = iP * b.poseWorld;
-            // L = T * PreRot * R * S  ->  A = inv(PreRot) * lineal(L) = R * S
-            Matrix4 lin = L; lin.m[12] = lin.m[13] = lin.m[14] = 0.0f;
-            Matrix4 iPre; Matrix4::InvertAffine(MatRotEuler(b.preRot, 0), iPre);
-            Matrix4 A = iPre * lin;
-            Vector3 sc;
-            for (int c = 0; c < 3; c++) {
-                const float l = sqrtf(A.m[c*4]*A.m[c*4] + A.m[c*4+1]*A.m[c*4+1] + A.m[c*4+2]*A.m[c*4+2]);
-                sc[c] = l;
-                if (l > 1e-12f) { A.m[c*4] /= l; A.m[c*4+1] /= l; A.m[c*4+2] /= l; }
+
+    const SkeletalAnimation* clip = a->animations[a->activeAnim];
+    const int from = clip->startFrame, to = std::max(from, clip->endFrame);
+    const size_t frames = (size_t)((long long)to - from + 1);
+    std::vector<BakeBonePose> samples(frames * count), base(count), live(n);
+    for (size_t i = 0; i < n; ++i) live[i] = BonePoseOf(a->bones[i]);
+    std::vector<unsigned> channels(count, 0);
+    std::vector<Matrix4> expected(n), current(n);
+    Matrix4 root;
+    if (a->skinGltf) root.Identity();
+    else root = MatrixNodeToYup();
+
+    const int savedKind = ActiveAnimKind, savedFrame = CurrentFrame, savedPoseFrame = a->lastPoseFrame;
+    const int savedPoseAnim = a->lastPoseAnim;
+    const float savedPoseFrameF = a->lastPoseFrameF;
+    Armature* const savedArm = ActiveAnimArm;
+    const bool savedMix = g_animMix;
+    ActiveAnimKind = 1; ActiveAnimArm = a; g_animMix = false;
+    bool valid = true;
+    for (size_t f = 0; f < frames && valid; ++f) {
+        CurrentFrame = from + (int)f;
+        a->lastPoseFrame = -999999;
+        EvaluatePoseSkeleton(a, CurrentFrame);
+        BakeWorldPose(a, expected);
+        for (size_t i = 0; i < count; ++i) base[i] = BonePoseOf(a->bones[bones[i]]);
+
+        // Aislar los escritores del mismo hueso. Los controladores externos a la cadena siguen
+        // evaluando sus propias restricciones: pueden ser el target o el polo seleccionado.
+        for (size_t k = 0; k < overlapping.size(); ++k) overlapping[k]->active = false;
+        if (!overlapping.empty()) {
+            a->poseDirty = true;
+            EvaluatePoseSkeleton(a, CurrentFrame);
+            BakeWorldPose(a, current);
+        }
+        BakeBonePose* sample = &samples[f * count];
+        for (size_t i = 0; i < count; ++i) {
+            const Matrix4 local = BakeLocal(overlapping.empty() ? expected : current, a, bones[i], root);
+            sample[i] = BakeDecompose(local, a->bones[bones[i]], f == 0 ? base[i].r : samples[(f-1)*count+i].r);
+        }
+        for (size_t k = 0; k < overlapping.size(); ++k) overlapping[k]->active = true;
+        selected->active = false;
+        valid = BakeVerifyFrame(a, CurrentFrame, bones, sample, expected, current, root);
+        selected->active = true;
+        for (size_t i = 0; i < count; ++i) {
+            for (int axis = 0; axis < 3; ++axis) {
+                if (fabsf(sample[i].t[axis] - base[i].t[axis]) > 1e-5f) channels[i] |= 1u << axis;
+                if (fabsf(sample[i].r[axis] - base[i].r[axis]) > 1e-4f) channels[i] |= 1u << (axis + 3);
+                if (fabsf(sample[i].s[axis] - base[i].s[axis]) > 1e-5f) channels[i] |= 1u << (axis + 6);
             }
-            Vector3 e = W3dEulerFromMatrix(A, b.rotOrder);
-            if (havePrev[i]) e = BakeNearEuler(e, prev[i], b.rotOrder);
-            else e = BakeNearEuler(e, b.poseR, b.rotOrder);   // el 1ro, cerca de lo que ya decia la curva
-            prev[i] = e; havePrev[i] = 1;
-            const size_t at = (size_t)(f - from) * N + i;
-            T[at] = Vector3(L.m[12], L.m[13], L.m[14]); R[at] = e; S[at] = sc;
         }
     }
-    for (int f = from; f <= to; f++)
-        for (int i = 0; i < N; i++) {
-            if (!bake[i]) continue;
-            const size_t at = (size_t)(f - from) * N + i;
-            BoneTrack& tr = clip->TrackOf(i);
-            SetKey3(tr, AnimPosition, f, T[at]);
-            SetKey3(tr, AnimRotation, f, R[at]);
-            SetKey3(tr, AnimScale,    f, S[at]);
+    ActiveAnimKind = savedKind; ActiveAnimArm = savedArm; CurrentFrame = savedFrame; g_animMix = savedMix;
+
+    if (valid) {
+        SkeletalAnimation baked(*clip);
+        static const int props[] = { AnimPosition, AnimRotation, AnimScale };
+        static const int axes[] = { AnimX, AnimY, AnimZ };
+        for (size_t i = 0; i < count && valid; ++i) {
+            if (!channels[i]) continue;
+            BoneTrack& track = baked.TrackOf(bones[i]);
+            for (int p = 0; p < 3; ++p)
+                for (int axis = 0; axis < 3; ++axis) {
+                    if (!(channels[i] & (1u << (p*3 + axis)))) continue;
+                    AnimProperty& curve = track.PropertyOf(props[p], axes[axis]);
+                    // Los modificadores podrían reaplicar un efecto sobre los valores ya muestreados.
+                    if (!curve.mods.empty()) { valid = false; continue; }
+                    for (size_t f = 0; f < frames; ++f) {
+                        const BakeBonePose& sample = samples[f*count + i];
+                        const Vector3& value = p == 0 ? sample.t : p == 1 ? sample.r : sample.s;
+                        SetKeyCurve(curve, from + (int)f, value[axis], HPlane);
+                    }
+                }
         }
-    if (clip->endFrame < to) clip->endFrame = to;
-    if (removeConstraints)
-        for (int i = 0; i < N; i++) if (!a->bones[i].constraints.empty()) a->bones[i].constraints.Clear();
-    ActiveAnimKind = kindSaved; ActiveAnimArm = armSaved; CurrentFrame = frameSaved;
-    a->lastPoseFrame = -999999; a->poseDirty = false; a->poseSerial++;
-    return count;
+        if (valid) {
+            W3dOwnArmatureAnims(a);
+            SkeletalAnimation* dst = a->animations[a->activeAnim];
+            dst->tracks.swap(baked.tracks);
+            if (dst->endFrame < to) dst->endFrame = to;
+            stack.list.erase(stack.list.begin() + constraint);
+            delete selected;
+            if (stack.active > constraint || stack.active >= stack.size()) --stack.active;
+            a->lastPoseFrame = -999999;
+            a->poseDirty = false;
+            a->poseSerial++;
+            W3dAnimCurvesInvalidate();
+            return (int)count;
+        }
+    }
+
+    for (size_t i = 0; i < n; ++i) {
+        a->bones[i].poseT = live[i].t; a->bones[i].poseR = live[i].r; a->bones[i].poseS = live[i].s;
+    }
+    a->lastPoseFrame = savedPoseFrame;
+    a->lastPoseAnim = savedPoseAnim;
+    a->lastPoseFrameF = savedPoseFrameF;
+    a->poseDirty = true;
+    return -2;
 }

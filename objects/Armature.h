@@ -196,12 +196,10 @@ bool W3dBoneFrameMatrix(Armature* a, int bone, Matrix4& out, Matrix4* rest, floa
 // la matriz del TARGET de un constraint de hueso, en el espacio del objeto armature (con su hueso y su
 // headTail), tal como la ve el evaluador en la pose actual. La usa el "Set Inverse" del Child Of de hueso.
 bool W3dBoneConstraintTarget(Armature* a, W3dConstraint* c, Matrix4& out);
-// HORNEA los constraints de hueso en keyframes del clip ACTIVO (el "Bake Action / Visual Transform" de
-// Blender): evalua cada frame de [desde, hasta] y escribe la pose EFECTIVA de los huesos con constraints
-// (y de las cadenas IK) como curvas de pos/rot/escala. 'quitar' borra despues esos constraints (si no,
-// se aplicarian dos veces encima de las curvas). Devuelve cuantos huesos keyeo; -1 = sin clip / rig no
-// soportado (biped de FK reconstruido). El undo lo captura el que llama (UndoBonesCapture).
-int W3dBakeBoneConstraints(Armature* a, int from, int to, bool removeConstraints);
+// Hornea una restricción (o su cadena IK) en el rango del clip activo y la retira.
+// Devuelve la cantidad de huesos afectados, 0 si no hay efecto, -1 si falta un clip o el rig no se
+// puede hornear y -2 si las restricciones/curvas restantes impiden reproducir la pose con las claves.
+int W3dBakeBoneConstraint(Armature* a, int bone, int constraint);
 // RENOMBRAR UN HUESO: los vinculos por nombre a ese hueso (el subtarget/pole de cualquier constraint
 // -de objeto o de hueso- cuyo target es 'a') pasan al nombre nuevo. Recorre 'raiz' entera.
 void W3dConstraintsRenameBone(Object* root, Armature* a, const std::string& oldName, const std::string& newName);

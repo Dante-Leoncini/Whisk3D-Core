@@ -296,7 +296,7 @@ static std::vector<Matrix4> stkProj, stkMV, stkTex;
 // el ambiente de cada luz negro; sin atenuacion; sin cono. La posicion y la direccion del cono se guardan en OJO
 // (transformadas con la modelview del momento, como glLightfv). LA DE AREA (LightArea): sus medios lados en OJO
 struct Light { bool on; float pos[4], amb[4], dif[4], spec[4], att[3], dir[3], cutCos, expo; bool area, areaRound; float ax[3], ay[3];
-               float sunHalf; };   // (sunHalf: el medio angulo del SOL en radianes: LightSunSize)
+               float sourceSize, range; };   // medio angulo del sol o radio y alcance de la puntual (LightSourceSize)
 static Light lights[LightsMax];
 static float ambGlobal[4] = {0.2f,0.2f,0.2f,1};   // GL_LIGHT_MODEL_AMBIENT
 static bool  lightsDirty = true;                    // hay que volver a mandar las luces al shader
@@ -309,7 +309,7 @@ static void FactoryLights(){
         L.att[0]=1; L.att[1]=0; L.att[2]=0;
         L.dir[0]=0; L.dir[1]=0; L.dir[2]=-1;
         L.cutCos=-1.0f; L.expo=0.0f;   // corte 180 = sin cono
-        L.area=false; L.areaRound=false; L.sunHalf=0.0f;
+        L.area=false; L.areaRound=false; L.sourceSize=0.0f; L.range=0.0f;
     }
     lightsDirty=true;
 }
@@ -398,6 +398,19 @@ static void BindArray(GLuint b){ if(bufArrayGL != (GLint)b){ W3D_GLC(glBindBuffe
 //                                                 + (N.L > 0 ? (N.H)^brillo * esp_luz * esp_mat : 0) )
 //  con H = L + (0,0,1) (sin observador local) y el resultado recortado a [0,1] ANTES de la textura.
 // ============================================================================
+// Una fuente con ancho angular cruza el horizonte de la superficie gradualmente.
+// Aproximamos la integral del coseno recortado y conservamos el Lambert frontal.
+#define W3D_FINITE_LIGHT_GLSL \
+"float LightHalfAngle(vec4 cone, float positional, float dist){\n" \
+"  if(cone.w>=-0.5 || cone.w<=-1.5 || cone.x<=0.0) return 0.0;\n" \
+"  return positional==0.0 ? cone.x : atan(cone.x,max(dist,1e-6));\n" \
+"}\n" \
+"float LightDiffuseCosine(float cosine, float halfAngle){\n" \
+"  float edge=sin(halfAngle);\n" \
+"  if(abs(cosine)>=edge) return max(cosine,0.0);\n" \
+"  float x=cosine+edge; return x*x/max(4.0*edge,1e-5);\n" \
+"}\n"
+
 static const char* VS =
 "uniform mat4 uMVP; uniform mat4 uMV; uniform mat3 uNMat; uniform mat4 uTexM; uniform float uPointSize;\n"
 "uniform int uTexGen; uniform vec4 uViewport;\n"
@@ -409,6 +422,7 @@ static const char* VS =
 "uniform int uNLights; uniform vec4 uLPos[8]; uniform vec4 uLAmb[8]; uniform vec4 uLDif[8]; uniform vec4 uLSpec[8];\n"
 "uniform vec4 uLAtt[8];\n"    // constante, lineal, cuadratica, exponente del cono
 "uniform vec4 uLCone[8];\n"   // direccion del cono (ojo) + coseno del corte (-1 = sin cono)
+W3D_FINITE_LIGHT_GLSL
 "#endif\n"
 // LAS SOMBRAS EN TIEMPO REAL (W3D_SOMBRA, ver ShadowReceptors): la posicion del pixel en OJO corrida un poco por la normal
 // (el sesgo de cada cascada: sin eso la superficie se hace sombra a si misma, el "acne") y, con la luz por vertice, la luz
@@ -497,13 +511,15 @@ static const char* VS =
 // (VideoCore IV, Android 2.3) desenrolla mal ese for y no linkea el programa ("Indexing with an integral constant
 // expression greater than declared size"). La macro va en UNA linea (sin \n entre los pedazos): GLSL ES 1.00 no
 // continua lineas con '\'
-"#define LUZ(i) if(i<uNLights){ vec3 L; float at=1.0;"
-"      if(uLPos[i].w!=0.0){ vec3 d=uLPos[i].xyz/uLPos[i].w-eye.xyz; float dist=length(d); L=d/max(dist,1e-6);"
-"        at=1.0/max(uLAtt[i].x+uLAtt[i].y*dist+uLAtt[i].z*dist*dist,1e-6); }"
+"#define LUZ(i) W3D_LIGHT_ACTIVE(i){ vec3 L; float at=1.0; float dist=0.0;"
+"      if(uLPos[i].w!=0.0){ vec3 d=uLPos[i].xyz/uLPos[i].w-eye.xyz; dist=length(d); L=d/max(dist,1e-6);"
+"        at=1.0/max(uLAtt[i].x+uLAtt[i].y*dist+uLAtt[i].z*dist*dist,1e-6);"
+"        if(uLDif[i].a>0.0){ float x=min(dist/uLDif[i].a,1.0); x*=x; float f=1.0-x*x; at*=f*f; } }"
 "      else L=normalize(uLPos[i].xyz);"
 "      if(uLCone[i].w>-0.5){ float sd=dot(-L,normalize(uLCone[i].xyz)); at*=(sd>=uLCone[i].w)?pow(max(sd,0.0),uLAtt[i].w):0.0; }"
 "      float ndl=max(dot(N,L),0.0);"
-"      vec3 col=ma.rgb*uLAmb[i].rgb+md.rgb*uLDif[i].rgb*ndl;"
+"      float diffuseCos=LightDiffuseCosine(dot(N,L),LightHalfAngle(uLCone[i],uLPos[i].w,dist));"
+"      vec3 col=ma.rgb*uLAmb[i].rgb+md.rgb*uLDif[i].rgb*diffuseCos;"
 "      if(ndl>0.0){ float nh=max(dot(N,normalize(L+vec3(0.0,0.0,1.0))),0.0);"
 "        col+=uMSpec.rgb*uLSpec[i].rgb*((uShine>0.0)?pow(nh,uShine):1.0); }"
 "      ADD_LIGHT(i,at*col) }\n"
@@ -577,6 +593,7 @@ static const char* FS =
 // 1) se busca alrededor (3 x 3, hasta la penumbra maxima) la profundidad promedio de lo que TAPA la luz; 2) la penumbra
 // es esa distancia (receptor - lo que tapa) por k (los texeles de penumbra por unidad de profundidad: el tamanio del sol);
 // 3) el filtro de 2x2 en 8 lugares de un anillo de ese radio. k = 0: la sombra de siempre (nitida o con el 2x2)
+"#ifdef W3D_SHADOW_PENUMBRA\n"
 "W3D_HIGHP float ShadowBloq(W3D_HIGHP vec2 uv,W3D_HIGHP float z,W3D_HIGHP vec4 box,float r){\n"
 "  W3D_HIGHP vec2 d=1.0/uShadowP.xy; W3D_HIGHP vec2 lo=box.xy+0.5*d; W3D_HIGHP vec2 hi=box.zw-0.5*d;\n"
 "  W3D_HIGHP float acc=0.0; float n=0.0;\n"
@@ -609,25 +626,33 @@ static const char* FS =
 "  SPD(0.1998,0.7864)\n"
 "  SPD(0.1438,-0.1410)\n"
 "  return s*0.0625; }\n"
-"float ShadowCascade(W3D_HIGHP mat4 M,W3D_HIGHP vec4 box,float k){\n"
-"  W3D_HIGHP vec3 s=(M*vec4(vShadowP,1.0)).xyz;\n"
+"#endif\n"
+"float ShadowCascade(W3D_HIGHP vec3 s,W3D_HIGHP vec4 box,float k){\n"
 "  if(s.z>=1.0) return 1.0;\n"
 "  W3D_HIGHP float z=s.z-uShadowQ.z;\n"
+"#ifdef W3D_SHADOW_PENUMBRA\n"
 "  if(k<=0.0 || uShadowQ.y<0.5) return ShadowPCF(s.xy,z,box);\n"
 "  W3D_HIGHP float zb=ShadowBloq(s.xy,z,box,uShadowQ.y*0.5);\n"
 "  if(zb<0.0) return ShadowPCF(s.xy,z,box);\n"
 "  float rad=min((z-zb)*k,uShadowQ.y);\n"
 "  if(rad<0.75) return ShadowPCF(s.xy,z,box);\n"
-"  return mix(ShadowPCF(s.xy,z,box),ShadowDisk(s.xy,z,box,rad),clamp(rad-0.75,0.0,1.0)); }\n"
+"  return mix(ShadowPCF(s.xy,z,box),ShadowDisk(s.xy,z,box,rad),clamp(rad-0.75,0.0,1.0));\n"
+"#else\n"
+"  return ShadowPCF(s.xy,z,box);\n"
+"#endif\n"
+"}\n"
 // la luz que llega (1 = toda, 0 = sombra entera por la intensidad): la cascada de su distancia y el BORDE (se desvanece
 // hasta la distancia maxima, sin un corte)
 "float Shadow(){\n"
-"  W3D_HIGHP float dz=-vShadowP.z; float s;\n"
+"  W3D_HIGHP float dz=-vShadowP.z;\n"
 "  if(dz>=uShadowP.w) return 1.0;\n"
-"  if(dz<uShadowCuts.x) s=ShadowCascade(uShadowM0,uShadowBox0,uShadowRad.x);\n"
-"  else if(dz<uShadowCuts.y) s=ShadowCascade(uShadowM1,uShadowBox1,uShadowRad.y);\n"
-"  else if(dz<uShadowCuts.z) s=ShadowCascade(uShadowM2,uShadowBox2,uShadowRad.z);\n"
-"  else s=ShadowCascade(uShadowM3,uShadowBox3,uShadowRad.w);\n"
+"  W3D_HIGHP vec4 p=vec4(vShadowP,1.0);\n"
+"  W3D_HIGHP vec3 uvz; W3D_HIGHP vec4 box; float rad;\n"
+"  if(dz<uShadowCuts.x){ uvz=(uShadowM0*p).xyz; box=uShadowBox0; rad=uShadowRad.x; }\n"
+"  else if(dz<uShadowCuts.y){ uvz=(uShadowM1*p).xyz; box=uShadowBox1; rad=uShadowRad.y; }\n"
+"  else if(dz<uShadowCuts.z){ uvz=(uShadowM2*p).xyz; box=uShadowBox2; rad=uShadowRad.z; }\n"
+"  else { uvz=(uShadowM3*p).xyz; box=uShadowBox3; rad=uShadowRad.w; }\n"
+"  float s=ShadowCascade(uvz,box,rad);\n"
 "  return mix(s,1.0,clamp((dz-uShadowP.z)/max(uShadowP.w-uShadowP.z,1e-4),0.0,1.0)); }\n"
 // la luz que queda en la sombra: de toda (1) al COLOR de la sombra, por la intensidad. 'piso' = lo que queda de la luz
 // sobre la luz HORNEADA (la indirecta tambien esta en la textura: un 25% aunque la sombra sea negra)
@@ -650,6 +675,7 @@ static const char* FS =
 "uniform W3D_HIGHP vec4 uLPos[W3D_NLIGHTS]; uniform W3D_HIGHP vec4 uLAmb[W3D_NLIGHTS]; uniform W3D_HIGHP vec4 uLDif[W3D_NLIGHTS];\n"
 "uniform W3D_HIGHP vec4 uLSpec[W3D_NLIGHTS]; uniform W3D_HIGHP vec4 uLAtt[W3D_NLIGHTS]; uniform W3D_HIGHP vec4 uLCone[W3D_NLIGHTS];\n"
 "varying W3D_HIGHP vec3 vNe; varying W3D_HIGHP vec3 vPe;\n"
+W3D_FINITE_LIGHT_GLSL
 "#ifdef W3D_PBR\n"
 "uniform vec4 uMPbr;\n"   // los valores PBR (MaterialPBR): x metalico, y rugosidad (<0 = apagado), z F0 del IOR, w transmision
 // EL VIDRIO: 1 = este dibujo se mezcla con su alfa (SRC_ALPHA, ONE_MINUS_SRC_ALPHA): el reflejo y el brillo se suman ENTEROS
@@ -747,7 +773,7 @@ static const char* FS =
 "#define AREA_LIGHT(i) if(uLCone[i].w<-1.5){ ed=AreaLuz(uLPos[i].xyz,uLCone[i].xyz,uLAtt[i],eye,N,L,at,aw); dk=0.0; }\n"
 "#define AREA_DK *dk\n"
 "#define AREA_DIF(i) +md.rgb*uLDif[i].rgb*(ed*kd)\n"
-"#define AREA_EXPO ((aw>0.0)?min(2.0/max(pow(min(rugP+aw,1.0),4.0),0.0039)-2.0,512.0):expo)\n"
+"#define AREA_EXPO ((aw>0.0)?max(2.0/(pow(min(rugP+aw,1.0),4.0)+minVariance)-2.0,0.0):expo)\n"
 "#else\n"
 "#define AREA_VARS\n#define AREA_LIGHT(i)\n#define AREA_DK\n#define AREA_DIF(i)\n#define AREA_EXPO expo\n"
 "#endif\n"
@@ -821,7 +847,10 @@ static const char* FS =
 // (PBR de las dos caras, como el trazado de rayos: la normal mira hacia la camara. Un plano visto de atras
 //  reflejaba lo de abajo en vez del cielo)
 "    if(pbr && dot(N,V)<0.0) N=-N;\n"
-"    float rugP=max(mp.y,0.05); float aP=rugP*rugP; float expo=min(2.0/max(aP*aP,0.0039)-2.0,512.0);\n"
+// Un ancho minimo mantiene estable el brillo de un espejo sin ocultar cambios debajo de cierta rugosidad.
+"    const W3D_HIGHP float minVariance=1.0/512.0;\n"
+"    W3D_HIGHP float rugP=clamp(mp.y,0.0,1.0); W3D_HIGHP float aP=rugP*rugP;"
+"    W3D_HIGHP float variance=aP*aP+minVariance; W3D_HIGHP float expo=max(2.0/variance-2.0,0.0);\n"
 // (IOR 1 con transmision llega con F0 = 0: no refleja nada, ni de costado: transparente perfecto)
 "    float borderF=(mp.z>0.0 || mp.x>0.0)?pow(1.0-max(dot(N,V),0.0),5.0):0.0;\n"
 "    float fres=mp.z+(1.0-mp.z)*borderF;\n"
@@ -835,10 +864,11 @@ static const char* FS =
 // del fondo, o la irradiancia del 360 en la direccion de la normal por su factor (el alfa del ambiente). Sin PBR sigue el
 // ambiente del material por el global (el pipeline fijo)
 "    vec3 ambPbr=uAmbGlobal.rgb;\n"
-"#define LIGHT_BRIGHTNESS(i) if(pbr){ W3D_HIGHP vec3 Hh=normalize(L+V); float nh=max(dot(N,Hh),0.0); float vh=max(dot(V,Hh),0.0);"
-" vec3 fl=f0B+(vec3(1.0)-f0B)*((mp.z>0.0 || mp.x>0.0)?pow(1.0-vh,5.0):0.0); float exL=AREA_EXPO;"
-" if(uLPos[i].w==0.0 && uLCone[i].w<-0.5 && uLCone[i].w>-1.5 && uLCone[i].x>0.0) exL=min(2.0/max(aP*aP+uLCone[i].x,0.0039)-2.0,512.0);"
-" brightnessPbr+=at*tint*fl*uLSpec[i].rgb*(weightB*pow(nh,exL)*(exL+2.0)*0.125*ndl); }"
+"#define LIGHT_BRIGHTNESS(i) if(pbr){ W3D_HIGHP vec3 Hh=normalize(L+V); W3D_HIGHP float nh=clamp(dot(N,Hh),0.0,1.0); float vh=clamp(dot(V,Hh),0.0,1.0);"
+" vec3 fl=f0B+(vec3(1.0)-f0B)*((mp.z>0.0 || mp.x>0.0)?pow(1.0-vh,5.0):0.0); W3D_HIGHP float exL=AREA_EXPO;"
+" if(halfAngle>0.0){ W3D_HIGHP float width=halfAngle*0.5; exL=max(2.0/(variance+width*width)-2.0,0.0); }"
+// PBR usa la misma radiancia de la lampara en las dos componentes. uLSpec queda para la luz clasica.
+" brightnessPbr+=at*tint*fl*uLDif[i].rgb*(weightB*pow(nh,exL)*(exL+2.0)*0.125*ndl); }"
 " else { float nh=max(dot(N,normalize(L+vec3(0.0,0.0,1.0))),0.0); col1+=uMSpec.rgb*uLSpec[i].rgb*((uShine>0.0)?pow(nh,uShine):1.0); }\n"
 "#else\n"   // (sin PBR: la luz de siempre)
 "    const float kd=1.0;\n"
@@ -850,14 +880,16 @@ static const char* FS =
 "#else\n"
 "#define SHADOW_LIGHT(i)\n"
 "#endif\n"
-"#define LUZ(i) if(i<uNLights){ W3D_HIGHP vec3 L; float at=1.0; vec3 tint=vec3(1.0); AREA_VARS"
-"      if(uLPos[i].w!=0.0){ W3D_HIGHP vec3 d=uLPos[i].xyz/uLPos[i].w-eye; float dist=length(d); L=d/max(dist,1e-6);"
+"#define LUZ(i) W3D_LIGHT_ACTIVE(i){ W3D_HIGHP vec3 L; W3D_HIGHP float dist=0.0; float at=1.0; vec3 tint=vec3(1.0); AREA_VARS"
+"      if(uLPos[i].w!=0.0){ W3D_HIGHP vec3 d=uLPos[i].xyz/uLPos[i].w-eye; dist=length(d); L=d/max(dist,1e-6);"
 "        at=1.0/max(uLAtt[i].x+uLAtt[i].y*dist+uLAtt[i].z*dist*dist,1e-6); }"
 "      else L=normalize(uLPos[i].xyz);"
 "      if(uLCone[i].w>-0.5){ float sd=dot(-L,normalize(uLCone[i].xyz)); at*=(sd>=uLCone[i].w)?pow(max(sd,0.0),uLAtt[i].w):0.0; }"
 "      AREA_LIGHT(i)"
 "      SHADOW_LIGHT(i) LM_SUN(i)"
-"      float ndl=max(dot(N,L),0.0);"
+"      if(uLPos[i].w!=0.0 && uLDif[i].a>0.0){ W3D_HIGHP float x=min(dist/uLDif[i].a,1.0); x*=x; float f=1.0-x*x; tint*=f*f; }"
+"      float halfAngle=LightHalfAngle(uLCone[i],uLPos[i].w,dist);"
+"      float ndl=LightDiffuseCosine(dot(N,L),halfAngle);"
 "      vec3 col1=ma.rgb*uLAmb[i].rgb+md.rgb*uLDif[i].rgb*ndl*kd AREA_DK;"
 "      if(ndl>0.0){ LIGHT_BRIGHTNESS(i) }"
 "      acc+=(at*col1 AREA_DIF(i))*tint; }\n"
@@ -1157,6 +1189,10 @@ enum { PLight=1<<0, PTexGen=1<<1, PSprite=1<<2, PTex=1<<3, PBlur=1<<4, PAlphaDow
 // en un mismo cuadro, las iba pisando y re-traducia el programa en cada cuadro (~35 ms cada vez). Con la combinacion
 // en la clave cada programa tiene una sola y se traduce una vez
 typedef unsigned long long Key;
+static const Key PShadowPenumbra = (Key)1 << 63;
+static const Key PNoArea = (Key)1 << 62;
+static const Key PExactLights = (Key)1 << 61;
+static const Key PProgramOptions = PShadowPenumbra | PNoArea | PExactLights;
 static const int PState = 16;
 static const char* kDefFunction[11] = { "W3D_LIGHT", "W3D_TEXGEN", "W3D_SPRITE", "W3D_TEX", "W3D_BLUR", "W3D_ALPHA_DOWN",
                                        "W3D_MIX", "W3D_FOG", "W3D_CLIP", "W3D_DISCARD", "W3D_LIGHT_PIXEL" };
@@ -1198,10 +1234,12 @@ static GLuint activeProg = 0;   // el que tiene GL (glUseProgram)
 
 static bool byDraw = false;       // un programa por draw (el entero no entra en la GPU)
 static bool lightPixel = false;   // el material pide la luz POR PIXEL (ShadingPerPixel)
-static int  progPixel = -1;       // (programa ENTERO) donde quedo el de la luz por pixel: -1 sin armar, -2 no entra en esta GPU
+// Cada variante tiene 0 pendiente, -1 si no enlaza o el índice del programa más uno.
+static int progPixel[LightsMax + 1][2];   // [cantidad de luces][hay luz de área]
 // LAS SOMBRAS EN TIEMPO REAL (ShadowMapBegin ... ShadowReceive, mas abajo): los programas ENTEROS con W3D_SOMBRA
-// ([0] la luz por vertice, [1] por pixel; -1 sin armar, -2 no entra en esta GPU) y lo que dice si este draw las recibe
-static int  progShadow[2] = { -1, -1 };
+// y lo que dice si este draw las recibe.
+// [luz por pixel][penumbra][cantidad de luces][hay luz de área]
+static int progShadow[2][2][LightsMax + 1][2];
 static bool shadowActive = false;     // hay sombras en este pase (ShadowReceptors)
 static int  shadowMode = 0;           // el material que se dibuja las recibe (ShadowReceive: 1 luz de tiempo real, 2 horneada;
                                    // 3 su luz horneada en la unidad 1, 4 / 5 esta pasada es la horneada Multiply / 2x)
@@ -1223,8 +1261,8 @@ static void OnlyUnPixel(){ glEnable(GL_SCISSOR_TEST); glScissor(0,0,1,1); }
 // en el primer draw (SIGSEGV adentro de libGLES_hgl.so, una recursion suya: el Bongo Cat, con 4 luces y una de area, en
 // un Galaxy Ace). No hay como atajarlo: no devuelve error, mata el proceso
 static bool ProgramWithArea(Key key){
-    if(!(key & PLightPixel) || byDraw) return false;
-    const Key e = key >> PState;
+    if(!(key & PLightPixel) || byDraw || (key & PNoArea)) return false;
+    const Key e = (key & ~PProgramOptions) >> PState;
     return e == 0 || ((e >> 43) & 1);
 }
 // los #define de un programa: sus funciones y LUCES = LUZ(0) LUZ(1) ... con sus luces
@@ -1234,7 +1272,7 @@ static void DefsProgram(Key key, char* d, int size){
     // UN PROGRAMA POR DRAW: los modos que el programa entero elige con uniforms van como constantes (ver PickProgram).
     // El compilador de la VideoCore IV no saltea las ramas de un if por uniform: hacia las cuentas de todas (la niebla
     // con dos exp por pixel aunque fuera lineal). Medido en el Galaxy Ace: ~13 ms por cuadro de la GPU son los pixeles
-    const Key e = key >> PState;
+    const Key e = (key & ~PProgramOptions) >> PState;
     if(e){
         n += snprintf(d+n, size-n, "#define W3D_SPECIAL\n");
         if((e & 3) == 0) n += snprintf(d+n, size-n, "#define W3D_POINTS\n");
@@ -1250,7 +1288,10 @@ static void DefsProgram(Key key, char* d, int size){
     } else n += snprintf(d+n, size-n, "#define W3D_SH_V\n");   // (el programa ENTERO: con un uniform)
     if(ProgramWithArea(key)) n += snprintf(d+n, size-n, "#define W3D_AREA\n");   // (la luz de area por pixel)
     if(!byDraw && MapsHas()) n += snprintf(d+n, size-n, "#define W3D_MAPS\n");   // (los mapas del material)
-    if(key & PShadow) n += snprintf(d+n, size-n, "#define W3D_SHADOW\n");   // (las sombras en tiempo real)
+    if(key & PShadow) n += snprintf(d+n, size-n, "#define W3D_SHADOW\n");
+    if(key & PExactLights) n += snprintf(d+n, size-n, "#define W3D_LIGHT_ACTIVE(i)\n");
+    else n += snprintf(d+n, size-n, "#define W3D_LIGHT_ACTIVE(i) if(i<uNLights)\n");
+    if(key & PShadowPenumbra) n += snprintf(d+n, size-n, "#define W3D_SHADOW_PENUMBRA\n");
 #if !defined(W3D_ES2_NATIVE) || defined(W3D_VKGL)
     n += snprintf(d+n, size-n, "#define W3D_SSR_Z\n");   // (GL de escritorio: los reflejos en pantalla con la profundidad)
 #endif
@@ -1439,7 +1480,9 @@ static void buildProgram(){
     W3D_GLC(glGenBuffers(1,&vboP)); W3D_GLC(glGenBuffers(1,&vboN)); W3D_GLC(glGenBuffers(1,&vboT)); W3D_GLC(glGenBuffers(1,&vboC));
     W3D_GLC(glGenBuffers(1,&vboT1)); W3D_GLC(glGenBuffers(1,&ibo));
     // (de nuevo si el contexto GL se perdio y se volvio a armar: lo de antes ya no existe)
-    progUse = 0; byDraw = false; noVBO = false; progPixel = -1; progShadow[0] = progShadow[1] = -1;
+    progUse = 0; byDraw = false; noVBO = false;
+    memset(progPixel, 0, sizeof(progPixel));
+    memset(progShadow, 0, sizeof(progShadow));
     ShadowsForgetGL();   // (el mapa de sombras del contexto anterior ya no existe)
     ForgetProgramsEsp(); ForgetProgramsPost(); ForgetWrittenPrograms();
     { const char* r = getenv("W3D_TEST_FILL"); noFill = r && r[0] == '1'; }
@@ -1725,8 +1768,8 @@ static void InEyePoint(const float* v, float* out){   // posicion: w 0 = direcci
 void LightNfv(int i,LightFv p,const float* v){
     if(i<0 || i>=LightsMax) return;
     Light& L=lights[i];
-    if(p==LightPosition){    InEyePoint(v,L.pos); L.area=false; L.sunHalf=0.0f; }   // (cada luz se arma desde la posicion: la de area y el sol despues)
-    else if(p==LightSunSize){ L.sunHalf=(v[0]>0.0f)?v[0]:0.0f; }
+    if(p==LightPosition){    InEyePoint(v,L.pos); L.area=false; L.sourceSize=0.0f; L.range=0.0f; }
+    else if(p==LightSourceSize){ L.sourceSize=(v[0]>0.0f)?v[0]:0.0f; L.range=(v[1]>0.0f)?v[1]:0.0f; }
     else if(p==LightArea){   // LA DE AREA: sus medios lados en OJO con la modelview de AHORA (la escala la agranda)
         const float* m=curMV.m;
         for(int k=0;k<3;k++){ L.ax[k]=m[k]*v[0]; L.ay[k]=m[4+k]*v[1]; }
@@ -1749,7 +1792,7 @@ void LightNSpot(int i,float cut,float exponent,const float* dir3){
     for(int k=0;k<3;k++) L.dir[k]=m[k]*dir3[0]+m[4+k]*dir3[1]+m[8+k]*dir3[2];
     L.cutCos=(cut>=180.0f) ? -1.0f : cosf(cut*0.01745329252f);
     L.expo=exponent;
-    L.area=false;   // (un foco comun; la de area manda sus medidas despues: LightArea)
+    L.area=false; L.sourceSize=0.0f;   // la forma y el tamanio se configuran despues del cono
     lightsDirty=true;
 }
 void LightN(int i,bool on){
@@ -2119,7 +2162,8 @@ void TexWrap(bool repeat){
 // el combiner de la unidad 0, como glTexEnv: apagar cualquiera de los modos vuelve a GL_MODULATE
 void TexEnvDot3(bool on){ texEnv = on ? 2 : 0; }
 void ShadingPerPixel(bool on){ lightPixel = on; }
-bool ShadingPerPixelSupported(){ return progPixel != -2; }
+// Una variante que no enlaza usa luz por vértice para ese dibujo. Las otras pueden seguir usando luz por píxel.
+bool ShadingPerPixelSupported(){ return true; }
 void TexEnvReplace(bool on){ texEnv = on ? 1 : 0; }
 void TexEnvAlphaOnly(bool on){ texEnv = on ? 3 : 0; }
 // MEZCLA DE TEXTURAS: la unidad 1 del pipeline fijo (lightmaps, la textura B del material, la rampa del toon). En el
@@ -2292,24 +2336,42 @@ static unsigned SignatureAttr(const Arr& a, int nV){
 // fragment shader (se arma la primera vez que hace falta; si no entra en la GPU se queda el de siempre)
 static void PickProgramInteger(){
     const bool light = cap_light && !(cap_tex && texEnv==1);
-    const bool pix   = lightPixel && light;
-    if(pix && progPixel == -1 && nPrograms < kProgramsMax){
-        BuildProgram(Prog(nPrograms), (Key)(PAll | PLightPixel | (LightsMax << PLights)));
-        if(Linked(Prog(nPrograms).id)) progPixel = nPrograms++;
-        else { DeleteProgram(Prog(nPrograms)); progPixel = -2; w3dLogfW("[w3dGLES2] la luz por pixel no entra en esta GPU: queda por vertice"); }
-    }
-    // LAS SOMBRAS: el objeto que las recibe usa el gemelo con W3D_SOMBRA (por vertice o por pixel, como sin sombras). Se
-    // arma la primera vez que hace falta; si no entra en la GPU, se dibuja sin sombras
-    if(shadowActive && ((shadowMode == 1 && light) || shadowMode >= 2)){
-        const int k = (pix && progPixel >= 0) ? 1 : 0;
-        if(progShadow[k] == -1 && nPrograms < kProgramsMax){
-            BuildProgram(Prog(nPrograms), (Key)(PAll | PShadow | (k ? PLightPixel : 0) | (LightsMax << PLights)));
-            if(Linked(Prog(nPrograms).id)) progShadow[k] = nPrograms++;
-            else { DeleteProgram(Prog(nPrograms)); progShadow[k] = -2; w3dLogfW("[w3dGLES2] las sombras no entran en esta GPU (luz por %s)", k ? "pixel" : "vertex"); }
+    const bool pix = lightPixel && light;
+    const bool receiveShadow = shadowActive && ((shadowMode == 1 && light) || shadowMode >= 2);
+    // Los shaders más costosos compilan solo las luces activas, sin el cálculo de área si ninguna lo necesita.
+    int count = 0;
+    bool area = false;
+    if(pix || receiveShadow){
+        for (int i = 0; i < LightsMax; ++i) {
+            if (!lights[i].on) continue;
+            ++count;
+            area = area || (pix && lights[i].area);
         }
-        if(progShadow[k] >= 0){ Program& ps = Prog(progShadow[k]); if(progUse != &ps) UseProgram(ps); return; }
     }
-    Program& p = (pix && progPixel >= 0) ? Prog(progPixel) : Prog(0);
+    const Key lighting = PAll | PExactLights | (count << PLights);
+    int& pixel = progPixel[count][area];
+    if(pix && pixel == 0 && nPrograms < kProgramsMax){
+        BuildProgram(Prog(nPrograms), lighting | PLightPixel | (area ? 0 : PNoArea));
+        if(Linked(Prog(nPrograms).id)) pixel = ++nPrograms;
+        else { DeleteProgram(Prog(nPrograms)); pixel = -1; w3dLogfW("[w3dGLES2] la luz por pixel no entra en esta GPU: queda por vertice"); }
+    }
+    const bool usePixel = pix && pixel > 0;
+    // El receptor usa el mismo tipo de iluminación, con el filtro de sombras que exige el pase.
+    if(receiveShadow){
+        const bool penumbra = shadowD[97] > 0.0f;
+        const bool useArea = usePixel && area;
+        int& shadow = progShadow[usePixel][penumbra][count][useArea];
+        if(shadow == 0 && nPrograms < kProgramsMax){
+            Key key = lighting | PShadow | (usePixel ? PLightPixel : 0);
+            if(penumbra) key |= PShadowPenumbra;
+            if(!useArea) key |= PNoArea;
+            BuildProgram(Prog(nPrograms), key);
+            if(Linked(Prog(nPrograms).id)) shadow = ++nPrograms;
+            else { DeleteProgram(Prog(nPrograms)); shadow = -1; w3dLogfW("[w3dGLES2] las sombras no entran en esta GPU (luz por %s)", usePixel ? "pixel" : "vertex"); }
+        }
+        if(shadow > 0){ Program& ps = Prog(shadow - 1); if(progUse != &ps) UseProgram(ps); return; }
+    }
+    Program& p = Prog(usePixel ? pixel - 1 : 0);
     if(progUse != &p) UseProgram(p);
 }
 // el programa de este draw, si hay uno por draw: el que tiene justo lo que se va a usar
@@ -2364,7 +2426,7 @@ static void UploadShadows();
 // las tiene: los uniforms quedan en cada programa)
 static void UploadLights(){
     if(lightsDirty){ showLights++; lightsDirty=false; }
-    if(progUse->showLights == showLights || uNLights < 0) return;
+    if(progUse->showLights == showLights || (uNLights < 0 && uLPos < 0)) return;
     float pos[LightsMax*4], amb[LightsMax*4], dif[LightsMax*4], spec[LightsMax*4], att[LightsMax*4], cone[LightsMax*4];
     const bool areaPix = ProgramWithArea(progUse->built);
     int n=0;
@@ -2372,11 +2434,11 @@ static void UploadLights(){
         const Light& L=lights[i];
         if(!L.on) continue;
         for(int k=0;k<4;k++){ pos[n*4+k]=L.pos[k]; amb[n*4+k]=L.amb[k]; dif[n*4+k]=L.dif[k]; spec[n*4+k]=L.spec[k]; }
+        dif[n*4+3]=L.range;   // el alfa de la difusa lleva el alcance, con la misma caida que WindowDistance en el trazado
         att[n*4]=L.att[0]; att[n*4+1]=L.att[1]; att[n*4+2]=L.att[2]; att[n*4+3]=L.expo;
         cone[n*4]=L.dir[0]; cone[n*4+1]=L.dir[1]; cone[n*4+2]=L.dir[2]; cone[n*4+3]=L.cutCos;
-        // EL SOL (direccional, sin cono): la direccion del cono no se usa, asi que .x lleva cuanto ABRE su brillo: el alfa
-        // de la rugosidad se suma en cuadratura con la mitad de su medio angulo (alfa' = raiz(alfa^2 + (ang/2)^2))
-        if(L.pos[3]==0.0f && !L.area && L.cutCos<-0.5f){ const float h=L.sunHalf*0.5f; cone[n*4]=h*h; cone[n*4+1]=0.0f; cone[n*4+2]=0.0f; }
+        // Sin cono, su direccion queda libre para el tamanio del sol o la puntual.
+        if(!L.area && L.cutCos < -0.5f) cone[n*4]=L.sourceSize;
         // LA DE AREA en un programa con su cuenta (W3D_AREA): en los MISMOS arreglos (ningun uniform de mas: en un ES 2.0
         // de verdad no sobran). La atenuacion pasa a ser el medio ancho (xyz) y el medio alto (w; negativo = elipse), y el
         // corte del cono -2 dice que es de area. En los demas programas queda el foco que la reemplaza (Light.cpp)

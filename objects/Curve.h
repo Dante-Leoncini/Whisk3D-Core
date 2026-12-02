@@ -201,7 +201,10 @@ class Curve : public Object {
         std::vector<CurveSpline> splines;   // VACIO = curva de nodos de siempre
         // Los enteros de la forma (resolucion, lados del tubo) se guardan en float a proposito: los
         // edita la tarjeta declarada de Properties (ui/panels), que solo sabe de floats.
-        float resolution;       // segmentos por tramo Bezier de las splines sin resolucion propia (12)
+        float resolution;       // segmentos por tramo Bézier en la vista (0 = sin puntos intermedios)
+        bool overrideSplineResolution; // al editar la resolución de la curva, manda sobre los valores importados
+        float renderResolution;
+        bool useRenderResolution; // apagado: el render final reutiliza la malla de la vista
         // GEOMETRIA (como el Bevel / Extrude de Blender): un TUBO redondo de radio bevelDepth (los
         // cables), una CINTA de ancho 2*extrude, o las dos juntas (un tubo estirado). 0 y 0 = solo
         // la linea (un riel / un camino). Vale tambien para una curva de nodos.
@@ -226,6 +229,10 @@ class Curve : public Object {
         float geomKey[6];
         const GLfloat* geomVertexPtr;
         bool geomHad;
+    private:
+        Mesh* renderGeom;
+        int renderGeomSteps;
+    public:
 
         bool HasSplines() const { return !splines.empty(); }
         // manijas AUTO y VECTOR (y la ALIGNED que hace pareja con una de esas) recalculadas desde los
@@ -240,7 +247,8 @@ class Curve : public Object {
         void UpdateGeometry();
         // arma la malla de la forma (tubo / cinta) en 'out' (una malla vacia). false = no hay forma
         // (sin bevel ni extrude). La usan la geometria interna y "Convert to Mesh".
-        bool BuildShapeMesh(Mesh* out) const;
+        bool BuildShapeMesh(Mesh* out, int renderSteps = -1) const;
+        Mesh* Geometry(bool finalRender);
 
         // ---- EVALUACION (espacio LOCAL de la curva) ----
         // Bezier cubica: p0 = punto, p1 = su manija derecha, p2 = la manija izquierda del siguiente, p3 = el siguiente

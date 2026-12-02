@@ -26,8 +26,11 @@ Curve::Curve(Object* parent, Vector3 pos)
 {
     loadsHandle = -1;   // sin lista de carga hasta LoadLoadList
     // SPLINES: ninguna (curva de nodos). La forma, apagada: una curva nueva es solo su linea
-    resolution = 12.0f; bevelDepth = 0.0f; bevelResolution = 4.0f; extrude = 0.0f; fillCaps = false;
+    resolution = 12.0f; overrideSplineResolution = false;
+    renderResolution = 12.0f; useRenderResolution = false;
+    bevelDepth = 0.0f; bevelResolution = 4.0f; extrude = 0.0f; fillCaps = false;
     material = NULL; geom = NULL; editing = false; tessVersion = 0;
+    renderGeom = NULL; renderGeomSteps = -1;
     for (int i = 0; i < 6; i++) geomKey[i] = -1.0f;   // (nunca armada: la primera UpdateGeometry decide)
     geomVertexPtr = NULL; geomHad = false;
 
@@ -123,6 +126,7 @@ Curve::~Curve() {
     delete[] fovNode;
     delete edit;             // la malla de edicion interna es de esta curva
     delete geom;             // la malla generada (tubo / cinta), idem
+    delete renderGeom;
     CurveDeleteKD(kdRoot);
 }
 
@@ -201,23 +205,24 @@ static void CurveDrawHandles(const Curve* c) {
 void Curve::RenderObject() {
     // LA GEOMETRIA (tubo / cinta) es una superficie de verdad: sale siempre que la curva se vea (render
     // final, el juego, el telefono), con o sin el overlay "Curves", que solo esconde la LINEA del riel
-    UpdateGeometry();
-    if (geom) {
-        geom->visible = visible; geom->renderable = renderable;
-        geom->projectsShadow = projectsShadow; geom->receivesShadow = receivesShadow;
-        geom->bouncesLight = bouncesLight; geom->catchesShadows = catchesShadows; geom->inProbes = inProbes;
-        geom->select = select && !editing;   // (el contorno de seleccion lo dibuja la malla)
+    const bool finalRender = w3dEngine::w3dRenderFinal;
+    Mesh* shape = Geometry(finalRender && !w3dEngine::w3dPassProbe);
+    if (shape) {
+        shape->visible = visible; shape->renderable = renderable;
+        shape->projectsShadow = projectsShadow; shape->receivesShadow = receivesShadow;
+        shape->bouncesLight = bouncesLight; shape->catchesShadows = catchesShadows; shape->inProbes = inProbes;
+        shape->select = select && !editing;   // (el contorno de seleccion lo dibuja la malla)
         // EDITANDO, el tubo no escribe z: los puntos y las manijas van por ADENTRO de un cable y si
         // lo escribiera no se podrian ver ni agarrar. (La puerta "sin z" es la del pase del espejo:
         // es la unica que el material de la malla respeta, ver w3dPassMirrorNoZ.)
-        const bool noZ = editing && !w3dEngine::w3dPassMirrorNoZ;
+        const bool noZ = editing && !finalRender && !w3dEngine::w3dPassMirrorNoZ;
         if (noZ) { w3dEngine::Enable(w3dEngine::DepthTest); w3dEngine::w3dPassMirrorNoZ = true; }
-        geom->RenderObject();
+        shape->RenderObject();
         if (noZ) { w3dEngine::w3dPassMirrorNoZ = false; w3dEngine::DepthMask(true); }
     }
     { extern bool g_showCurves; if (!g_showCurves) return; } // toggle "Curves" del overlay: ocultar la linea del riel
     // con tubo/cinta la linea del medio sobra (queda adentro); editando si se dibuja: es la que se edita
-    if (geom && !editing) return;
+    if (shape && !editing) return;
 #ifdef W3D_SYMBIAN
     if (!vertex || vertexSize < 2) return;
     const float* c;
@@ -552,11 +557,21 @@ bool Curve::EvaluateAtLength(float dist, Vector3* point, Vector3* tangent, int s
 }
 
 // ---- TESELACION -----------------------------------------------------------------------------
-void Curve::Tessellate(bool full) {
-    if (splines.empty()) return;   // curva de nodos: 'vertex' ES la verdad, no hay nada que derivar
-    int defRes = (int)(resolution + 0.5f);
-    if (defRes < 1) defRes = 1;
-    if (defRes > 1024) defRes = 1024;
+static int CurveSteps(float value) {
+    if (value >= 1024.0f) return 1024;
+    if (!(value >= 1.5f)) return 1;
+    return (int)(value + 0.5f);
+}
+
+static int SplineSteps(const CurveSpline& spline, int steps, bool overrideSpline, int divisor) {
+    const int requested = (!overrideSpline && spline.resolution > 0) ? spline.resolution : steps;
+    const int minimum = (spline.cyclic && spline.points.size() == 2) ? 2 : 1;
+    return std::max(minimum, requested / divisor);
+}
+
+static void CurveSampleSplines(const std::vector<CurveSpline>& splines, int steps, bool overrideSpline,
+                              std::vector<GLfloat>& P, std::vector<float>& R, std::vector<float>& Tl,
+                              std::vector<int>& splineFirst, std::vector<int>& splineCount) {
     // TOPE de 16 bits (indices GLushort, el N95): si la resolucion pedida no entra, se divide
     // pareja en todas las splines antes que cortar una a la mitad
     int div = 1;
@@ -566,29 +581,27 @@ void Curve::Tessellate(bool full) {
             const CurveSpline& sp = splines[s];
             const long np = (long)sp.points.size();
             if (sp.type == W3dSplineBezier && np >= 2) {
-                int r = (sp.resolution > 0 ? sp.resolution : defRes) / div; if (r < 1) r = 1;
+                const int r = SplineSteps(sp, steps, overrideSpline, div);
                 total += (sp.cyclic ? np : np - 1) * r + (sp.cyclic ? 0 : 1);
             } else total += np;
         }
         if (total <= 60000 || div > 1024) break;
         div *= 2;
     }
-    std::vector<GLfloat> P; std::vector<float> R, Tl;
     splineFirst.assign(splines.size(), 0); splineCount.assign(splines.size(), 0);
-    bool needEdges = splines.size() > 1;
     for (size_t s = 0; s < splines.size(); s++) {
         const CurveSpline& sp = splines[s];
         const int first = (int)(P.size() / 3);
         const int np = (int)sp.points.size();
         if (sp.type == W3dSplineBezier && np >= 2) {
-            int res = (sp.resolution > 0 ? sp.resolution : defRes) / div; if (res < 1) res = 1;
+            const int res = SplineSteps(sp, steps, overrideSpline, div);
             const int nseg = sp.cyclic ? np : np - 1;
             for (int g = 0; g < nseg; g++) {
                 const CurvePoint& a = sp.points[(size_t)g];
                 const CurvePoint& b = sp.points[(size_t)((g + 1) % np)];
                 for (int j = 0; j < res; j++) {
                     const float t = (float)j / (float)res;
-                    const Vector3 q = BezierPoint(a.co, a.right, b.left, b.co, t);
+                    const Vector3 q = j == 0 ? a.co : Curve::BezierPoint(a.co, a.right, b.left, b.co, t);
                     P.push_back(q.x); P.push_back(q.y); P.push_back(q.z);
                     R.push_back(a.radius + (b.radius - a.radius) * t);
                     Tl.push_back(a.tilt + (b.tilt - a.tilt) * t);
@@ -608,8 +621,13 @@ void Curve::Tessellate(bool full) {
         }
         splineFirst[s] = first;
         splineCount[s] = (int)(P.size() / 3) - first;
-        if (sp.cyclic && splineCount[s] >= 3) needEdges = true;
     }
+}
+
+void Curve::Tessellate(bool full) {
+    if (splines.empty()) return;   // curva de nodos: 'vertex' ES la verdad, no hay nada que derivar
+    std::vector<GLfloat> P; std::vector<float> R, Tl;
+    CurveSampleSplines(splines, CurveSteps(resolution), overrideSplineResolution, P, R, Tl, splineFirst, splineCount);
     const int n = (int)(P.size() / 3);
     delete[] vertex;  vertex = NULL;
     delete[] indices; indices = NULL;
@@ -626,7 +644,7 @@ void Curve::Tessellate(bool full) {
     // ARISTAS: una sola spline abierta es la polilinea IMPLICITA de siempre (edges vacio: el riel y
     // todo lo que lee la cadena 0-1-2 anda igual). Varias splines, o una cerrada, van explicitas.
     edges.clear();
-    if (needEdges)
+    if (splines.size() > 1 || (splines[0].cyclic && splineCount[0] >= 3))
         for (size_t s = 0; s < splines.size(); s++) {
             const int f = splineFirst[s], c = splineCount[s];
             for (int i = 0; i + 1 < c; i++) { edges.push_back((GLushort)(f + i)); edges.push_back((GLushort)(f + i + 1)); }
@@ -663,24 +681,25 @@ namespace {
 struct CurveChain { std::vector<int> idx; bool cyclic; };
 }
 
-static void CurveChains(const Curve* c, std::vector<CurveChain>& out) {
-    out.clear();
-    if (!c->vertex || c->vertexSize < 2) return;
+static void CurveChains(const Curve* c, const std::vector<int>& first, const std::vector<int>& count,
+                        std::vector<CurveChain>& out) {
     if (!c->HasSplines()) {   // curva de nodos: la cadena, o cada arista del grafo por separado
+        if (!c->vertex || c->vertexSize < 2) return;
         if (c->edges.empty()) {
             CurveChain ch; ch.cyclic = false;
             for (int i = 0; i < c->vertexSize; i++) ch.idx.push_back(i);
             out.push_back(ch);
         } else
             for (size_t k = 0; k + 1 < c->edges.size(); k += 2) {
+                if (c->edges[k] >= c->vertexSize || c->edges[k + 1] >= c->vertexSize) continue;
                 CurveChain ch; ch.cyclic = false;
                 ch.idx.push_back(c->edges[k]); ch.idx.push_back(c->edges[k + 1]);
                 out.push_back(ch);
             }
         return;
     }
-    for (size_t s = 0; s < c->splines.size() && s < c->splineFirst.size(); s++) {
-        const int f = c->splineFirst[s], n = c->splineCount[s];
+    for (size_t s = 0; s < c->splines.size() && s < first.size(); s++) {
+        const int f = first[s], n = count[s];
         if (n < 2) continue;
         CurveChain ch; ch.cyclic = c->splines[s].cyclic && n >= 3;
         for (int i = 0; i < n; i++) ch.idx.push_back(f + i);
@@ -688,13 +707,24 @@ static void CurveChains(const Curve* c, std::vector<CurveChain>& out) {
     }
 }
 
-bool Curve::BuildShapeMesh(Mesh* out) const {
+bool Curve::BuildShapeMesh(Mesh* out, int renderSteps) const {
     if (!out) return false;
     const float depth = bevelDepth > 0.0f ? bevelDepth : 0.0f;
     const float ext   = extrude > 0.0f ? extrude : 0.0f;
     if (depth <= 0.0f && ext <= 0.0f) return false;
+    const bool renderSamples = renderSteps >= 0 && HasSplines();
+    std::vector<GLfloat> renderPoints;
+    std::vector<float> renderRadius, renderTilt;
+    std::vector<int> renderFirst, renderCount;
+    if (renderSamples)
+        CurveSampleSplines(splines, renderSteps, true, renderPoints, renderRadius, renderTilt, renderFirst, renderCount);
+    const GLfloat* points = renderSamples ? (renderPoints.empty() ? NULL : &renderPoints[0]) : vertex;
+    const int numPoints = renderSamples ? (int)renderPoints.size() / 3 : vertexSize;
+    if (!points || numPoints < 2) return false;
+    const std::vector<float>& radii = renderSamples ? renderRadius : evalRadius;
+    const std::vector<float>& tilts = renderSamples ? renderTilt : evalTilt;
     std::vector<CurveChain> chains;
-    CurveChains(this, chains);
+    CurveChains(this, renderSamples ? renderFirst : splineFirst, renderSamples ? renderCount : splineCount, chains);
     if (chains.empty()) return false;
     int res = (int)(bevelResolution + 0.5f);
     if (res < 0) res = 0;
@@ -704,7 +734,7 @@ bool Curve::BuildShapeMesh(Mesh* out) const {
     // traido de alla tiene la misma cantidad de lados). La cinta: un solo "lado"
     const int S = tube ? 4 + 2 * res : 1;
     const int RV = S + 1;                     // vertices por anillo (el ultimo repite el primero: costura de UV)
-    const bool radiusOk = ((int)evalRadius.size() == vertexSize), tiltOk = ((int)evalTilt.size() == vertexSize);
+    const bool radiusOk = ((int)radii.size() == numPoints), tiltOk = ((int)tilts.size() == numPoints);
     std::vector<GLfloat> P, UV; std::vector<GLbyte> N; std::vector<MeshFace> F;
     const float perim = tube ? 6.2831853f * depth : 2.0f * ext;
     for (size_t c = 0; c < chains.size(); c++) {
@@ -712,7 +742,10 @@ bool Curve::BuildShapeMesh(Mesh* out) const {
         const bool cyc = chains[c].cyclic;
         const int m = (int)id.size();
         std::vector<Vector3> Pc(m), T(m), Nn(m);
-        for (int i = 0; i < m; i++) Pc[(size_t)i] = GetPoint(id[(size_t)i]);
+        for (int i = 0; i < m; i++) {
+            const GLfloat* p = points + id[(size_t)i] * 3;
+            Pc[(size_t)i] = Vector3(p[0], p[1], p[2]);
+        }
         for (int i = 0; i < m; i++) {
             Vector3 d;
             if (cyc) d = Pc[(size_t)((i + 1) % m)] - Pc[(size_t)((i - 1 + m) % m)];
@@ -745,9 +778,9 @@ bool Curve::BuildShapeMesh(Mesh* out) const {
         for (int r = 0; r < rings; r++) {
             const int i = r % m;
             const int vi = id[(size_t)i];
-            const float rad = radiusOk ? evalRadius[(size_t)vi] : 1.0f;
+            const float rad = radiusOk ? radii[(size_t)vi] : 1.0f;
             // (el anillo final de una cerrada es el punto 0 otra vez: i = 0, tw[0] = 0 -> identico al primero)
-            const float twist = tw[(size_t)i] + (tiltOk ? evalTilt[(size_t)vi] : 0.0f);
+            const float twist = tw[(size_t)i] + (tiltOk ? tilts[(size_t)vi] : 0.0f);
             const Vector3 nn = CurveRotate(Nn[(size_t)i], T[(size_t)i], twist);
             const Vector3 bb = Vector3::Cross(T[(size_t)i], nn);
             const float v = acc[(size_t)r] / (perim > 1e-6f ? perim : 1.0f);
@@ -840,31 +873,70 @@ static bool CurveGeomKeySame(const Curve* c, const float* key) {
            key[5] == (float)c->vertexSize && c->geomVertexPtr == c->vertex;
 }
 
+static void CurveUpdateMaterial(Mesh* shape, Material* material) {
+    if (!shape || shape->materialsGroup.empty()) return;
+    Material* want = material ? material : MaterialDefault;
+    if (shape->materialsGroup[0].material != want) {
+        shape->materialsGroup[0].material = want;
+        shape->geoVersion++;
+    }
+}
+
+static Mesh* NewCurveShape(Curve* curve) {
+    // La malla de la curva queda fuera del árbol y no cambia la selección.
+    const bool wasCreating = W3dRootCreating;
+    W3dRootCreating = true;
+    Mesh* shape = new Mesh(NULL, Vector3(0, 0, 0));
+    W3dRootCreating = wasCreating;
+    shape->Parent = curve;
+    shape->name = curve->name;
+    return shape;
+}
+
 void Curve::UpdateGeometry() {
     if (CurveGeomKeySame(this, geomKey) && (geom != NULL) == geomHad) {
-        // (el material se cambia sin rearmar nada)
-        if (geom && !geom->materialsGroup.empty()) {
-            Material* want = material ? material : MaterialDefault;
-            if (geom->materialsGroup[0].material != want) { geom->materialsGroup[0].material = want; geom->geoVersion++; }
-        }
+        CurveUpdateMaterial(geom, material);
         return;
     }
     geomKey[0] = bevelDepth; geomKey[1] = bevelResolution; geomKey[2] = extrude;
     geomKey[3] = fillCaps ? 1.0f : 0.0f; geomKey[4] = (float)(tessVersion & 0xFFFFFF); geomKey[5] = (float)vertexSize;
     geomVertexPtr = vertex;   // (una curva de NODOS editada cambia su arreglo entero: eso tambien la rehace)
-    if (bevelDepth <= 0.0f && extrude <= 0.0f) { delete geom; geom = NULL; geomHad = false; return; }
-    if (!geom) {
-        // nace SUELTA, como una raiz (W3dRootCreating): el ctor de Object no la cuelga de nadie, no le busca
-        // nombre y NO TOCA LA SELECCION (si no, crear el tubo -que puede pasar dibujando- le robaba la
-        // seleccion al usuario). Es un miembro de la curva, no un hijo
-        W3dRootCreating = true;
-        geom = new Mesh(NULL, Vector3(0, 0, 0));
-        W3dRootCreating = false;
-        geom->Parent = this;   // (sin estar en Childrens: ver Curve.h)
-        geom->name = name;
+    renderGeomSteps = -1;
+    if (bevelDepth <= 0.0f && extrude <= 0.0f) {
+        delete geom; geom = NULL; geomHad = false;
+        delete renderGeom; renderGeom = NULL;
+        return;
     }
+    if (!geom) geom = NewCurveShape(this);
     if (!BuildShapeMesh(geom)) { delete geom; geom = NULL; }
     geomHad = (geom != NULL);
+}
+
+Mesh* Curve::Geometry(bool finalRender) {
+    UpdateGeometry();
+    if (finalRender && useRenderResolution && HasSplines() && (bevelDepth > 0.0f || extrude > 0.0f)) {
+        const int steps = CurveSteps(renderResolution);
+        const int viewportSteps = CurveSteps(resolution);
+        for (size_t i = 0; i < splines.size(); i++) {
+            const CurveSpline& spline = splines[i];
+            if (spline.type != W3dSplineBezier || spline.points.size() < 2) continue;
+            if (SplineSteps(spline, viewportSteps, overrideSplineResolution, 1) == SplineSteps(spline, steps, true, 1))
+                continue;
+            if (renderGeomSteps != steps) {
+                if (!renderGeom) renderGeom = NewCurveShape(this);
+                if (!BuildShapeMesh(renderGeom, steps)) { delete renderGeom; renderGeom = NULL; }
+                renderGeomSteps = steps;
+            }
+            CurveUpdateMaterial(renderGeom, material);
+            return renderGeom ? renderGeom : geom;
+        }
+    }
+    if (renderGeom && (finalRender || !useRenderResolution)) {
+        delete renderGeom;
+        renderGeom = NULL;
+        renderGeomSteps = -1;
+    }
+    return geom;
 }
 
 // DUPLICAR: la copia es independiente (sus propios arreglos); un riel de .cap sigue nombrando el mismo
@@ -875,6 +947,8 @@ Curve* CurveDuplicate(Curve* src) {
     d->origin = src->origin; d->signZ = src->signZ; d->aspect = src->aspect;
     d->splines = src->splines;
     d->resolution = src->resolution; d->bevelDepth = src->bevelDepth; d->bevelResolution = src->bevelResolution;
+    d->overrideSplineResolution = src->overrideSplineResolution;
+    d->renderResolution = src->renderResolution; d->useRenderResolution = src->useRenderResolution;
     d->extrude = src->extrude; d->fillCaps = src->fillCaps; d->material = src->material;
     if (d->HasSplines()) { d->Tessellate(true); return d; }
     const int n = src->vertexSize;

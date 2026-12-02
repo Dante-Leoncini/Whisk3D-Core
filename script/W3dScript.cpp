@@ -1017,15 +1017,22 @@ bool W3dSharedScriptPair(int i, std::string* name, std::string* value) {
     return true;
 }
 
-// stick("left"|"right" [, mando]) -> x, y del stick analogico (-1..1, deadzone ya aplicada); sin mando, todos juntos
-static int LStick(lua_State* L) {
+enum StickAxes { StickBoth, StickX, StickY };
+
+// Las tres funciones leen los mismos ejes (-1..1, deadzone ya aplicada); sin mando, todos juntos.
+static int ReadStick(lua_State* L, StickAxes axes) {
     const char* n = luaL_optstring(L, 1, "left");
     int which = (n && n[0] == 'r') ? 1 : 0;   // ("right"; el refactor dejo la 'd' de "der": stick("right") leia el izquierdo)
     const int m = GamepadArg(L, 2);
-    lua_pushnumber(L, m == -1 ? gSticks[which][0] : (m >= 0 ? gSticksM[m][which][0] : 0.0f));
-    lua_pushnumber(L, m == -1 ? gSticks[which][1] : (m >= 0 ? gSticksM[m][which][1] : 0.0f));
-    return 2;
+    if (axes != StickY)
+        lua_pushnumber(L, m == -1 ? gSticks[which][0] : (m >= 0 ? gSticksM[m][which][0] : 0.0f));
+    if (axes != StickX)
+        lua_pushnumber(L, m == -1 ? gSticks[which][1] : (m >= 0 ? gSticksM[m][which][1] : 0.0f));
+    return axes == StickBoth ? 2 : 1;
 }
+static int LStick(lua_State* L) { return ReadStick(L, StickBoth); }
+static int LStickX(lua_State* L) { return ReadStick(L, StickX); }
+static int LStickY(lua_State* L) { return ReadStick(L, StickY); }
 // trigger("left"|"right" [, mando]) -> 0..1: el gatillo analogico del mando (LT / RT, L2 / R2): un pedal (acelerador, freno)
 static int LTrigger(lua_State* L) {
     const char* n = luaL_optstring(L, 1, "right");
@@ -2308,6 +2315,8 @@ static void RegisterAPI(lua_State* L) {
     lua_pushcfunction(L, LShared);    lua_setglobal(L, "getShared");
     lua_pushcfunction(L, LSetShared); lua_setglobal(L, "setShared");
     lua_pushcfunction(L, LStick);  lua_setglobal(L, "stick");
+    lua_pushcfunction(L, LStickX); lua_setglobal(L, "stickX");
+    lua_pushcfunction(L, LStickY); lua_setglobal(L, "stickY");
     lua_pushcfunction(L, LTrigger); lua_setglobal(L, "trigger");
     lua_pushcfunction(L, LTap);  lua_setglobal(L, "tap");
     lua_pushcfunction(L, LTilt); lua_setglobal(L, "tilt");

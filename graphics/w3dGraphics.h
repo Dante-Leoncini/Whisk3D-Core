@@ -405,10 +405,10 @@ W3D_BACKEND_CLOSE
     // su espacio local, 1 = elipse; el backend los lleva a OJO con la modelview ACTIVA (como la posicion) y alumbra hacia
     // la direccion del cono (LightNSpot). La posicion o el cono la vuelven a una luz comun: va DESPUES de los dos. Los
     // backends sin shaders la ignoran (Light.cpp ya la armo como foco)
-    // LightSunSize (solo LightNfv, solo los backends con shaders): el SOL tiene tamanio. v[0] = su medio angulo en
-    // RADIANES (el "Angle" de Blender / 2). Abre el brillo en lo pulido (un ojo, un vidrio): sin tamanio el sol se refleja
-    // como un punto que no se ve. Va DESPUES de la posicion y del cono (los dos lo borran). Los demas backends lo ignoran
-    enum LightFv { LightAmbient, LightDiffuse, LightSpecular, LightPosition, LightArea, LightSunSize };
+    // LightSourceSize (LightNfv, backends con shaders): v[0] es el medio angulo del sol en radianes
+    // o el radio de una luz puntual en unidades de escena. v[1] es su alcance (0 = sin limite).
+    // Se manda despues de la posicion y el cono.
+    enum LightFv { LightAmbient, LightDiffuse, LightSpecular, LightPosition, LightArea, LightSourceSize };
 W3D_BACKEND_OPEN
     void Light0fv(LightFv p, const float* v);
 W3D_BACKEND_CLOSE
