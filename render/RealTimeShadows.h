@@ -20,6 +20,7 @@
 
 struct W3dShadowsOpt {
     bool  on;         // apagadas de fabrica
+    bool  renderOnly; // calcularlas solo al renderizar un archivo
     float distance;   // hasta donde hay sombras, desde la camara (m)
     int   cascades;   // 1..4
     float cuts[3];    // hasta donde llega cada cascada (m): las que haya menos la ultima, que llega a la distancia
@@ -37,7 +38,7 @@ extern W3dShadowsOpt g_shadows;
 
 // el pase de Render (EscenaRender): antes de dibujar la escena, con la vista de la camara cargada. Arma los mapas y deja a
 // los objetos que las reciben listos para usarlos. W3dShadowsEnd al terminar el pase
-void W3dShadowsPass();
+void W3dShadowsPass(bool finalRender);
 void W3dShadowsEnd();
 // las hace la GPU (cascadas) o la CPU (el N95)
 bool W3dShadowsWithShaders();

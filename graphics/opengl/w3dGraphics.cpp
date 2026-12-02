@@ -991,7 +991,7 @@ int  WrittenShaderCompile(const char*, const char*, char* log, int logMax){
     return 0;
 }
 void WrittenShaderDelete(int){}
-void WrittenShaderUse(int, const float*){}
+void WrittenShaderUse(int, const WrittenShaderParams*){}
 void TexEnvDot3(bool on) {
     int destination = on ? 2 : 0;   // 2=dot3 0=modulate
     if (gTexEnvCache == destination) return;

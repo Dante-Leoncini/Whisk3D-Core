@@ -698,7 +698,7 @@ void Mesh::UpdateChromeUVGen() {
     bool hasChrome = false;
     for (size_t g = 0; g < genMaterialsGroup.size(); g++) {
         Material* mat = (g < materialsGroup.size()) ? materialsGroup[g].material : genMaterialsGroup[g].material;
-        if (mat && mat->chrome) { hasChrome = true; break; }
+        if (mat && mat->UsesReflection()) { hasChrome = true; break; }
     }
     if (!hasChrome) return; // sin reflejo: no se recalcula nada
     Matrix4 W; GetWorldMatrix(W);
@@ -718,7 +718,7 @@ void Mesh::UpdateChromeUVGen() {
     // por cada GRUPO con chrome, computa las UV de reflejo de SUS corners (los demas quedan sin tocar).
     for (size_t g = 0; g < genMaterialsGroup.size(); g++) {
         Material* mat = (g < materialsGroup.size()) ? materialsGroup[g].material : genMaterialsGroup[g].material;
-        if (!mat || !mat->chrome) continue;
+        if (!mat || !mat->UsesReflection()) continue;
         bool equirect = (mat->reflectMode == 2);
         int s = genMaterialsGroup[g].startDrawn, cnt = genMaterialsGroup[g].indicesDrawnCount;
         for (int t = s; t + 2 < s + cnt; t += 3) {
@@ -769,10 +769,10 @@ bool W3dSmallGPU() {
 // lo que con la luz por vertice se veria distinto: el brillo de un metal o de algo pulido (la mancha del reflejo cambia
 // de forma), el vidrio. Lo mate (rugoso, sin metal) se ve igual: su luz difusa casi no cambia dentro de un triangulo
 static bool PixelVisible(const Material* m) {
-    return m->rtMetallic > 0.05f || m->rtRoughness < 0.5f || m->transmission > 0.0f || m->chrome;
+    return m->rtMetallic > 0.05f || m->rtRoughness < 0.5f || m->transmission > 0.0f || m->UsesReflection();
 }
 static bool PerPixelEf(const Material* m) {
-    if (!m) return false;
+    if (!m || m->UsesFastShader()) return false;
     // (en una GPU chica la luz por pixel de lo mate es la mitad del cuadro en la VideoCore IV y no se nota)
     if (m->perPixel) return !W3dSmallGPU() || PixelVisible(m);
     if (m->normalMap && m->normalTexture && m->normalTexture->iID) return true;
@@ -822,7 +822,8 @@ void Mesh::ApplyMaterial(Material* mat, bool withLight, bool solid, bool offsetE
     // el trazado de rayos). Con la luz PBR por pixel de los shaders, el shader hace transparente lo que no refleja segun
     // el angulo; sin ella (pipeline fijo, luz por vertice) la opacidad baja pareja. En los dos casos se dibuja con mezcla
     const float iorM = (mat->ior > 0.0f) ? mat->ior : 1.0f;
-    const float transM = (mat->transmission < 0.0f) ? 0.0f : (mat->transmission > 1.0f ? 1.0f : mat->transmission);
+    const bool fastShader = !solid && mat->UsesFastShader();
+    const float transM = fastShader || mat->transmission < 0.0f ? 0.0f : (mat->transmission > 1.0f ? 1.0f : mat->transmission);
     // (IOR 1 en algo SIN transmision es el de fabrica: refleja como un dielectrico comun, 0.04. CON transmision, IOR 1 es
     //  lo que dice: no dobla la luz ni refleja de frente -transparente perfecto-; antes tambien caia en 0.04 y el vidrio
     //  con IOR 1 se veia como con 1.5, que es el IOR que da ese reflejo)
@@ -852,7 +853,7 @@ void Mesh::ApplyMaterial(Material* mat, bool withLight, bool solid, bool offsetE
     // RenderObject (toonUV), y sin la luz de GL. Sin multitextura (GLES2) o sin esa coordenada se dibuja como un material
     // comun (con su luz, si la tiene)
     const bool toonOn = mat->toon && mat->textureB && mat->textureB->iID && !toonUV.empty() &&
-                        toonUV.size() >= (size_t)vertexSize * 2 && !solid && !mat->chrome && !mat->normalMap &&
+                        toonUV.size() >= (size_t)vertexSize * 2 && !solid && !mat->UsesReflection() && !mat->normalMap &&
                         gfx::MixTexturesSupported();
     // sin color por vertice, COLOR_MATERIAL se apaga ANTES del material: prendido, GL pisa el ambiente y el difuso con el
     // color actual (y al apagarlo quedan asi: el ambiente dependia de lo que se dibujo antes)
@@ -881,7 +882,7 @@ void Mesh::ApplyMaterial(Material* mat, bool withLight, bool solid, bool offsetE
         // la LUZ PBR por pixel de los shaders (GLES2 / WebGL / Vulkan): los mismos valores que el trazado de rayos
         if (pbrShader) { gfx::MaterialPBR(met, rug, f0M, transM, mat->ssr);
                          if (g_w3dEnvironmentObjectHook) g_w3dEnvironmentObjectHook(this); }   // (la sonda de reflejo de su lugar)
-        else           gfx::MaterialPBR(0.0f, -1.0f, 0.04f, 0.0f, false);
+        else           gfx::MaterialPBR(0.0f, fastShader ? -2.0f : -1.0f, 0.04f, 0.0f, false);
         // LOS MAPAS con textura (el backend de shaders los aplica; el alfa tambien sin la luz PBR)
         if (solid) gfx::MaterialMaps(0, 0, 0, 0, 0);
         else {
@@ -931,7 +932,7 @@ void Mesh::ApplyMaterial(Material* mat, bool withLight, bool solid, bool offsetE
         gfx::Enable(gfx::Texture2D);
         unsigned int texId = mat->texture->iID;
         gReflBox = false;
-        if (mat->chrome && mat->reflectionProbe && g_w3dReflectionProbeHook) {   // (la imagen de la sonda de reflejo de su lugar)
+        if (mat->UsesReflection() && mat->reflectionProbe && g_w3dReflectionProbeHook) {   // (la imagen de la sonda de reflejo de su lugar)
             Texture* ts = g_w3dReflectionProbeHook(this, gReflB, gReflC, &gReflBox);
             if (ts && ts->iID) texId = ts->iID; else gReflBox = false;
         }
@@ -951,10 +952,10 @@ void Mesh::ApplyMaterial(Material* mat, bool withLight, bool solid, bool offsetE
             gfx::MixTextures(cap.tex->iID, 1.0f, !gfx::PixelatedGlobal() && mat->filtered, false, 5);
             gfx::MixTexturesUV(cuv ? cuv : NULL);
             layerUnit1 = smLayer;
-        } else if (mat->textureB && mat->textureB->iID && mat->mixB > 0.0f && !mat->chrome && !mat->normalMap)
+        } else if (mat->textureB && mat->textureB->iID && mat->mixB > 0.0f && !mat->UsesReflection() && !mat->normalMap)
             gfx::MixTextures(mat->textureB->iID, mat->mixB, !gfx::PixelatedGlobal() && mat->filtered, mat->repeat);
         else if (mat->layers.size() == 1 && mat->layers[0].on && mat->layers[0].tex && mat->layers[0].tex->iID && uv &&
-                 !mat->chrome && !mat->normalMap && !solid && mat->layers[0].force >= 1.0f &&
+                 !mat->UsesReflection() && !mat->normalMap && !solid && mat->layers[0].force >= 1.0f &&
                  (mat->layers[0].blend == W3D_LAYER_MULTIPLY || mat->layers[0].blend == W3D_LAYER_MULTIPLY2X) &&
                  gfx::MixTexturesSupported()) {
             // UN LIGHTMAP EN LA MISMA PASADA: la unica capa Multiply / Multiply 2x del material va en la unidad 1 con su
@@ -973,16 +974,16 @@ void Mesh::ApplyMaterial(Material* mat, bool withLight, bool solid, bool offsetE
         //  2 EQUIRECT = 360 -> SIEMPRE por SOFTWARE (UV por-corner en CPU, calidad).
         // MATCAP (mode 0): por HARDWARE solo si hay matriz de textura (PC/N95). En GLES2 (Android/WebGL) esa
         // matriz es un no-op -> el matcap va por SOFTWARE, igual que el equirect. Sino no se veia.
-        bool matcap     = mat->chrome && mat->reflectMode == 0 && gfx::HasTexGen();  // matcap HW
-        bool matcapSW   = mat->chrome && mat->reflectMode == 0 && !gfx::HasTexGen(); // matcap SOFTWARE (GLES2)
-        bool sphereExact= mat->chrome && mat->reflectMode == 1;
-        bool eq         = mat->chrome && mat->reflectMode == 2;
+        bool matcap     = mat->UsesReflection() && mat->reflectMode == 0 && gfx::HasTexGen();  // matcap HW
+        bool matcapSW   = mat->UsesReflection() && mat->reflectMode == 0 && !gfx::HasTexGen(); // matcap SOFTWARE (GLES2)
+        bool sphereExact= mat->UsesReflection() && mat->reflectMode == 1;
+        bool eq         = mat->UsesReflection() && mat->reflectMode == 2;
         bool sphereHW   = sphereExact && gfx::HasTexGen();      // PC: sphere exacto por texgen
         bool sw         = eq || (sphereExact && !gfx::HasTexGen()) || matcapSW; // SOFTWARE: equirect + sphere/matcap sin HW
         // OJO: TexGenSphere y TexMatrixMatcap tocan los DOS la matriz de textura -> nunca los dos a la vez.
         if (matcap) { gfx::TexGenSphere(false); gfx::TexMatrixMatcap(true); }   // matcap: matriz de textura (HW)
         else        { gfx::TexMatrixMatcap(false); gfx::TexGenSphere(sphereHW); } // sphere HW (flip-V) o reset
-        gfx::TexEnvReplace(mat->chrome);        // reflejo (cualquier modo) = espejo: textura directa, sin luz
+        gfx::TexEnvReplace(mat->UsesReflection());        // reflejo (cualquier modo) = espejo: textura directa, sin luz
         if (matcap) { gfx::EnableArray(gfx::TexCoordArray); gfx::TexCoordPointer3b(normals, vertexSize); } // normales -> texcoords
         else if (sw) { UpdateChromeUV(eq); // build los arrays por-corner (equirect o sphere); bind/draw en el loop
                   gfx::EnableArray(gfx::TexCoordArray); if (eq) gfx::TexWrap(true); } // REPEAT solo equirect (costura)
@@ -1012,7 +1013,7 @@ void Mesh::ApplyMaterial(Material* mat, bool withLight, bool solid, bool offsetE
     // normales: las sube la LUZ y el SPHERE-MAP por HARDWARE (texgen genera las UV de la normal). El MATCAP por
     // matriz de textura usa las normales como TEXCOORDS (no como NormalArray). El path por SOFTWARE (equirect, y el
     // sphere exacto del N95) NO usa el array (UV precomputadas + draw NO indexado). Por eso el reflejo no depende de la luz.
-    bool sphereHWn = mat->chrome && mat->reflectMode == 1 && gfx::HasTexGen();
+    bool sphereHWn = mat->UsesReflection() && mat->reflectMode == 1 && gfx::HasTexGen();
     if (normals && (sphereHWn || (withLight && mat->LightRealTime() && !toonOn))) gfx::EnableArray(gfx::NormalArray);
     else gfx::DisableArray(gfx::NormalArray);
     // la iluminacion en si solo si el material la pide (el chrome con GL_REPLACE la ignora -> espejo perfecto).
@@ -1144,9 +1145,10 @@ void Mesh::ApplyMaterial(Material* mat, bool withLight, bool solid, bool offsetE
     {
         const int sh = (!solid && !w3dRenderAlpha && !w3dRenderNormalColor) ? W3dShaderMaterial(mat) : 0;
         if (sh) {
-            float p[gfx::ShaderWrittenParams];
-            W3dShaderParameters(p, mat->ior, mat->transmission, mat->rtRoughness, mat->rtMetallic);
-            gfx::WrittenShaderUse(sh, p);
+            gfx::WrittenShaderParams p;
+            W3dShaderParameters(p, mat->ior, mat->transmission, mat->rtRoughness, mat->rtMetallic, mat);
+            if (uv) gfx::EnableArray(gfx::TexCoordArray);
+            gfx::WrittenShaderUse(sh, &p);
         } else gfx::WrittenShaderUse(0, NULL);
     }
 }
@@ -1698,7 +1700,8 @@ static bool IsGlassScreen(const std::vector<MaterialGroup>& groups) {
         !gfx::ShadingPerPixelSupported()) return false;
     for (size_t g = 0; g < groups.size(); g++) {
         const Material* mt = groups[g].material;
-        if (mt && (mt->transmission > 0.0f || mt->ssr) && mt->lighting && mt->perPixel && !mt->shaderOn) return true;
+        if (mt && !mt->UsesFastShader() && (mt->transmission > 0.0f || mt->ssr) &&
+            mt->lighting && mt->perPixel && !mt->shaderOn) return true;
     }
     return false;
 }
@@ -2922,9 +2925,9 @@ void Mesh::RenderObject() {
                 // modificador. Solo se calcula para los mesh parts con chrome (UpdateChromeUVGen lo filtra + cachea).
                 // matcap (mode 0) por SOFTWARE cuando no hay HW (GLES2) -> junto al equirect/sphere-sw. El matcap
                 // HW (matriz de textura) solo existe en PC/N95 (HasTexGen).
-                bool chromeSW = !solid && mat->chrome && (mat->reflectMode == 2 || (mat->reflectMode == 1 && !gfx::HasTexGen()) || (mat->reflectMode == 0 && !gfx::HasTexGen()));
-                bool matcapHW = !solid && mat->chrome && mat->reflectMode == 0 && gfx::HasTexGen();
-                bool sphereHW = !solid && mat->chrome && mat->reflectMode == 1 && gfx::HasTexGen();
+                bool chromeSW = !solid && mat->UsesReflection() && (mat->reflectMode == 2 || (mat->reflectMode == 1 && !gfx::HasTexGen()) || (mat->reflectMode == 0 && !gfx::HasTexGen()));
+                bool matcapHW = !solid && mat->UsesReflection() && mat->reflectMode == 0 && gfx::HasTexGen();
+                bool sphereHW = !solid && mat->UsesReflection() && mat->reflectMode == 1 && gfx::HasTexGen();
                 if (chromeSW && genNormals) {
                     UpdateChromeUVGen();
                     if (genChromeExpPos && genChromeExpUV && genChromeCount == genFacesSize) {
@@ -2981,7 +2984,7 @@ void Mesh::RenderObject() {
             }
             // REFLECTION por SOFTWARE (equirect SIEMPRE, o sphere exacto en GLES1/N95): render NO INDEXADO por-corner.
             // El MATCAP (matriz de textura) y el sphere HW van por el draw INDEXADO normal (else) -> no entran aca.
-            if (!solid && mat->chrome && (mat->reflectMode == 2 || (mat->reflectMode == 1 && !gfx::HasTexGen()) || (mat->reflectMode == 0 && !gfx::HasTexGen())) && chromeExpPos && chromeExpUV) {
+            if (!solid && mat->UsesReflection() && (mat->reflectMode == 2 || (mat->reflectMode == 1 && !gfx::HasTexGen()) || (mat->reflectMode == 0 && !gfx::HasTexGen())) && chromeExpPos && chromeExpUV) {
                 gfx::VertexPointer3f(0, chromeExpPos);
                 gfx::TexCoordPointer2f(0, chromeExpUV);
                 gfx::DrawTrianglesArrayFrom(materialsGroup[g].startDrawn, materialsGroup[g].indicesDrawnCount);
@@ -3020,7 +3023,8 @@ void Mesh::RenderObject() {
             // NORMAL MAPPING (DOT3) — pass 2 sobre la base: textura normal + el relieve RELATIVO n.L / N.L (color = L' por
             // vertice, ver UpdateNormalMapColors) en blend MULTIPLY 2x -> base * (n.L / N.L). Textura UNICA (sin
             // multitextura) -> portable PC + N95. Excluyente con chrome.
-            if (!solid && mat->normalMap && mat->normalTexture && mat->normalTexture->iID && uv && !NormalInShader(mat, withLight, solid)) {
+            if (!solid && !mat->UsesFastShader() && mat->normalMap && mat->normalTexture && mat->normalTexture->iID &&
+                uv && !NormalInShader(mat, withLight, solid)) {
                 ComputeTangents();
                 if (tangents) {
                     if (!nmReady) {   // N.L con la LUZ de la escena (g_renderLightPos esta en el MUNDO: al espacio de la malla)

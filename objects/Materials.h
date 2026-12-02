@@ -16,6 +16,7 @@
     #include <GL/gl.h>
 #endif
 #include "Textures.h"
+#include "WrittenShader.h"
 
 // Declaración adelantada de Material
 class Material;
@@ -203,6 +204,9 @@ class Material {
         // SOMBREADO POR PIXEL (solo con shaders, gfx::ShadingPerPixelSupported): la luz se calcula en cada pixel en vez
         // de en cada vertice. Mas lindo (brillos redondos, luces cercanas) y mas caro. Clave del .w3d: "luzPorPixel"
         bool     perPixel;
+        bool     fastShader;      // iluminación difusa por vértice, sin las funciones PBR
+        bool     UsesFastShader() const { return fastShader && !shaderOn; }
+        bool     UsesReflection() const { return chrome && !UsesFastShader(); }
         // el FACTOR de la capa de LUZ HORNEADA prendida (TexLayer::horneada), de 0 a 1 (0 = no hay)
         float FactorLightBaked() const {
             for (size_t c = 0; c < layers.size(); c++)
@@ -251,6 +255,8 @@ class Material {
         // el archivo de texto 'shaderFile' ("shaders/vidrio.glsl" adentro del proyecto o una ruta del disco)
         bool        shaderOn;
         std::string shaderFile;
+        W3dShaderValues shaderValues;
+        std::vector<W3dShaderInput> shaderInputs;  // declaraciones del archivo, reconstruidas al compilar
         int         shaderId;      // el programa compilado (0 = ninguno)
         int         shaderState;   // 0 = sin compilar, 1 = compilado, -1 = no compila (shaderError)
         std::string shaderError;

@@ -1,0 +1,1 @@
+Whisk3D vendors the QR identification files from [quirc](https://github.com/dlbeer/quirc/tree/f2e4271ae43a15d9263704e07bc86cba5697d74d), under the accompanying ISC license. This build includes identification and samples the modules without decoding payloads. The local changes support the older C compiler and math library on Symbian.

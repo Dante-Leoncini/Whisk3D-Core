@@ -427,7 +427,7 @@ static unsigned int SharpEnvironment() {
 // Cada texel de una cara es una DIRECCION (la de GL para esa cara) y toma el pixel de la imagen en esa direccion, con la
 // misma cuenta que el shader y el cielo (u = 0.5 + atan2(y,x)/2pi, v = acos(z)/pi; la fila 0, arriba). En la VideoCore IV
 // la imagen 360 costaba un atan y un acos por pixel en cada lectura (unos 15 ms por cuadro en el Galaxy Ace)
-static unsigned int CubeOf(EnvironmentCopy& c, int side, const unsigned char* rgba, int w, int h) {
+static unsigned int CubeOf(int side, const unsigned char* rgba, int w, int h) {
     std::vector<unsigned char> faces[6];
     const unsigned char* ptr[6];
     for (int f = 0; f < 6; f++) {
@@ -465,12 +465,15 @@ static unsigned int CubeOf(EnvironmentCopy& c, int side, const unsigned char* rg
             }
         ptr[f] = &faces[f][0];
     }
-    if (c.tex) gfx::DeleteTexture(c.tex);
-    c.tex = gfx::UploadCube(ptr, side);
-    c.of = g_renderBgTex->iID;
-    return c.tex;
+    return gfx::UploadCube(ptr, side);
 }
 static EnvironmentCopy gSharpCube = { 0, 0 }, gBlurryCube = { 0, 0 };
+static unsigned int BackgroundCube(EnvironmentCopy& c, int side, const unsigned char* rgba, int w, int h) {
+    if (c.tex) gfx::DeleteTexture(c.tex);
+    c.of = g_renderBgTex->iID;
+    c.tex = CubeOf(side, rgba, w, h);
+    return c.tex;
+}
 // el NITIDO: 64 por cara (en una esfera de un telefono, un texel por pixel), desde la imagen entera
 static unsigned int EnvironmentSharpCube() {
 #ifndef W3D_NO_EDITOR
@@ -478,7 +481,7 @@ static unsigned int EnvironmentSharpCube() {
     if (gSharpCube.tex && gSharpCube.of == g_renderBgTex->iID) return gSharpCube.tex;
     const TexPixels* te = BackgroundPixels();
     if (!te) return 0;
-    return CubeOf(gSharpCube, 64, te->px, te->w, te->h);
+    return BackgroundCube(gSharpCube, 64, te->px, te->w, te->h);
 #else
     return 0;
 #endif
@@ -489,7 +492,7 @@ static unsigned int EnvironmentBlurryCube() {
     if (gBlurryCube.tex && gBlurryCube.of == g_renderBgTex->iID) return gBlurryCube.tex;
     const IrrBackground* irr = BackgroundIrradiance();   // (la irradiancia, como la borrosa de arriba)
     if (!irr) return 0;
-    return CubeOf(gBlurryCube, 16, &irr->px[0], kIrrW, kIrrH);
+    return BackgroundCube(gBlurryCube, 16, &irr->px[0], kIrrW, kIrrH);
 }
 // el ENTORNO para la luz por pixel: la matriz ojo -> imagen (la vista de ESTE pase invertida por la rotacion del fondo)
 // LA VISTA DE ESTE PASE al reves (ojo -> mundo, 3x3 por columnas): la sonda de luz evalua su luz con la normal en el
@@ -526,12 +529,28 @@ static unsigned int BlurryProbe(ReflectionProbe* s, Texture* t) {
     (void)s; (void)t; return 0;
 #endif
 }
-// EL ENTORNO DE UNA MALLA PBR (Mesh::ApplyMaterial, por el gancho): LA SONDA DE REFLEJO que la contiene -la de mas
-// importancia- le da los reflejos y la luz difusa del entorno, como en Unity (sin elegirla en el material). Afuera de
-// todas, el fondo de la escena. (Las GPU chicas, con el entorno en cubemap, siguen con el fondo)
+// EL ENTORNO DE UNA MALLA PBR: la sonda de reflejo que la contiene, o el fondo de la escena.
+static bool ProbeCubes(ReflectionProbe* s, Texture* t) {
+#ifndef W3D_NO_EDITOR
+    if (s->cubeVersion == s->version) return s->sharpCube != 0;
+    TexPixels image;
+    if (!TexEditPixels(t, image)) return false;
+    if (s->sharpCube) gfx::DeleteTexture(s->sharpCube);
+    if (s->blurryCube) gfx::DeleteTexture(s->blurryCube);
+    s->sharpCube = CubeOf(64, image.px, image.w, image.h);
+    std::vector<unsigned char> blurred;
+    float average[3];
+    IrradianceOf(image.px, image.w, image.h, blurred, average);
+    s->blurryCube = CubeOf(16, &blurred[0], kIrrW, kIrrH);
+    s->cubeVersion = s->version;
+    return s->sharpCube != 0;
+#else
+    (void)s; (void)t; return false;
+#endif
+}
 static bool gCapturingProbe = false;   // dibujando las caras de una sonda de tiempo real (mas abajo)
 static void EnvironmentObject(Object* o) {
-    if (!gInPass || !o || gfx::GpuLimited()) return;
+    if (!gInPass || !o) return;
     if (gCapturingProbe) return;   // (lo que ve la sonda refleja el fondo: no se ve a si misma)
     Matrix4 W; o->GetWorldMatrix(W);
     Vector3 cl(0, 0, 0);   // (el centro de la malla; con esqueleto, el de su ultima pose: ver LightProbe.cpp)
@@ -544,7 +563,8 @@ static void EnvironmentObject(Object* o) {
     const float p[3] = { cw.x, cw.y, cw.z };
     ReflectionProbe* s = ReflectionProbeFor(p, true);
     Texture* t = s ? s->Image() : NULL;
-    if (!t || !t->iID) {
+    const bool cube = gfx::GpuLimited();
+    if (!t || !t->iID || (cube && !ProbeCubes(s, t))) {
         if (gEnvProbe) EnvironmentScene(gEnvEscTex, gEnvEscTexB, gEnvEscC, gEnvEscCube);
         return;
     }
@@ -556,8 +576,8 @@ static void EnvironmentObject(Object* o) {
         for (int j = 0; j < 3; j++)
             C[i * 3 + j] = P[i * 3 + 0] * g_w3dEyeToWorld[j * 3 + 0] + P[i * 3 + 1] * g_w3dEyeToWorld[j * 3 + 1] +
                            P[i * 3 + 2] * g_w3dEyeToWorld[j * 3 + 2];
-    const unsigned int b = BlurryProbe(s, t);
-    gfx::Environment(t->iID, b ? b : t->iID, C);
+    if (cube) gfx::EnvironmentCube(s->sharpCube, s->blurryCube, C);
+    else gfx::Environment(t->iID, BlurryProbe(s, t), C);
     gEnvProbe = s;
 }
 extern void (*g_w3dEnvironmentObjectHook)(Object*);   // (objects/Mesh.cpp)
@@ -789,7 +809,7 @@ void W3dScene3DPass(void (*afterScene)()) {
     gInPass = true;
     EnvironmentPass();                      // el fondo 360 para los reflejos y la luz por pixel (o apagado)
     if (w3dRenderLights) LightProbeNewPass();   // (las sondas de luz que se dibujen en este pase iluminan)
-    if (!gCapturingProbe) W3dShadowsPass();     // LAS SOMBRAS EN TIEMPO REAL: sus mapas, con la vista de la camara (antes del cielo)
+    if (!gCapturingProbe) W3dShadowsPass(false); // LAS SOMBRAS EN TIEMPO REAL: sus mapas, con la vista de la camara (antes del cielo)
     if (w3dRenderLights) DrawSky();  // el FONDO 360 (Rendered / el juego): antes que todo, detras de todo
     W3dLightsPrePass(SceneCollection);   // las luces ANTES de la geometria (el fogonazo ilumina todo)
     // LAS IMAGENES DE REFERENCIA detras de todo (objects/Empty.h): primero, sin escribir z; en el recorrido, solo su marco

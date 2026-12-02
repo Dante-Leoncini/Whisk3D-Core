@@ -14,8 +14,37 @@
 //  en GLES 2.0 (Android, web, N8, la PC con -backend es2) y en Vulkan. Ver docs/manual/<idioma>/editor/shaders.md
 // ============================================================================
 #include <string>
+#include <vector>
+#include <map>
 
 class Material;
+class Texture;
+namespace w3dEngine { struct WrittenShaderParams; }
+
+enum W3dShaderInputType { W3dShaderFloat, W3dShaderColor, W3dShaderTexture };
+struct W3dShaderInput {
+    std::string name;
+    W3dShaderInputType type;
+    int slot;
+    float defaults[4];
+};
+// Los valores del material sobreviven a la recompilación y al cambio de orden de las declaraciones.
+struct W3dShaderValue {
+    W3dShaderInputType type;
+    bool explicitValue;
+    float value[4];
+    std::string path;
+    Texture* texture;
+    W3dShaderValue();
+    W3dShaderValue(const W3dShaderValue& other);
+    W3dShaderValue& operator=(const W3dShaderValue& other);
+    ~W3dShaderValue();
+    bool operator==(const W3dShaderValue& other) const;
+    const std::string& TexturePath() const;
+    Texture* GetTexture();
+};
+typedef std::map<std::string,W3dShaderValue> W3dShaderValues;
+bool W3dShaderValuesEqual(const W3dShaderValues& a, const W3dShaderValues& b);
 
 // el programa del shader del material para dibujar: lo compila la primera vez (y despues de W3dShaderMaterialForget).
 // 0 = el material se dibuja como siempre (sin el tilde, sin archivo, no compila o el backend no tiene shaders)
@@ -35,12 +64,14 @@ const W3dVertCPU* W3dShaderVertexCPU(Material* m);
 int  W3dShaderFile(const std::string& path, std::string* error = 0);
 void W3dShaderFileForget(const std::string& path);
 // los parametros de gfx::WrittenShaderUse: el tiempo, los valores de material y la rotacion de la vista al mundo
-void W3dShaderParameters(float* p, float ior, float transmission, float roughness, float metallic);
+void W3dShaderParameters(w3dEngine::WrittenShaderParams& params, float ior, float transmission, float roughness,
+                         float metallic, Material* material = 0, const std::string& file = std::string());
 // todos los materiales (se perdio el contexto grafico, se cerro el proyecto)
 void W3dShadersForgetAll();
 // parte el texto del archivo en sus dos secciones. Cada una empieza con "#line N" (los errores dicen el renglon del
 // ARCHIVO). Sin la marca @vertex, 'vertice' queda vacio
-void W3dShaderSplit(const std::string& text, std::string& vertex, std::string& fragment);
+bool W3dShaderSplit(const std::string& text, std::string& vertex, std::string& fragment,
+                    std::vector<W3dShaderInput>& inputs, std::string& error, bool gpu = true);
 // el texto de un shader NUEVO (el boton "Nuevo" del material)
 const char* W3dShaderTemplate();
 // w3d_time, en segundos. En el EDITOR es el de la LINEA DE TIEMPO (el cuadro actual / los FPS): con pausa queda

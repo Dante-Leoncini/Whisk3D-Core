@@ -255,17 +255,22 @@ W3D_BACKEND_CLOSE
     // backends con shaders (GLES 2.0 de Android/web/N8 y Vulkan); los otros (GL fijo, GLES 1.1, la 3DS) dicen false en
     // ShadersWritten y el material se dibuja como siempre.
     //   WrittenShaderCompile: > 0 = el programa; 0 = no compilo (el error en log, con los renglones del archivo)
-    //   WrittenShaderUse: los TRIANGULOS de los draws que siguen lo usan (0 = apagado). p[ShaderWrittenParams]:
+    //   WrittenShaderUse: los TRIANGULOS de los draws que siguen lo usan (0 = apagado). builtins:
     //     [0] tiempo (s), [1] ior, [2] transmision, [3] rugosidad, [4] metalico, [8..16] la rotacion de la VISTA al
     //     MUNDO (mat3 por columnas: w3d_viewToWorld, para leer un mapa de entorno). Si el shader lee la pantalla
     //     (w3d_Screen), cada draw la copia antes
     // Las lineas y los puntos no lo usan; un pase especial (SpecialPass) le gana.
-    enum { ShaderWrittenParams = 20 };
+    enum { ShaderNumberInputs = 8, ShaderTextureInputs = 4 };
+    struct WrittenShaderParams {
+        float builtins[20];
+        float values[ShaderNumberInputs][4];
+        unsigned textures[ShaderTextureInputs];
+    };
 W3D_BACKEND_OPEN
     bool ShadersWritten();
     int  WrittenShaderCompile(const char* vertex, const char* fragment, char* log, int logMax);
     void WrittenShaderDelete(int id);
-    void WrittenShaderUse(int id, const float* p);
+    void WrittenShaderUse(int id, const WrittenShaderParams* p);
 W3D_BACKEND_CLOSE
 
     // MEZCLA DE TEXTURAS en UNA pasada (multitextura): la unidad 1 interpola SU textura (B) con lo que salio de la
@@ -327,6 +332,7 @@ W3D_BACKEND_OPEN
     // LOS VALORES PBR del material para la luz POR PIXEL de los shaders (GLES2 / WebGL / Vulkan): metalico, rugosidad,
     // F0 (del IOR: cuanto refleja de frente) y transmision, como los usa el trazado de rayos. rug < 0 = apagado (la luz
     // de siempre, la del pipeline fijo con Material/MaterialShininess). En los backends fijos no hace nada
+    // Rugosidad negativa: -1 usa la luz clásica, -2 el shader rápido de material.
     void MaterialPBR(float metal, float rug, float f0, float trans, bool ssr = false);   // ssr: reflejos en pantalla
     // LOS MAPAS DEL MATERIAL con textura (ids de GL; 0 = el numero): normal, rugosidad, metalico, alfa y emision. true = este
     // backend los aplica en el shader (si no, el que llama usa lo suyo: el normal map por la pasada DOT3)

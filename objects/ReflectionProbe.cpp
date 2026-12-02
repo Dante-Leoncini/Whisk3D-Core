@@ -42,7 +42,7 @@ static InstallReflection gInstallReflection;
 ReflectionProbe::ReflectionProbe(Object* parent, Vector3 pos)
     : Object(parent, "ReflectionProbe", pos), type(W3D_REFLECTION_BAKED), importance(1), intensity(1.0f), box(false),
       resolution(256), background(0), near(0.3f), samples(32), bounces(3), eachSeg(0.0f), tex(NULL), lastMs(0), version(1),
-      blurryTex(0), blurryVersion(0) {
+      blurryTex(0), blurryVersion(0), sharpCube(0), blurryCube(0), cubeVersion(0) {
     size[0] = size[1] = size[2] = 10.0f;
     origin[0] = origin[1] = origin[2] = 0.0f;
     backgroundColor[0] = 0.18f; backgroundColor[1] = 0.22f; backgroundColor[2] = 0.3f; backgroundColor[3] = 1.0f;
@@ -54,6 +54,8 @@ ReflectionProbe::~ReflectionProbe() {
     tex = NULL;
     if (blurryTex) gfx::DeleteTexture(blurryTex);
     blurryTex = 0;
+    if (sharpCube) gfx::DeleteTexture(sharpCube);
+    if (blurryCube) gfx::DeleteTexture(blurryCube);
     if (live.iID) gfx::DeleteTexture(live.iID);
     live.iID = 0;
 }

@@ -62,6 +62,8 @@ public:
     unsigned version;       // cambia con cada horneado o imagen nueva (lo que se calcula de la imagen se rehace)
     unsigned int blurryTex;   // la copia borrosa para el PBR (EscenaRender: la irradiancia de la imagen) y de que version
     unsigned blurryVersion;
+    unsigned sharpCube, blurryCube;  // las dos copias para GPUs con shaders por draw
+    unsigned cubeVersion;
 
     ReflectionProbe(Object* parent = NULL, Vector3 pos = Vector3(0, 0, 0));
     ~ReflectionProbe();

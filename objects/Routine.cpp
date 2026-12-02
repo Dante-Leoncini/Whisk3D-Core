@@ -905,9 +905,9 @@ static void RunRawStep(W3dStep& p, size_t& i, Routine* yo) {
     case StepShader: {   // el SHADER ESCRITO del archivo: los triangulos de despues lo usan (prendido) o no (apagado)
         const int sh = p.on ? W3dShaderFile(p.ref) : 0;
         if (sh) {
-            float q[gfx::ShaderWrittenParams];
-            W3dShaderParameters(q, p.n[0].Value(), p.n[1].Value(), p.n[2].Value(), p.n[3].Value());
-            gfx::WrittenShaderUse(sh, q);
+            gfx::WrittenShaderParams q;
+            W3dShaderParameters(q, p.n[0].Value(), p.n[1].Value(), p.n[2].Value(), p.n[3].Value(), NULL, p.ref);
+            gfx::WrittenShaderUse(sh, &q);
             gShaderRoutinePlaced = true;
         } else gfx::WrittenShaderUse(0, NULL);
         break;

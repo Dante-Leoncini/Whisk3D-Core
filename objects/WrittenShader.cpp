@@ -11,6 +11,9 @@
 #include "ShaderCPU.h"                // la seccion @vertex en la CPU (backends sin shaders)
 #include "CameraBase.h"               // g_renderCamPos / g_renderCamRot: la rotacion de la vista (w3d_viewToWorld)
 #include <map>
+#include <sstream>
+#include <locale>
+#include <float.h>
 #include <string.h>
 #include <stdio.h>
 #ifdef _WIN32
@@ -23,6 +26,39 @@
 #endif
 
 bool g_shaderTimeTimeLine = false;
+
+W3dShaderValue::W3dShaderValue() : type(W3dShaderFloat), explicitValue(true), texture(NULL) {
+    for (int k=0;k<4;k++) value[k]=0.0f;
+}
+W3dShaderValue::W3dShaderValue(const W3dShaderValue& other) : texture(NULL) { *this=other; }
+W3dShaderValue& W3dShaderValue::operator=(const W3dShaderValue& other) {
+    if (this != &other) {
+        type=other.type; explicitValue=other.explicitValue; path=other.path;
+        memcpy(value,other.value,sizeof(value));
+        TextureSetIn(texture,other.texture);
+    }
+    return *this;
+}
+W3dShaderValue::~W3dShaderValue() { TextureRelease(texture); }
+const std::string& W3dShaderValue::TexturePath() const { return texture ? texture->path : path; }
+Texture* W3dShaderValue::GetTexture() {
+    if (!texture && !path.empty()) texture=TextureTake(path);
+    return texture;
+}
+bool W3dShaderValue::operator==(const W3dShaderValue& other) const {
+    return type==other.type && explicitValue==other.explicitValue &&
+           memcmp(value,other.value,sizeof(value))==0 && TexturePath()==other.TexturePath();
+}
+bool W3dShaderValuesEqual(const W3dShaderValues& a, const W3dShaderValues& b) {
+    W3dShaderValues::const_iterator x=a.begin(), y=b.begin();
+    for(;;) {
+        while(x!=a.end() && !x->second.explicitValue) ++x;
+        while(y!=b.end() && !y->second.explicitValue) ++y;
+        if(x==a.end() || y==b.end()) return x==a.end() && y==b.end();
+        if(x->first!=y->first || !(x->second==y->second)) return false;
+        ++x; ++y;
+    }
+}
 float W3dShaderClock() {
     if (g_shaderTimeTimeLine) return (float)CurrentFrame / (float)(AnimFPS > 0 ? AnimFPS : 30);
 #ifdef _WIN32
@@ -43,11 +79,47 @@ static bool IsMark(const std::string& l, const char* mark) {
     if (l.compare(a, n, mark) != 0) return false;
     return l.find_first_not_of(" \t\r", a + n) == std::string::npos;
 }
-void W3dShaderSplit(const std::string& text, std::string& vertex, std::string& fragment) {
+static bool PublicName(const std::string& s) {
+    if (s.empty() || s.compare(0,4,"w3d_")==0 || s.compare(0,3,"gl_")==0) return false;
+    for(size_t i=0;i<s.size();i++){
+        const char c=s[i];
+        if (!(c=='_' || (c>='a' && c<='z') || (c>='A' && c<='Z') || (i && c>='0' && c<='9'))) return false;
+    }
+    return s.find("__")==std::string::npos;
+}
+static const char* ReadInput(std::istringstream& line, std::vector<W3dShaderInput>& inputs, int& numbers, int& textures) {
+    std::string kind;
+    W3dShaderInput in;
+    if (!(line >> kind >> in.name) || !PublicName(in.name)) return "expected @input TYPE name";
+    for(size_t i=0;i<inputs.size();i++) if(inputs[i].name==in.name) return "duplicate input";
+    for(int i=0;i<4;i++) in.defaults[i]=0.0f;
+    if(kind=="texture"){
+        if(textures>=w3dEngine::ShaderTextureInputs) return "too many texture inputs (maximum 4)";
+        in.type=W3dShaderTexture; in.slot=textures++;
+    } else {
+        if(kind!="float" && kind!="color") return "input type must be float, color or texture";
+        if(numbers>=w3dEngine::ShaderNumberInputs) return "too many numeric or color inputs (maximum 8)";
+        in.type=kind=="float" ? W3dShaderFloat : W3dShaderColor;
+        in.slot=numbers++;
+        const int count=in.type==W3dShaderFloat ? 1 : 4;
+        for(int i=0;i<count;i++)
+            if(!(line >> in.defaults[i]) || !(in.defaults[i]>=-FLT_MAX && in.defaults[i]<=FLT_MAX))
+                return "expected finite default value(s)";
+    }
+    std::string rest;
+    if(line >> rest) return "unexpected input argument";
+    inputs.push_back(in);
+    return NULL;
+}
+
+bool W3dShaderSplit(const std::string& text, std::string& vertex, std::string& fragment,
+                    std::vector<W3dShaderInput>& inputs, std::string& error, bool gpu) {
     vertex.clear(); fragment.clear();
+    inputs.clear(); error.clear();
     std::string* dst = &fragment;
     bool hasMark = false;
     int row = 1;
+    int numbers=0, textures=0;
     char line[32];
     // (en GLSL ES 1.00 "#line N" hace que el renglon SIGUIENTE sea el N + 1)
     snprintf(line, sizeof(line), "#line 0\n");
@@ -55,6 +127,9 @@ void W3dShaderSplit(const std::string& text, std::string& vertex, std::string& f
     for (size_t i = 0; i <= text.size();) {
         size_t f = text.find('\n', i); if (f == std::string::npos) f = text.size();
         const std::string l = text.substr(i, f - i);
+        const size_t start=l.find_first_not_of(" \t\r");
+        const bool input=start!=std::string::npos && l.compare(start,6,"@input")==0 &&
+                         (l.size()==start+6 || l.find_first_of(" \t\r",start+6)==start+6);
         if (IsMark(l, "@vertex") || IsMark(l, "@fragment")) {
             // (la seccion arranca en el renglon siguiente a la marca; lo de antes de la primera marca se descarta)
             if (!hasMark) fragment.clear();
@@ -62,11 +137,36 @@ void W3dShaderSplit(const std::string& text, std::string& vertex, std::string& f
             dst = IsMark(l, "@vertex") ? &vertex : &fragment;
             snprintf(line, sizeof(line), "#line %d\n", row);
             *dst += line;
+        } else if(input) {
+            const size_t comment=l.find("//",start+6);
+            std::istringstream args(l.substr(start+6,comment==std::string::npos ? comment : comment-start-6));
+            args.imbue(std::locale::classic());
+            const char* err=ReadInput(args,inputs,numbers,textures);
+            if(err){ snprintf(line,sizeof(line),"line %d: ",row); error=std::string(line)+err; return false; }
+            *dst += '\n';
         } else { *dst += l; *dst += '\n'; }
         row++;
         if (f >= text.size()) break;
         i = f + 1;
     }
+    if(gpu && !inputs.empty()){
+        std::string all, fragmentOnly;
+        for(size_t i=0;i<inputs.size();i++){
+            const W3dShaderInput& in=inputs[i];
+            char var[32];
+            if(in.type==W3dShaderTexture){
+                snprintf(var,sizeof(var),"w3d_publicTex%d",in.slot);
+                fragmentOnly+="uniform sampler2D "+std::string(var)+";\n#define "+in.name+" "+var+"\n";
+            } else {
+                snprintf(var,sizeof(var),"w3d_public%d",in.slot);
+                all+="#ifdef GL_ES\nuniform mediump vec4 "+std::string(var)+";\n#else\nuniform vec4 "+var+";\n#endif\n";
+                all+="#define "+in.name+" ("+var+(in.type==W3dShaderFloat ? ".x)\n" : ")\n");
+            }
+        }
+        if(!vertex.empty()) vertex=all+vertex;
+        fragment=all+fragmentOnly+fragment;
+    }
+    return true;
 }
 
 static bool ReadFile(Material* m, std::string& text) {
@@ -84,12 +184,19 @@ bool W3dShaderMaterialCompile(Material* m) {
     std::string text;
     if (!ReadFile(m, text)) return false;
     std::string vs, fs;
-    W3dShaderSplit(text, vs, fs);
+    const bool gpu=w3dEngine::ShadersWritten();
+    if(!W3dShaderSplit(text,vs,fs,m->shaderInputs,m->shaderError,gpu)) return false;
+    for(size_t i=0;i<m->shaderInputs.size();i++){
+        const W3dShaderInput& in=m->shaderInputs[i];
+        W3dShaderValues::iterator it=m->shaderValues.find(in.name);
+        if(it!=m->shaderValues.end() && it->second.type==in.type && !it->second.explicitValue)
+            memcpy(it->second.value,in.defaults,sizeof(in.defaults));
+    }
     m->shaderScreen = strstr(fs.c_str(), "w3d_Screen") != 0;
     m->shaderTime = strstr(text.c_str(), "w3d_time") != 0;
     // SIN SHADERS en este backend (GLES 1.1, GL fijo): el @vertex lo corre la CPU; el @fragment no se usa (el
     // material se dibuja como siempre)
-    if (!w3dEngine::ShadersWritten()) {
+    if (!gpu) {
         if (strstr(vs.c_str(), "Vertex")) {
             std::string e;
             W3dVertCPU* p = W3dVertCPUCompile(vs, e);
@@ -130,6 +237,7 @@ void W3dShaderMaterialForget(Material* m) {
     if (m->shaderId) w3dEngine::WrittenShaderDelete(m->shaderId);
     if (m->shaderCPU) W3dVertCPUDelete((W3dVertCPU*)m->shaderCPU);
     m->shaderId = 0; m->shaderState = 0; m->shaderCPU = NULL;
+    m->shaderInputs.clear();
 }
 
 const W3dVertCPU* W3dShaderVertexCPU(Material* m) {
@@ -139,7 +247,12 @@ const W3dVertCPU* W3dShaderVertexCPU(Material* m) {
 }
 
 // los shaders por ARCHIVO (sin material: el paso "Shader" de las rutinas)
-namespace { struct ShaderFile { int id, state; std::string error; ShaderFile() : id(0), state(0) {} }; }
+namespace { struct ShaderFile {
+    int id, state;
+    std::string error;
+    std::vector<W3dShaderInput> inputs;
+    ShaderFile() : id(0), state(0) {}
+}; }
 static std::map<std::string, ShaderFile> gFiles;
 int W3dShaderFile(const std::string& path, std::string* error) {
     if (path.empty() || !w3dEngine::ShadersWritten()) return 0;
@@ -150,7 +263,11 @@ int W3dShaderFile(const std::string& path, std::string* error) {
         const std::string text = w3dFileSystem::ReadTextFile(path, &ok);
         if (!ok) a.error = "Could not read " + path;
         else {
-            std::string vs, fs; W3dShaderSplit(text, vs, fs);
+            std::string vs, fs;
+            if(!W3dShaderSplit(text,vs,fs,a.inputs,a.error)) {
+                if(error) *error=a.error;
+                return 0;
+            }
             char log[2048]; log[0] = 0;
             a.id = w3dEngine::WrittenShaderCompile(vs.c_str(), fs.c_str(), log, (int)sizeof(log));
             if (a.id > 0) { a.state = 1; a.error.clear(); }
@@ -166,13 +283,33 @@ void W3dShaderFileForget(const std::string& path) {
     if (it->second.id) w3dEngine::WrittenShaderDelete(it->second.id);
     gFiles.erase(it);
 }
-void W3dShaderParameters(float* p, float ior, float transmission, float roughness, float metallic) {
-    for (int k = 0; k < w3dEngine::ShaderWrittenParams; k++) p[k] = 0.0f;
+void W3dShaderParameters(w3dEngine::WrittenShaderParams& params, float ior, float transmission, float roughness,
+                         float metallic, Material* material, const std::string& file) {
+    memset(&params,0,sizeof(params));
+    float* p=params.builtins;
     p[0] = W3dShaderClock(); p[1] = ior; p[2] = transmission; p[3] = roughness; p[4] = metallic;
     // la rotacion de la VISTA al MUNDO (w3d_viewToWorld): la de la camara del render, transpuesta (por columnas)
     CameraBase cam; cam.pos = g_renderCamPos; cam.rot = g_renderCamRot;
     const Matrix4 V = cam.ViewMatrix();
     for (int c = 0; c < 3; c++) for (int r = 0; r < 3; r++) p[8 + c * 3 + r] = V.m[r * 4 + c];
+    const std::vector<W3dShaderInput>* inputs=material ? &material->shaderInputs : NULL;
+    if(!material && !file.empty()){
+        const std::map<std::string,ShaderFile>::const_iterator it=gFiles.find(file);
+        if(it!=gFiles.end()) inputs=&it->second.inputs;
+    }
+    if(!inputs) return;
+    for(size_t i=0;i<inputs->size();i++){
+        const W3dShaderInput& in=(*inputs)[i];
+        W3dShaderValue* value=NULL;
+        if(material){
+            const W3dShaderValues::iterator it=material->shaderValues.find(in.name);
+            if(it!=material->shaderValues.end() && it->second.type==in.type) value=&it->second;
+        }
+        if(in.type==W3dShaderTexture){
+            Texture* tex=value ? value->GetTexture() : NULL;
+            if(tex) params.textures[in.slot]=tex->iID;
+        } else memcpy(params.values[in.slot],value ? value->value : in.defaults,sizeof(in.defaults));
+    }
 }
 
 void W3dShadersForgetAll() {
@@ -199,6 +336,10 @@ const char* W3dShaderTemplate() {
         "//   w3d_Screen(p) / w3d_ScreenPoint(): lo que ya esta dibujado detras\n"
         "//   w3d_time (segundos), w3d_ior, w3d_transmission, w3d_roughness, w3d_metallic\n"
         "\n"
+        "@input color tint 1.0 1.0 1.0 1.0\n"
+        "@input float gain 1.0\n"
+        "@input texture detail\n"
+        "\n"
         "@vertex\n"
         "// opcional: mover los vertices (en el espacio del objeto)\n"
         "void Vertex(inout vec3 pos, inout vec3 normal) {\n"
@@ -206,8 +347,8 @@ const char* W3dShaderTemplate() {
         "\n"
         "@fragment\n"
         "vec4 Fragment() {\n"
-        "    vec4 base = w3d_color * w3d_Texture(w3d_uv);\n"
+        "    vec4 base = w3d_color * tint * w3d_Texture(w3d_uv) * texture2D(detail, w3d_uv);\n"
         "    vec3 luz = w3d_Light(w3d_Normal());\n"
-        "    return vec4(base.rgb * luz, base.a);\n"
+        "    return vec4(base.rgb * luz * gain, base.a);\n"
         "}\n";
 }

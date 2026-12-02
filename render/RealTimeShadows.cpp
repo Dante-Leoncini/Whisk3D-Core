@@ -29,7 +29,7 @@ extern bool g_w3dShadowsPass;                 // (objects/Mesh.cpp: el pase tien
 extern void (*g_w3dShadowMeshHook)(Mesh* m);  // (objects/Mesh.cpp: al terminar de dibujar una malla que las recibe)
 
 W3dShadowsOpt::W3dShadowsOpt()
-    : on(false), distance(50.0f), cascades(2), border(5.0f), blur(0.0f), resolution(1024), smooth(true),
+    : on(false), renderOnly(false), distance(50.0f), cascades(2), border(5.0f), blur(0.0f), resolution(1024), smooth(true),
       intensity(1.0f), bias(1.0f) {
     cuts[0] = 10.0f; cuts[1] = 25.0f; cuts[2] = 40.0f;
     color[0] = color[1] = color[2] = 0.0f; color[3] = 1.0f;
@@ -882,11 +882,14 @@ void HookMesh(Mesh* m) {
 struct Hook { Hook() { g_w3dShadowMeshHook = HookMesh; } } gHook;
 }   // namespace
 
-void W3dShadowsPass() {
+void W3dShadowsPass(bool finalRender) {
     g_w3dShadowsPass = false;
     gfx::ShadowReceptors(NULL);
     gState = 0;
-    if (!g_shadows.on || !w3dRenderLights || !SceneCollection) { gProjActive = false; return; }
+    if (!g_shadows.on || (g_shadows.renderOnly && !finalRender) || !w3dRenderLights || !SceneCollection) {
+        gProjActive = false;
+        return;
+    }
     Light* sun = FindSun(SceneCollection);
     if (!sun) { gState = 1; gProjActive = false; return; }
     gState = 2;

@@ -502,7 +502,7 @@ bool PostEffect(int, unsigned int, unsigned int, int, int, const float*, const f
 bool ShadersWritten() { return false; }
 int  WrittenShaderCompile(const char*, const char*, char* log, int logMax) { if (log && logMax > 0) log[0] = 0; return 0; }
 void WrittenShaderDelete(int) {}
-void WrittenShaderUse(int, const float*) {}
+void WrittenShaderUse(int, const WrittenShaderParams*) {}
 void TexEnvDot3(bool on) { texEnv = on ? 2 : 0; }
 void TexEnvReplace(bool on) { texEnv = on ? 1 : 0; }
 void TexEnvAlphaOnly(bool on) { texEnv = on ? 3 : 0; }

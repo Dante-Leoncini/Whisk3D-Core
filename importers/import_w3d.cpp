@@ -4102,12 +4102,12 @@ static bool W3dSameMaterial(const Material* v, const Material& n, const std::str
         v->mix != n.mix || !W3dMatAlmost(v->depth_bias, n.depth_bias) || !W3dMatAlmost(v->bias_meters, n.bias_meters) || !W3dMatAlmost(v->alphaTest, n.alphaTest)) return false;
     if (!W3dMatAlmost(v->mixB, n.mixB) || v->toon != n.toon || !W3dMatAlmost(v->outline, n.outline)) return false;
     if (v->lines != n.lines || !W3dMatAlmost(v->thicknessLine, n.thicknessLine)) return false;
-    if (v->perPixel != n.perPixel) return false;
+    if (v->perPixel != n.perPixel || v->fastShader != n.fastShader) return false;
     if (v->lightIndirect != n.lightIndirect) return false;
     if (!W3dMatAlmost(v->ior, n.ior) || !W3dMatAlmost(v->transmission, n.transmission)) return false;
     if (!W3dMatAlmost(v->emissionStrength, n.emissionStrength)) return false;
     if (v->ssr != n.ssr) return false;
-    if (v->shaderOn != n.shaderOn || v->shaderFile != n.shaderFile) return false;
+    if (v->shaderOn != n.shaderOn || v->shaderFile != n.shaderFile || !W3dShaderValuesEqual(v->shaderValues,n.shaderValues)) return false;
     for (int k = 0; k < W3D_MAPS; k++) if (v->uvMap[k] != n.uvMap[k] || v->mapWithTexture[k] != n.mapWithTexture[k]) return false;
     if (W3dMatTexPath(v) != texPath) return false;
     return true;
@@ -4128,12 +4128,13 @@ static void W3dCopyMaterial(const Material& src, Material* dst) {
     dst->depth_write = src.depth_write; dst->depth_bias = src.depth_bias; dst->bias_meters = src.bias_meters; dst->alphaTest = src.alphaTest;
     dst->order_pass = src.order_pass; dst->mix = src.mix; dst->mixB = src.mixB; dst->toon = src.toon; dst->outline = src.outline;
     dst->lines = src.lines; dst->thicknessLine = src.thicknessLine;
-    dst->perPixel = src.perPixel;
+    dst->perPixel = src.perPixel; dst->fastShader = src.fastShader;
     dst->lightIndirect = src.lightIndirect;
     dst->ior = src.ior; dst->transmission = src.transmission; dst->ssr = src.ssr;
     dst->emissionStrength = src.emissionStrength;
     if (dst->shaderFile != src.shaderFile) { dst->shaderId = 0; dst->shaderState = 0; }   // (se compila al dibujar)
     dst->shaderOn = src.shaderOn; dst->shaderFile = src.shaderFile;
+    dst->shaderValues = src.shaderValues;
     for (int k = 0; k < W3D_MAPS; k++) { dst->uvMap[k] = src.uvMap[k]; dst->mapWithTexture[k] = src.mapWithTexture[k]; }
 }
 // (el normal map y las capas extra de un material se cargan al DESPERTAR sus texturas, sincronicas
@@ -4172,6 +4173,23 @@ static void LoadMaterials(JVal* root, const std::string& base, const std::string
         tmp.emissionStrength = JF(e, "emissionStrength", tmp.emissionStrength);
         tmp.shaderFile   = JS(e, "shader", "");                         // el shader escrito (objects/WrittenShader.h)
         tmp.shaderOn     = JB(e, "shaderOn", false);
+        tmp.fastShader   = JS(e, "shaderModel", "") == "fast";
+        if (!tmp.shaderFile.empty() && !lib.empty())
+            tmp.shaderFile = JsonPath(tmp.shaderFile, base);
+        JVal* shaderValues = JChild(e, "shaderInputs", 5);
+        if (shaderValues) for (size_t c=0;c<shaderValues->list.size();c++) {
+            JVal* entry=shaderValues->list[c];
+            if (!entry || entry->type!=4) continue;
+            const int type=JI(entry,"type",-1);
+            const std::string name=JS(entry,"name","");
+            if (name.empty() || type<W3dShaderFloat || type>W3dShaderTexture) continue;
+            W3dShaderValue& v=tmp.shaderValues[name];
+            v.type=(W3dShaderInputType)type;
+            if (v.type==W3dShaderTexture) {
+                const std::string path=JS(entry,"texture","");
+                if (!path.empty()) v.path=JsonPath(path,base);
+            } else JColor4(entry,"value",v.value);
+        }
         // LOS MAPAS: la capa UV y numero / textura de cada uno (las texturas van dormidas, abajo)
         std::string mapTexs[W3D_MAPS];
         { JVal* jm = JChild(e, "maps", 5);
@@ -5059,6 +5077,7 @@ static bool OpenSceneJson(const char* data, size_t n, const std::string& base) {
             // LAS SOMBRAS EN TIEMPO REAL (lo que no esta: de fabrica)
             { const W3dShadowsOpt sd; W3dShadowsOpt so;
               so.on = JB(rn, "shadows", sd.on);
+              so.renderOnly = JB(rn, "shadowsRenderOnly", sd.renderOnly);
               so.distance = JF(rn, "shadowDistance", sd.distance);
               so.cascades = JI(rn, "shadowCascades", sd.cascades);
               { Vector3 ct(sd.cuts[0], sd.cuts[1], sd.cuts[2]); JVec3(rn, "shadowSplits", ct);

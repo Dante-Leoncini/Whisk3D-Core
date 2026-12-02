@@ -65,7 +65,7 @@ struct W3dBackendTable {
     bool (*ShadersWritten)();
     int (*WrittenShaderCompile)(const char* vertex, const char* fragment, char* log, int logMax);
     void (*WrittenShaderDelete)(int id);
-    void (*WrittenShaderUse)(int id, const float* p);
+    void (*WrittenShaderUse)(int id, const WrittenShaderParams* p);
     bool (*MixTexturesSupported)();
     void (*MixTextures)(unsigned int idB, float k, bool filtered, bool repeat, int mode);
     void (*MixTexturesOff)();

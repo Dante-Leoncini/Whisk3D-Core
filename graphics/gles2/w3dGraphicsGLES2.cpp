@@ -276,7 +276,24 @@ void TraceGLVer() {
 // (antes de cada llamada a GL se dibuja el LOTE juntado, si hay: ver BatchEmpty)
 static int batchN = 0;
 static void BatchEmpty();
-#define W3D_GLC(call) (batchN ? BatchEmpty() : (void)0, g_statCalls[gStatCat]++, g_traceGL ? TraceGL(#call) : (void)0, (call))
+#ifdef W3D_ANDROID_OLD
+static double ClockMs();
+static double gSlowGlMs = 0.0;
+// Diagnostico optativo de bloqueos dentro del driver. El temporario se destruye despues de la llamada a GL.
+struct SlowGlCall {
+    const char* call;
+    double start;
+    explicit SlowGlCall(const char* name) : call(name), start(ClockMs()) {}
+    ~SlowGlCall() {
+        const double elapsed = ClockMs() - start;
+        if (elapsed >= gSlowGlMs) w3dLogf("[gl lento] %.1f ms: %s", elapsed, call);
+    }
+};
+#define W3D_TIMED_GL(call) (gSlowGlMs > 0.0 ? (SlowGlCall(#call), (call)) : (call))
+#else
+#define W3D_TIMED_GL(call) (call)
+#endif
+#define W3D_GLC(call) (batchN ? BatchEmpty() : (void)0, g_statCalls[gStatCat]++, g_traceGL ? TraceGL(#call) : (void)0, W3D_TIMED_GL(call))
 
 // ============================================================================
 //  Estado emulado del pipeline fijo
@@ -423,6 +440,15 @@ static const char* VS =
 "uniform vec4 uLAtt[8];\n"    // constante, lineal, cuadratica, exponente del cono
 "uniform vec4 uLCone[8];\n"   // direccion del cono (ojo) + coseno del corte (-1 = sin cono)
 W3D_FINITE_LIGHT_GLSL
+"#ifdef W3D_COMPACT_LIGHTING\n"
+"float LegacyPower(float x,float base,float tail){\n"
+"  float y=tail*(1.0-x);\n"
+"  return (1.0-base*(1.0-x))/(1.0+y*(1.0+y*0.5));\n"
+"}\n"
+"#ifndef W3D_FAST_LIGHT\n"
+"varying mediump vec3 vLegacySpec;\n"
+"#endif\n"
+"#endif\n"
 "#endif\n"
 // LAS SOMBRAS EN TIEMPO REAL (W3D_SOMBRA, ver ShadowReceptors): la posicion del pixel en OJO corrida un poco por la normal
 // (el sesgo de cada cascada: sin eso la superficie se hace sombra a si misma, el "acne") y, con la luz por vertice, la luz
@@ -501,9 +527,18 @@ W3D_FINITE_LIGHT_GLSL
 "#define ADD_LIGHT(i,v) acc+=v;\n"
 "#endif\n"
 "#if defined(W3D_LIGHT) && !defined(W3D_LIGHT_PIXEL)\n"
+"#ifdef W3D_LEGACY_LIGHTING\n"
+"  vLegacySpec=vec3(0.0);\n"
+"#endif\n"
 "  if(uLightOn==1){\n"
 "    vec4 md=(uColorMat==1)?aCol:uMDiff; vec4 ma=(uColorMat==1)?aCol:uMAmb;\n"   // COLOR_MATERIAL = AMBIENT_AND_DIFFUSE
 "    vec3 acc=uMyME.rgb+ma.rgb*uAmbGlobal.rgb;\n"
+"#ifdef W3D_COMPACT_LIGHTING\n"
+"    vec3 direct=vec3(0.0);\n"
+"#ifndef W3D_FAST_LIGHT\n"
+"    float specBase=min(uShine,1.0), specTail=max(uShine-1.0,0.0);\n"
+"#endif\n"
+"#endif\n"
 "#ifdef W3D_SH_V\n"   // (una sonda de luz manda sobre el ambiente, como en la luz por pixel)
 "    if(uSHOnV>0.5) acc=uMyME.rgb+md.rgb*max(SHEvalV(normalize(uEyeWorldV*N)),vec3(0.0));\n"
 "#endif\n"
@@ -511,6 +546,38 @@ W3D_FINITE_LIGHT_GLSL
 // (VideoCore IV, Android 2.3) desenrolla mal ese for y no linkea el programa ("Indexing with an integral constant
 // expression greater than declared size"). La macro va en UNA linea (sin \n entre los pedazos): GLSL ES 1.00 no
 // continua lineas con '\'
+"#ifdef W3D_COMPACT_LIGHTING\n"
+// Una sola inversa de la distancia. UploadLights normaliza los conos y prepara los coeficientes de las luces.
+"#ifdef W3D_LEGACY_HARD_SPOT\n"
+"#define SPOT(i,sd,a) LegacyPower(max(sd,0.0),a.w,uLAmb[i].a)\n"
+"#else\n"
+"#define SPOT(i,sd,a) (1.0-a.w*(1.0-max(sd,0.0)))\n"
+"#endif\n"
+"#ifdef W3D_FAST_LIGHT\n"
+"#define NDL(i,cosine,inv) max(cosine,0.0)\n"
+"#define SPECULAR(i)\n"
+"#else\n"
+"#define NDL(i,cosine,inv) (max(cosine,0.0)+0.25*max(min(uLSpec[i].a*mix(1.0,inv,uLPos[i].w),1.0)-abs(cosine),0.0))\n"
+"#define SPECULAR(i) float nh=clamp((cosine+N.z)*inversesqrt(max(2.0+2.0*L.z,1e-6)),0.0,1.0);"
+" vLegacySpec+=at*step(1e-6,ndl)*uLSpec[i].rgb*LegacyPower(nh,specBase,specTail);\n"
+"#endif\n"
+"#ifdef W3D_SHADOW\n"
+"#define COMPACT_ADD(i,c) if(i==uShadowLightV) vShadowC+=(c); else direct+=(c);\n"
+"#else\n"
+"#define COMPACT_ADD(i,c) direct+=(c);\n"
+"#endif\n"
+"#define LUZ(i) { vec3 d=uLPos[i].xyz-eye.xyz*uLPos[i].w;"
+"      float d2=max(dot(d,d),1e-12); float inv=inversesqrt(d2); vec3 L=d*inv;"
+"      float dist=d2*inv; vec4 a=uLAtt[i];"
+"      float window=min(d2*uLDif[i].a,1.0); float fade=1.0-window*window;"
+"      float sd=dot(-L,uLCone[i].xyz);"
+"      float at=fade*fade*step(uLCone[i].w,sd)*SPOT(i,sd,a)"
+"              /max(a.x+a.y*dist+a.z*d2,1e-6);"
+"      float cosine=dot(N,L);"
+"      float ndl=NDL(i,cosine,inv);"
+"      COMPACT_ADD(i,at*(ma.rgb*uLAmb[i].rgb+md.rgb*uLDif[i].rgb*ndl))"
+"      SPECULAR(i) }\n"
+"#else\n"
 "#define LUZ(i) W3D_LIGHT_ACTIVE(i){ vec3 L; float at=1.0; float dist=0.0;"
 "      if(uLPos[i].w!=0.0){ vec3 d=uLPos[i].xyz/uLPos[i].w-eye.xyz; dist=length(d); L=d/max(dist,1e-6);"
 "        at=1.0/max(uLAtt[i].x+uLAtt[i].y*dist+uLAtt[i].z*dist*dist,1e-6);"
@@ -523,11 +590,28 @@ W3D_FINITE_LIGHT_GLSL
 "      if(ndl>0.0){ float nh=max(dot(N,normalize(L+vec3(0.0,0.0,1.0))),0.0);"
 "        col+=uMSpec.rgb*uLSpec[i].rgb*((uShine>0.0)?pow(nh,uShine):1.0); }"
 "      ADD_LIGHT(i,at*col) }\n"
+"#endif\n"
 "    LUCES\n"
+"#ifdef W3D_COMPACT_LIGHTING\n"
+// Dar mas margen a la luz directa tenue sin levantar el negro de las superficies sin luz.
+"    float peak=max(direct.r,max(direct.g,direct.b));\n"
+"    acc+=direct*(1.0+max(1.0-peak,0.0));\n"
+"#ifdef W3D_SHADOW\n"
+"    float shadowPeak=max(vShadowC.r,max(vShadowC.g,vShadowC.b));\n"
+"    vShadowC*=1.0+max(1.0-shadowPeak,0.0);\n"
+"#endif\n"
+"#ifndef W3D_FAST_LIGHT\n"
+"    vLegacySpec*=uMSpec.rgb;\n"
+"#endif\n"
+"#endif\n"
 "    c=vec4(acc,md.a);\n"
 "  }\n"
 "#endif\n"
+"#ifdef W3D_COMPACT_LIGHTING\n"
+"  vC=vec4(max(c.rgb,vec3(0.0)),clamp(c.a,0.0,1.0));\n"
+"#else\n"
 "  vC=clamp(c,0.0,1.0);\n"
+"#endif\n"
 "}\n";
 static const char* FS =
 "#ifdef GL_ES\n"
@@ -556,6 +640,8 @@ static const char* FS =
 "#ifdef W3D_MAPS\n"   // los mapas del material (x normal, y rugosidad, z metalico, w alfa; uMapEOn emision): 1 = con textura
 "uniform sampler2D uMapN; uniform sampler2D uMapR; uniform sampler2D uMapM; uniform sampler2D uMapA; uniform sampler2D uMapE;\n"
 "uniform vec4 uMapOn; uniform float uMapEOn;\n"
+"#elif defined(W3D_DRAW_METAL_MAP)\n"
+"uniform sampler2D uMapM;\n"
 "#endif\n"
 // LAS SOMBRAS EN TIEMPO REAL: el mapa de sombras (la profundidad vista desde la luz, en RGBA de 8 bits: anda en cualquier
 // ES 2.0) con hasta 4 CASCADAS una al lado de la otra. Cada una: la matriz OJO -> (u, v, profundidad) y su rectangulo en el
@@ -667,6 +753,9 @@ static const char* FS =
 "  return min(L,mix(L,uShadowFloor.rgb,q)); }\n"
 "#endif\n"
 "varying vec3 vP; varying vec2 vT; varying vec2 vT1; varying vec4 vC; varying float vFogZ;\n"
+"#ifdef W3D_LEGACY_LIGHTING\n"
+"varying mediump vec3 vLegacySpec;\n"
+"#endif\n"
 "varying W3D_HIGHP vec2 vCenter; varying W3D_HIGHP float vSize;\n"
 "#ifdef W3D_LIGHT_PIXEL\n"
 "uniform int uLightOn; uniform int uColorMat;\n"
@@ -842,6 +931,8 @@ W3D_FINITE_LIGHT_GLSL
 "#ifdef W3D_MAPS\n"
 "    if(uMapOn.y>0.5) mp.y=texture2D(uMapR,vT).r;\n"
 "    if(uMapOn.z>0.5) mp.x=texture2D(uMapM,vT).r;\n"
+"#elif defined(W3D_DRAW_METAL_MAP)\n"
+"    mp.x=texture2D(uMapM,vT).r;\n"
 "#endif\n"
 "    W3D_HIGHP vec3 V=normalize(-eye);\n"
 // (PBR de las dos caras, como el trazado de rayos: la normal mira hacia la camara. Un plano visto de atras
@@ -1060,6 +1151,10 @@ W3D_FINITE_LIGHT_GLSL
 "  brightnessPbr=max(sqrt(colBase*colBase+brightnessPbr)-colBase,0.0);\n"
 "  col.rgb=min(col.rgb+brightnessPbr,1.0);\n"
 "#endif\n"
+"#ifdef W3D_LEGACY_LIGHTING\n"
+// El brillo viene de la luz, incluso sobre una textura oscura. Se suma en lineal como el PBR.
+"  col.rgb=min(sqrt(col.rgb*col.rgb+clamp(vLegacySpec,0.0,1.0)),1.0);\n"
+"#endif\n"
 "#ifdef W3D_MAPS\n"
 "  if(uMapOn.w>0.5){ vec4 ta=texture2D(uMapA,vT); col.a*=(ta.a<0.999)?ta.a:ta.r; }\n"   // (como el trazado de rayos)
 "#endif\n"
@@ -1191,8 +1286,11 @@ enum { PLight=1<<0, PTexGen=1<<1, PSprite=1<<2, PTex=1<<3, PBlur=1<<4, PAlphaDow
 typedef unsigned long long Key;
 static const Key PShadowPenumbra = (Key)1 << 63;
 static const Key PNoArea = (Key)1 << 62;
+static const Key PDrawMetalMap = PNoArea;   // el bit de las luces de área solo se usa en el programa entero
 static const Key PExactLights = (Key)1 << 61;
-static const Key PProgramOptions = PShadowPenumbra | PNoArea | PExactLights;
+static const Key PFastLight = (Key)1 << 59;
+static const Key PLegacyHardSpot = (Key)1 << 60;
+static const Key PProgramOptions = PShadowPenumbra | PNoArea | PExactLights | PFastLight | PLegacyHardSpot;
 static const int PState = 16;
 static const char* kDefFunction[11] = { "W3D_LIGHT", "W3D_TEXGEN", "W3D_SPRITE", "W3D_TEX", "W3D_BLUR", "W3D_ALPHA_DOWN",
                                        "W3D_MIX", "W3D_FOG", "W3D_CLIP", "W3D_DISCARD", "W3D_LIGHT_PIXEL" };
@@ -1235,6 +1333,7 @@ static GLuint activeProg = 0;   // el que tiene GL (glUseProgram)
 static bool byDraw = false;       // un programa por draw (el entero no entra en la GPU)
 static bool lightPixel = false;   // el material pide la luz POR PIXEL (ShadingPerPixel)
 // Cada variante tiene 0 pendiente, -1 si no enlaza o el índice del programa más uno.
+static int progFast[LightsMax + 1][2][3];  // [luces][cono con exponente][sin sombra / sombra / penumbra]
 static int progPixel[LightsMax + 1][2];   // [cantidad de luces][hay luz de área]
 // LAS SOMBRAS EN TIEMPO REAL (ShadowMapBegin ... ShadowReceive, mas abajo): los programas ENTEROS con W3D_SOMBRA
 // y lo que dice si este draw las recibe.
@@ -1253,6 +1352,13 @@ static unsigned showLights = 1;   // sube cada vez que cambian las luces
 // pinta y lo que queda es la geometria, la CPU y el swap: separa lo que cuestan los pixeles)
 static bool noFill = false;
 static void OnlyUnPixel(){ glEnable(GL_SCISSOR_TEST); glScissor(0,0,1,1); }
+#ifdef W3D_ANDROID_OLD
+static bool gLegacySimpleLighting = true;
+static bool LegacyLighting(Key key) {
+    return gLegacySimpleLighting && byDraw && !(key & (PLightPixel | PShadow | PFastLight)) && ((key >> PLights) & 15) > 1;
+}
+
+#endif
 
 // LA LUZ DE AREA (Light.h) va con la luz POR PIXEL del programa ENTERO (un uniform dice cual es de area). Los demas -la
 // luz por vertice- la ven como el foco que la reemplaza (UploadLights). Con un programa POR DRAW (el entero no entra en la
@@ -1268,6 +1374,7 @@ static bool ProgramWithArea(Key key){
 // los #define de un programa: sus funciones y LUCES = LUZ(0) LUZ(1) ... con sus luces
 static void DefsProgram(Key key, char* d, int size){
     int n = 0;
+    const bool fastLighting = (key & PFastLight) != 0;
     for(int b=0;b<PLights;b++) if(key&(1ull<<b)) n += snprintf(d+n, size-n, "#define %s\n", kDefFunction[b]);
     // UN PROGRAMA POR DRAW: los modos que el programa entero elige con uniforms van como constantes (ver PickProgram).
     // El compilador de la VideoCore IV no saltea las ramas de un if por uniform: hacia las cuentas de todas (la niebla
@@ -1280,16 +1387,30 @@ static void DefsProgram(Key key, char* d, int size){
                           if((e >> 33) & 1) n += snprintf(d+n, size-n, "#define W3D_TEXM\n"); }
         if(key & PFog) n += snprintf(d+n, size-n, "#define W3D_FOG_MODE %d\n", (int)((e >> 34) & 3));
         if(key & PMix) n += snprintf(d+n, size-n, "#define W3D_MIX_MODE %d\n", (int)((e >> 36) & 3));
-        if((e >> 38) & 1) n += snprintf(d+n, size-n, "#define W3D_PBR\n");       // (los pedazos de la luz PBR: ver el FS)
+        if((e >> 38) & 1) {
+            n += snprintf(d+n, size-n, "#define W3D_PBR\n");
+            if(key & PDrawMetalMap) n += snprintf(d+n, size-n, "#define W3D_DRAW_METAL_MAP\n");
+        }
         if((e >> 39) & 1) n += snprintf(d+n, size-n, "#define W3D_ENVIRONMENT\n");
         if((e >> 40) & 1) n += snprintf(d+n, size-n, "#define W3D_SCREEN\n");
         if((e >> 41) & 1) n += snprintf(d+n, size-n, "#define W3D_ENVIRONMENT_CUBE\n");
-        if((e >> 42) & 1) n += snprintf(d+n, size-n, "#define W3D_SH_V\n");   // (la sonda de luz por vertice)
-    } else n += snprintf(d+n, size-n, "#define W3D_SH_V\n");   // (el programa ENTERO: con un uniform)
+        if(!fastLighting && ((e >> 42) & 1)) n += snprintf(d+n, size-n, "#define W3D_SH_V\n");
+    } else if(!fastLighting) n += snprintf(d+n, size-n, "#define W3D_SH_V\n");
     if(ProgramWithArea(key)) n += snprintf(d+n, size-n, "#define W3D_AREA\n");   // (la luz de area por pixel)
+    bool legacyLighting = false;
+#ifdef W3D_ANDROID_OLD
+    // El shader por vertice completo hacia tardar unos 50 ms por draw a la VideoCore IV con varias luces.
+    // La variante por vertice evita las ramas por luz y suma el brillo despues de la textura.
+    legacyLighting = LegacyLighting(key);
+#endif
+    if(fastLighting || legacyLighting){
+        n += snprintf(d+n, size-n, "#define W3D_COMPACT_LIGHTING\n");
+        n += snprintf(d+n, size-n, fastLighting ? "#define W3D_FAST_LIGHT\n" : "#define W3D_LEGACY_LIGHTING\n");
+        if(key & PLegacyHardSpot) n += snprintf(d+n, size-n, "#define W3D_LEGACY_HARD_SPOT\n");
+    }
     if(!byDraw && MapsHas()) n += snprintf(d+n, size-n, "#define W3D_MAPS\n");   // (los mapas del material)
     if(key & PShadow) n += snprintf(d+n, size-n, "#define W3D_SHADOW\n");
-    if(key & PExactLights) n += snprintf(d+n, size-n, "#define W3D_LIGHT_ACTIVE(i)\n");
+    if((key & PExactLights) || legacyLighting) n += snprintf(d+n, size-n, "#define W3D_LIGHT_ACTIVE(i)\n");
     else n += snprintf(d+n, size-n, "#define W3D_LIGHT_ACTIVE(i) if(i<uNLights)\n");
     if(key & PShadowPenumbra) n += snprintf(d+n, size-n, "#define W3D_SHADOW_PENUMBRA\n");
 #if !defined(W3D_ES2_NATIVE) || defined(W3D_VKGL)
@@ -1333,6 +1454,7 @@ static void BuildProgram(Program& p, Key key){
         p.id = link(defs);
         w3dLogfW("[w3dGLES2] el programa no entraba en esta GPU: reintento con %d luces (%s)", n, Linked(p.id) ? "entered" : "tampoco");
     }
+    p.built = c;
 #define W3D_U(n) p.n=W3D_GLC(glGetUniformLocation(p.id,#n));
     W3D_UNIFORMS(W3D_U)
 #undef W3D_U
@@ -1481,11 +1603,16 @@ static void buildProgram(){
     W3D_GLC(glGenBuffers(1,&vboT1)); W3D_GLC(glGenBuffers(1,&ibo));
     // (de nuevo si el contexto GL se perdio y se volvio a armar: lo de antes ya no existe)
     progUse = 0; byDraw = false; noVBO = false;
+    memset(progFast, 0, sizeof(progFast));
     memset(progPixel, 0, sizeof(progPixel));
     memset(progShadow, 0, sizeof(progShadow));
     ShadowsForgetGL();   // (el mapa de sombras del contexto anterior ya no existe)
     ForgetProgramsEsp(); ForgetProgramsPost(); ForgetWrittenPrograms();
     { const char* r = getenv("W3D_TEST_FILL"); noFill = r && r[0] == '1'; }
+#ifdef W3D_ANDROID_OLD
+    { const char* r = getenv("W3D_GL_SLOW_MS"); gSlowGlMs = r ? atof(r) : 0.0; }
+    { const char* r = getenv("W3D_LEGACY_SIMPLE_LIGHTING"); gLegacySimpleLighting = !r || r[0] != '0'; }
+#endif
     BuildProgram(Prog(0), (Key)(PAll | (LightsMax << PLights)));
     nPrograms = 1;
     // (W3D_GLES2_BY_DRAW=1: el camino de la VideoCore IV en cualquier GPU, para probarlo en la PC)
@@ -2334,14 +2461,23 @@ static unsigned SignatureAttr(const Arr& a, int nV){
 }
 // PROGRAMA ENTERO: el de siempre (luz por vertice) o, si el draw pide la luz por pixel, su gemelo con la luz en el
 // fragment shader (se arma la primera vez que hace falta; si no entra en la GPU se queda el de siempre)
+static bool HasHardSpot(int count) {
+    for(int i=0, enabled=0;i<LightsMax && enabled<count;i++){
+        if(!lights[i].on) continue;
+        enabled++;
+        if(lights[i].cutCos>-0.5f && lights[i].expo>1.0f) return true;
+    }
+    return false;
+}
 static void PickProgramInteger(){
     const bool light = cap_light && !(cap_tex && texEnv==1);
-    const bool pix = lightPixel && light;
+    const bool fast = light && matPbr[1] == -2.0f;
+    const bool pix = lightPixel && light && !fast;
     const bool receiveShadow = shadowActive && ((shadowMode == 1 && light) || shadowMode >= 2);
     // Los shaders más costosos compilan solo las luces activas, sin el cálculo de área si ninguna lo necesita.
     int count = 0;
     bool area = false;
-    if(pix || receiveShadow){
+    if(fast || pix || receiveShadow){
         for (int i = 0; i < LightsMax; ++i) {
             if (!lights[i].on) continue;
             ++count;
@@ -2349,6 +2485,20 @@ static void PickProgramInteger(){
         }
     }
     const Key lighting = PAll | PExactLights | (count << PLights);
+    if(fast){
+        const bool hardSpot = HasHardSpot(count);
+        const int shadow = receiveShadow ? (shadowD[97] > 0.0f ? 2 : 1) : 0;
+        int& cached = progFast[count][hardSpot][shadow];
+        if(cached == 0 && nPrograms < kProgramsMax){
+            Key key=lighting | PFastLight | (hardSpot ? PLegacyHardSpot : 0);
+            if(shadow) key|=PShadow;
+            if(shadow==2) key|=PShadowPenumbra;
+            BuildProgram(Prog(nPrograms),key);
+            if(Linked(Prog(nPrograms).id)) cached = ++nPrograms;
+            else { DeleteProgram(Prog(nPrograms)); cached = -1; }
+        }
+        if(cached > 0){ Program& p = Prog(cached - 1); if(progUse != &p) UseProgram(p); return; }
+    }
     int& pixel = progPixel[count][area];
     if(pix && pixel == 0 && nPrograms < kProgramsMax){
         BuildProgram(Prog(nPrograms), lighting | PLightPixel | (area ? 0 : PNoArea));
@@ -2382,10 +2532,17 @@ static void PickProgram(int nV){
     int nl = 0;
     if(light) for(int i=0;i<LightsMax;i++) if(lights[i].on) nl++;
     if(nl > kLightsByDraw) nl = kLightsByDraw;
+    const bool fast = light && matPbr[1] == -2.0f;
+    bool pixel = light && lightPixel && !fast;
+#ifdef W3D_ANDROID_OLD
+    // La VideoCore IV del Galaxy Ace puede cerrar el proceso en el primer draw de un shader por pixel con
+    // varias luces. Con varias, conservar la iluminacion de la escena con el programa por vertice.
+    if(nl > 1) pixel = false;
+#endif
     const unsigned f = (light ? PLight : 0) | ((texGenSphere && cap_tex) ? PTexGen : 0) | (pointSprite ? PSprite : 0)
                      | (cap_tex ? PTex : 0) | ((cap_tex && blurY > 0.0f) ? PBlur : 0) | ((cap_tex && alphaDown) ? PAlphaDown : 0)
                      | (mix ? PMix : 0) | (cap_fog ? PFog : 0) | (clipN > 0 ? PClip : 0)
-                     | (alphaRef > 0.0f ? PDiscard : 0) | ((light && lightPixel) ? PLightPixel : 0) | ((unsigned)nl << PLights);
+                     | (alphaRef > 0.0f ? PDiscard : 0) | (pixel ? PLightPixel : 0) | ((unsigned)nl << PLights);
     // lo del driver (ver PState): solo los atributos que este programa lee
     const bool uv1 = mix && (mixUV || mixUVVbo || (aUV.on && aUV.type==GL_FLOAT && (aUV.vbo || (aUV.ptr && nV>0))));
     Key e = (Key)primDraw | ((Key)(cap_blend ? 1u + blendMode : 0u) << 2) | ((Key)maskColor << 6)
@@ -2408,8 +2565,15 @@ static void PickProgram(int nV){
         if(pbr && envTex && envF[3] > 0.5f && envCube) e |= (Key)1 << 41;   // (el entorno es un cubemap)
         if(pbr && escVp[2] > 0.0f && texScene && (matPbr[3] > 0.0f || matExtra[0] > 0.5f)) e |= (Key)1 << 40;
         // (el bit 43, alguna luz de area, no va: con un programa por draw la de area es el foco, ver ProgramWithArea)
-    } else if((f & PLight) && shOn) e |= (Key)1 << 42;   // (la sonda de luz con la luz por vertice)
-    const Key key = (Key)f | (e << PState);
+    } else if(!fast && (f & PLight) && shOn) e |= (Key)1 << 42;   // (la sonda de luz con la luz por vertice)
+    Key key = (Key)f | (e << PState);
+    if((e & ((Key)1 << 38)) && (f & PTex) && mapTex[2]) key |= PDrawMetalMap;
+    bool compact = fast;
+    if(fast) key |= PFastLight;
+#ifdef W3D_ANDROID_OLD
+    compact = compact || LegacyLighting(key);
+#endif
+    if(compact && HasHardSpot(nl)) key |= PLegacyHardSpot;
     if(progUse && progUse->key == key) return;
     for(int i=0;i<nPrograms;i++) if(Prog(i).key == key){ UseProgram(Prog(i)); return; }
     if(nPrograms == kProgramsMax){   // (lleno: se tiran todos y se vuelven a armar los que hagan falta)
@@ -2425,12 +2589,25 @@ static void UploadShadows();
 // las luces prendidas, juntas al principio de los arreglos del shader (solo cuando cambiaron o el programa todavia no
 // las tiene: los uniforms quedan en cada programa)
 static void UploadLights(){
-    if(lightsDirty){ showLights++; lightsDirty=false; }
+    if(lightsDirty){
+        static Light previous[LightsMax];
+        // El prepase reestablece las luces aunque la vista y sus valores sean identicos al cuadro anterior.
+        if(memcmp(previous,lights,sizeof(previous)) != 0){
+            memcpy(previous,lights,sizeof(previous));
+            showLights++;
+        }
+        lightsDirty=false;
+    }
     if(progUse->showLights == showLights || (uNLights < 0 && uLPos < 0)) return;
     float pos[LightsMax*4], amb[LightsMax*4], dif[LightsMax*4], spec[LightsMax*4], att[LightsMax*4], cone[LightsMax*4];
     const bool areaPix = ProgramWithArea(progUse->built);
+    const int maxLights = (int)((progUse->built >> PLights) & 15);
+    bool compact = (progUse->built & PFastLight) != 0;
+#ifdef W3D_ANDROID_OLD
+    compact = compact || LegacyLighting(progUse->built);
+#endif
     int n=0;
-    for(int i=0;i<LightsMax;i++){
+    for(int i=0;i<LightsMax && n<maxLights;i++){
         const Light& L=lights[i];
         if(!L.on) continue;
         for(int k=0;k<4;k++){ pos[n*4+k]=L.pos[k]; amb[n*4+k]=L.amb[k]; dif[n*4+k]=L.dif[k]; spec[n*4+k]=L.spec[k]; }
@@ -2446,6 +2623,30 @@ static void UploadLights(){
             const float hy=sqrtf(L.ay[0]*L.ay[0]+L.ay[1]*L.ay[1]+L.ay[2]*L.ay[2]);
             att[n*4]=L.ax[0]; att[n*4+1]=L.ax[1]; att[n*4+2]=L.ax[2]; att[n*4+3]=L.areaRound ? -hy : hy;
             cone[n*4+3]=-2.0f;
+        }
+        if(compact){
+            float* p = pos+n*4;
+            float* a = att+n*4;
+            float* cn = cone+n*4;
+            const bool local = p[3] != 0.0f;
+            const bool spot = L.cutCos > -0.5f;
+            if(local){
+                const float invW = 1.0f/p[3];
+                for(int k=0;k<3;k++) p[k]*=invW;
+                p[3]=1.0f;
+            } else {
+                a[0]=1.0f; a[1]=0.0f; a[2]=0.0f;
+            }
+            const float invRange = local && L.range > 0.0f ? 1.0f/L.range : 0.0f;
+            dif[n*4+3]=invRange*invRange;
+            spec[n*4+3]=local ? (L.area ? sqrtf(L.att[0]) : (spot ? 0.0f : L.sourceSize))
+                              : (spot ? 0.0f : sinf(L.sourceSize));
+            const float dirLen2 = L.dir[0]*L.dir[0]+L.dir[1]*L.dir[1]+L.dir[2]*L.dir[2];
+            const float invDir = spot && dirLen2 > 0.0f ? 1.0f/sqrtf(dirLen2) : 0.0f;
+            for(int k=0;k<3;k++) cn[k]=L.dir[k]*invDir;
+            amb[n*4+3]=spot && L.expo>1.0f ? L.expo-1.0f : 0.0f;
+            a[3]=spot ? fmaxf(0.0f,fminf(L.expo,1.0f)) : 0.0f;
+            if(!spot) cn[3]=-1.0f;
         }
         n++;
     }
@@ -2663,15 +2864,18 @@ struct WrittenProg {
     std::string vs, fs; bool withVertex, screen;
     GLuint id; bool built, live;
     GLint uMVP, uMV, uNMat, uTime, uColor, uEmission, uMaterial, uTex, uHasTex, uPant, uView, uPantUV, uLightPos, uLightColor, uAmb, uAWorld;
+    GLint values[ShaderNumberInputs], textures[ShaderTextureInputs];
 };
 static std::vector<WrittenProg> written;   // (el id es el lugar + 1)
 static int   writtenActive = 0;
-static float writtenP[ShaderWrittenParams];
+static WrittenShaderParams writtenP;
+static GLuint writtenWhite = 0;
 static GLuint texScreen = 0; static int texPantW = 0, texPantH = 0;
 static bool unit1Screen = false;        // la unidad 1 quedo con la copia de la pantalla (no con la de la mezcla)
 static void ForgetWrittenPrograms(){
     for(size_t i=0;i<written.size();i++){ written[i].id = 0; written[i].built = false; }
     texScreen = 0; texPantW = texPantH = 0; unit1Screen = false;
+    writtenWhite = 0;
 }
 static GLuint CompileWritten(GLenum type, const char* defs, const std::string& pre, const std::string& user, const char* end, std::string& log){
     const std::string s = pre + user + end;
@@ -2703,6 +2907,15 @@ static bool BuildWritten(WrittenProg& p, std::string& log){
     W3D_UE(uPantUV, "w3d_screenUV") W3D_UE(uLightPos, "w3d_lightPos") W3D_UE(uLightColor, "w3d_lightColor") W3D_UE(uAmb, "w3d_ambient")
     W3D_UE(uAWorld, "w3d_viewToWorld")
 #undef W3D_UE
+    char name[32];
+    for(int i=0;i<ShaderNumberInputs;i++){
+        snprintf(name,sizeof(name),"w3d_public%d",i);
+        p.values[i]=W3D_GLC(glGetUniformLocation(id,name));
+    }
+    for(int i=0;i<ShaderTextureInputs;i++){
+        snprintf(name,sizeof(name),"w3d_publicTex%d",i);
+        p.textures[i]=W3D_GLC(glGetUniformLocation(id,name));
+    }
     return true;
 }
 bool ShadersWritten(){ return ready; }
@@ -2733,15 +2946,38 @@ void WrittenShaderDelete(int id){
     p.id = 0; p.live = false; p.vs.clear(); p.fs.clear();
     if(writtenActive == id) writtenActive = 0;
 }
-void WrittenShaderUse(int id, const float* p){
+void WrittenShaderUse(int id, const WrittenShaderParams* p){
     if(id != writtenActive) BatchEmpty();
     writtenActive = (id > 0 && id <= (int)written.size() && written[(size_t)id - 1].live) ? id : 0;
-    if(p) memcpy(writtenP, p, sizeof(writtenP));
+    if(p) writtenP = *p;
     if(!writtenActive && unit1Screen){   // la unidad 1 vuelve a tener lo de la mezcla de texturas
         W3D_GLC(glActiveTexture(GL_TEXTURE1)); W3D_GLC(glBindTexture(GL_TEXTURE_2D, mixOn ? mixTex : 0));
         W3D_GLC(glActiveTexture(GL_TEXTURE0));
         unit1Screen = false;
     }
+}
+// La unidad 0 es Base Color y la 1, la pantalla. Las cuatro entradas personalizadas usan 2..5 (ES 2.0 garantiza 8).
+static void UploadWrittenInputs(const WrittenProg& p){
+    for(int i=0;i<ShaderNumberInputs;i++)
+        if(p.values[i]>=0) W3D_GLC(glUniform4fv(p.values[i],1,writtenP.values[i]));
+    bool bound = false;
+    for(int i=0;i<ShaderTextureInputs;i++){
+        if(p.textures[i]<0) continue;
+        const int unit=2+i;
+        W3D_GLC(glActiveTexture(GL_TEXTURE0+unit));
+        GLuint tex=writtenP.textures[i];
+        if(!tex && !writtenWhite){
+            static const unsigned char white[4]={255,255,255,255};
+            W3D_GLC(glGenTextures(1,&writtenWhite));
+            W3D_GLC(glBindTexture(GL_TEXTURE_2D,writtenWhite));
+            W3D_GLC(glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,1,1,0,GL_RGBA,GL_UNSIGNED_BYTE,white));
+            W3D_GLC(glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST));
+        }
+        W3D_GLC(glBindTexture(GL_TEXTURE_2D,tex ? tex : writtenWhite));
+        W3D_GLC(glUniform1i(p.textures[i],unit));
+        bound=true;
+    }
+    if(bound) W3D_GLC(glActiveTexture(GL_TEXTURE0));
 }
 // la COPIA DE LA PANTALLA (w3d_Screen): el viewport de ahora, a una textura del mismo tamanio
 static void CopyWrittenScreen(){
@@ -2776,16 +3012,17 @@ static bool setupWritten(int nV){
     if(p.uMVP >= 0) W3D_GLC(glUniformMatrix4fv(p.uMVP, 1, GL_FALSE, mvp.m));
     if(p.uMV >= 0) W3D_GLC(glUniformMatrix4fv(p.uMV, 1, GL_FALSE, curMV.m));
     if(p.uNMat >= 0) W3D_GLC(glUniformMatrix3fv(p.uNMat, 1, GL_FALSE, nmat));
-    if(p.uTime >= 0) W3D_GLC(glUniform1f(p.uTime, writtenP[0]));
+    if(p.uTime >= 0) W3D_GLC(glUniform1f(p.uTime, writtenP.builtins[0]));
     if(p.uColor >= 0) W3D_GLC(glUniform4fv(p.uColor, 1, matDiff));
     if(p.uEmission >= 0) W3D_GLC(glUniform4fv(p.uEmission, 1, matEmis));
-    if(p.uMaterial >= 0) W3D_GLC(glUniform4fv(p.uMaterial, 1, writtenP + 1));
-    if(p.uAWorld >= 0) W3D_GLC(glUniformMatrix3fv(p.uAWorld, 1, GL_FALSE, writtenP + 8));
+    if(p.uMaterial >= 0) W3D_GLC(glUniform4fv(p.uMaterial, 1, writtenP.builtins + 1));
+    if(p.uAWorld >= 0) W3D_GLC(glUniformMatrix3fv(p.uAWorld, 1, GL_FALSE, writtenP.builtins + 8));
     if(p.uTex >= 0) W3D_GLC(glUniform1i(p.uTex, 0));
     if(p.uHasTex >= 0) W3D_GLC(glUniform1f(p.uHasTex, (cap_tex && boundTex) ? 1.0f : 0.0f));
     if(p.uPant >= 0) W3D_GLC(glUniform1i(p.uPant, 1));
     if(p.uView >= 0) W3D_GLC(glUniform4fv(p.uView, 1, vpCurrent));
     if(p.uPantUV >= 0){ static const float uv[4] = { 0, 0, 1, 1 }; W3D_GLC(glUniform4fv(p.uPantUV, 1, uv)); }
+    UploadWrittenInputs(p);
     {   // la luz 0 (la que ilumina los previews y la primera de la escena) y el ambiente
         const Light& L = lights[0];
         static const float zero[4] = { 0, 0, 0, 0 };
@@ -2958,8 +3195,6 @@ static void setupState(int nV){
     gLastVerts = nV;   // (lo juntado sale ANTES de elegir nada para este draw: vaciarlo a mitad de camino pisaria el programa)
     if(passEsp && primDraw == 2 && setupSpecial(nV)) return;   // (un pase especial: los triangulos con su programa)
     if(writtenActive && primDraw == 2 && setupWritten(nV)) return;   // (el shader escrito de un material)
-    Matrix4 mvp = curProj * curMV;
-    float nmat[9]; MatrixNormal(nmat);
     PickProgram(nV);
     if(activeProg != prog){ W3D_GLC(glUseProgram(prog)); activeProg = prog; }
     if(noFill) OnlyUnPixel();
@@ -2967,9 +3202,9 @@ static void setupState(int nV){
         U_1I(uClipN, clipN);
         for(int i=0;i<clipN;i++) if(uClip[i]>=0 && UNew(progUse->c_uClip[i], clipEq[i], 16)) W3D_GLC(glUniform4fv(uClip[i],1,clipEq[i]));
     }
-    U_M4(uMVP, mvp.m);
+    if(uMVP>=0){ const Matrix4 mvp = curProj * curMV; U_M4(uMVP, mvp.m); }
     U_M4(uMV, curMV.m);
-    U_M3(uNMat, nmat);
+    if(uNMat>=0){ float nmat[9]; MatrixNormal(nmat); U_M3(uNMat, nmat); }
     U_M4(uTexM, curTex.m);
     U_1I(uTexGen, texGenSphere?1:0);
     U_1I(uUseTex, cap_tex?1:0);
@@ -2989,9 +3224,11 @@ static void setupState(int nV){
     U_4F(uMSpec, matSpec); U_4F(uMyME, matEmis); U_1F(uShine, matShine);
     U_4F(uMPbr, matPbr); U_4F(uMExtra, matExtra);
     U_1F(uGlass, (cap_blend && blendMode == BAlpha) ? 1.0f : 0.0f);   // (el vidrio: ver el final del fragment shader)
+    // ShadingPerPixel puede haberse pedido y no caber en esta GPU. Leer el programa que efectivamente se va a usar.
+    const bool pixelLighting = (progUse->built & PLightPixel) != 0;
     // LA SONDA DE LUZ: la luz por pixel (uSH*) o la de cada vertice (uSH*V, los materiales comunes)
     {
-        const bool sh = shOn && lightPixel;
+        const bool sh = shOn && pixelLighting;
         U_1F(uSHOn, sh ? 1.0f : 0.0f);
         if(sh){
             if(uSHa>=0 && UNew(progUse->c_uSHa, &shU[0], 48))  W3D_GLC(glUniform4fv(uSHa, 3, &shU[0]));
@@ -2999,7 +3236,7 @@ static void setupState(int nV){
             if(uSHc>=0 && UNew(progUse->c_uSHc, &shU[24], 48)) W3D_GLC(glUniform4fv(uSHc, 3, &shU[24]));
             U_M3(uEyeWorld, eyeWorld);
         }
-        const bool shv = shOn && !lightPixel;
+        const bool shv = shOn && !pixelLighting;
         U_1F(uSHOnV, shv ? 1.0f : 0.0f);
         if(shv){
             if(uSHaV>=0 && UNew(progUse->c_uSHaV, &shU[0], 48))  W3D_GLC(glUniform4fv(uSHaV, 3, &shU[0]));
@@ -3010,12 +3247,12 @@ static void setupState(int nV){
     }
     // EL ENTORNO 360 en las unidades 2 y 3 (apagado, los samplers miran la 0: sin textura en una unidad el navegador avisa)
     {
-        const bool env = envTex != 0 && envF[3] > 0.5f && lightPixel;
+        const bool env = envTex != 0 && envF[3] > 0.5f && pixelLighting;
         U_1I(uEnvTex, env ? 2 : 0); U_1I(uEnvTexB, env ? 3 : 0);
         static const float off[4] = {1,0,0,0};
         U_4F(uEnvF0, env ? &envF[0] : off); U_4F(uEnvF1, &envF[4]); U_4F(uEnvF2, &envF[8]);
         // lo de atras del vidrio (unidad 4)
-        const bool esc = escVp[2] > 0.0f && lightPixel && texScene;
+        const bool esc = escVp[2] > 0.0f && pixelLighting && texScene;
         U_1I(uScene, esc ? 4 : 0);
         static const float noEsc[4] = {0,0,0,0};
         U_4F(uSceneVp, esc ? escVp : noEsc);
@@ -3032,6 +3269,12 @@ static void setupState(int nV){
             bool any = false;
             for(int k=0;k<5;k++) if(mapTex[k]){ W3D_GLC(glActiveTexture(GL_TEXTURE0 + 6 + k)); W3D_GLC(glBindTexture(GL_TEXTURE_2D, mapTex[k])); any = true; }
             if(any){ W3D_GLC(glActiveTexture(GL_TEXTURE0)); W3D_GLC(glBindTexture(GL_TEXTURE_2D,boundTex)); }
+        } else if(uMapM >= 0) {
+            // El programa por draw lee solo el mapa metálico. ES 2.0 garantiza esta unidad sin requerir extensiones.
+            U_1I(uMapM, 6);
+            W3D_GLC(glActiveTexture(GL_TEXTURE0 + 6));
+            W3D_GLC(glBindTexture(GL_TEXTURE_2D, mapTex[2]));
+            W3D_GLC(glActiveTexture(GL_TEXTURE0));
         }
         // su profundidad (unidad 5) y la proyeccion: el reflejo recorre el rayo en OJO y lo proyecta a la copia
         const bool escZOk = esc && escZ && texEscZ;
@@ -3111,7 +3354,8 @@ static bool ShrinkProgram(Program& p){
     const Key e = c >> PState;
     const char* sin;
     // (primero el 360: en una esfera de vidrio importa mas lo de atras doblado por el IOR que el reflejo del cielo)
-    if((e >> 39) & 1)      { c &= ~(((Key)1 << (39 + PState)) | ((Key)1 << (41 + PState))); sin = "el entorno 360"; }
+    if(c & PDrawMetalMap)  { c &= ~PDrawMetalMap; sin = "el mapa metálico"; }
+    else if((e >> 39) & 1) { c &= ~(((Key)1 << (39 + PState)) | ((Key)1 << (41 + PState))); sin = "el entorno 360"; }
     else if((e >> 40) & 1) { c &= ~((Key)1 << (40 + PState)); sin = "la copia de la pantalla (vidrio / reflejos)"; }
     else if((e >> 38) & 1) { c &= ~((Key)1 << (38 + PState)); sin = "el PBR"; }
     else if((e >> 42) & 1) { c &= ~((Key)1 << (42 + PState)); sin = "la sonda de luz por vertice"; }

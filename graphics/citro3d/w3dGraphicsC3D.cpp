@@ -572,7 +572,7 @@ bool PostEffect(int, unsigned int, unsigned int, int, int, const float*, const f
 bool ShadersWritten(){ return false; }
 int  WrittenShaderCompile(const char*, const char*, char* log, int logMax){ if(log && logMax > 0) log[0] = 0; return 0; }
 void WrittenShaderDelete(int){}
-void WrittenShaderUse(int, const float*){}
+void WrittenShaderUse(int, const WrittenShaderParams*){}
 void TexEnvDot3(bool on) { texEnv = on ? 2 : 0; }
 void TexEnvReplace(bool on) { texEnv = on ? 1 : 0; }
 void TexEnvAlphaOnly(bool on) { texEnv = on ? 3 : 0; }
@@ -688,12 +688,16 @@ static void SetLights() {
     if (dirtyMaterial) {
         C3D_Material m;
         for (int k = 0; k < 3; k++) {
-            m.ambient[k] = cap_colormat ? 1.0f : matAmb[k];
-            m.diffuse[k] = cap_colormat ? 1.0f : matDiff[k];
-            m.specular0[k] = matSpec[k];
+            // C3D_Material stores BGR, just like the fields populated by C3D_LightDiffuse.
+            const int rgb = 2 - k;
+            m.ambient[k] = cap_colormat ? 1.0f : matAmb[rgb];
+            m.diffuse[k] = cap_colormat ? 1.0f : matDiff[rgb];
+            m.specular0[k] = matSpec[rgb];
             m.specular1[k] = 0.0f;
-            m.emission[k] = matEmis[k] + ambGlobal[k] * (cap_colormat ? 1.0f : matAmb[k]);
+            m.emission[k] = matEmis[rgb];
         }
+        // citro3d already sums ambient * material ambient; its default ambient is white.
+        C3D_LightEnvAmbient(&gLightEnv, ambGlobal[0], ambGlobal[1], ambGlobal[2]);
         C3D_LightEnvMaterial(&gLightEnv, &m);
         if (matShine != gLutEspBrightness) {
             LightLut_Phong(&gLutEsp, matShine > 0.0f ? matShine : 0.001f);

@@ -59,7 +59,7 @@ bool PostEffect(int effect, unsigned int texImg, unsigned int texDat, int texW, 
 bool ShadersWritten() { return W3D_TABLE()->ShadersWritten(); }
 int WrittenShaderCompile(const char* vertex, const char* fragment, char* log, int logMax) { return W3D_TABLE()->WrittenShaderCompile(vertex, fragment, log, logMax); }
 void WrittenShaderDelete(int id) { W3D_TABLE()->WrittenShaderDelete(id); }
-void WrittenShaderUse(int id, const float* p) { W3D_TABLE()->WrittenShaderUse(id, p); }
+void WrittenShaderUse(int id, const WrittenShaderParams* p) { W3D_TABLE()->WrittenShaderUse(id, p); }
 bool MixTexturesSupported() { return W3D_TABLE()->MixTexturesSupported(); }
 void MixTextures(unsigned int idB, float k, bool filtered, bool repeat, int mode) { W3D_TABLE()->MixTextures(idB, k, filtered, repeat, mode); }
 void MixTexturesOff() { W3D_TABLE()->MixTexturesOff(); }

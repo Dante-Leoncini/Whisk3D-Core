@@ -370,6 +370,8 @@ int TexturesFreeScene() {
         for (int k = W3D_MAP_EMISSION; k < W3D_MAPS; k++) if (m->mapTex[k] && seVan.count(m->mapTex[k])) m->mapTex[k] = NULL;
         for (size_t c = 0; c < m->layers.size(); c++)
             if (m->layers[c].tex && seVan.count(m->layers[c].tex)) m->layers[c].tex = NULL;
+        for (W3dShaderValues::iterator v=m->shaderValues.begin();v!=m->shaderValues.end();++v)
+            if (seVan.count(v->second.texture)) v->second.texture=NULL;
     }
     // el cementerio de MATERIALES tambien puede apuntarlas (se libera despues, en
     // MaterialsFreeScene: que no quede ni un puntero colgado mientras tanto)
@@ -383,6 +385,8 @@ int TexturesFreeScene() {
         for (int k = W3D_MAP_EMISSION; k < W3D_MAPS; k++) if (m->mapTex[k] && seVan.count(m->mapTex[k])) m->mapTex[k] = NULL;
         for (size_t c = 0; c < m->layers.size(); c++)
             if (m->layers[c].tex && seVan.count(m->layers[c].tex)) m->layers[c].tex = NULL;
+        for (W3dShaderValues::iterator v=m->shaderValues.begin();v!=m->shaderValues.end();++v)
+            if (seVan.count(v->second.texture)) v->second.texture=NULL;
     }
     // los frames de material animado apuntan a las mismas texturas
     for (size_t i = 0; i < AnimatedMaterials.size(); i++) {
