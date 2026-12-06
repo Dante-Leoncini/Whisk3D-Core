@@ -1,4 +1,5 @@
 #include "Objects.h"
+#include "objects/W3dViewportGeometry.h"
 #include "animation/W3dAnimSet.h"   // ~Object suelta la biblioteca de clips de jerarquia
 #include "script/W3dScript.h" // W3dScriptData completo (el destructor lo libera)
 #include "physics/W3dRigid.h" // W3dRigidDef completo (idem) + W3dRigidForget
@@ -17,6 +18,7 @@
 // nadie podia enlazar contra el motor sin traerse el editor entero). El editor la llena con su
 // propia raiz (una Scene) en el arranque; para el motor alcanza con que exista y valga 0.
 Object* SceneCollection = 0;
+void (*g_w3dViewportGeometry)(Object*) = 0;
 // LOCAL VIEW (ver Objects.h): el editor los publica por-frame; Object::Render los lee para AISLAR la seleccion.
 bool g_localViewActive = false;
 const std::set<Object*>* g_visibleLocalView = 0;

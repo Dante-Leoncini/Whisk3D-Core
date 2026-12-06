@@ -797,13 +797,14 @@ namespace w3dFileSystem {
         out.push_back(home);
 
     #if defined(_WIN32)
-        // Windows: todas las unidades disponibles (C:, D:, E: ...)
+        // Enumerate assigned letters without opening media in card readers or optical drives.
+        const DWORD drives = GetLogicalDrives();
         for (char d = 'C'; d <= 'Z'; d++) {
-            std::string root = std::string(1, d) + ":/";
-            if (PathExists(root)) {
-                Bookmark b; b.name = std::string(1, d) + ":"; b.path = root;
-                out.push_back(b);
-            }
+            if (!(drives & (1u << (d - 'A')))) continue;
+            Bookmark b;
+            b.name = std::string(1, d) + ":";
+            b.path = b.name + "/";
+            out.push_back(b);
         }
     #elif defined(W3D_SYMBIAN)
         // Symbian (N95): SOLO las unidades de usuario: C (telefono) y E

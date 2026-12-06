@@ -1638,7 +1638,7 @@ static unsigned SkinSignature(const Mesh* m, const Armature* a){
     // pero punteros/tamaños no -> hay que hashear los nombres (y hasSkin) sino el CSR queda stale. Barato (~cientos de chars).
     for (size_t b = 0; b < a->bones.size(); b++){ const std::string& nm=a->bones[b].name;
         for (size_t c=0;c<nm.size();c++) next = next*31u + (unsigned char)nm[c];
-        next = next*2u + (a->bones[b].hasSkin?1u:0u); }
+        next = next*31u + (a->bones[b].hasSkin?1u:0u); } // multiplicador impar: un rig grande no borra la firma de geometria
     for (size_t g = 0; g < m->vertexGroups.size(); g++){
         next ^= (unsigned)(size_t)m->vertexGroups[g];
         next = next*31u + (unsigned)m->vertexGroups[g]->verts.size();

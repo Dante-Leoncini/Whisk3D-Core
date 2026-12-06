@@ -76,23 +76,31 @@ bool ConsistentCubePose(const CameraBase& reference, const CameraBase& next) {
         (reference.pos - next.pos).Length() < .4f * reference.pos.Length() + .25f;
 }
 
-bool FaceBelongsToCube(const CameraBase& reference, int face, float x, float y, float focal) {
-    const Vector3 center = reference.rot.Inverted() * (kFaceNormal[face] - reference.pos);
-    if (center.z >= -.02f) return false;
-    const float xError = x * -center.z / focal - center.x;
-    const float yError = y * -center.z / focal - center.y;
-    return xError*xError + yError*yError < 4.0f;
-}
-
-bool SameVisibleSide(int face, unsigned accepted) {
-    static const int opposite[W3dCubeFaceCount] = {2, 3, 0, 1, 5, 4};
-    return !(accepted & (1u << opposite[face]));
-}
-
 struct MarkerCorner {
     Vector3 world;
     float x, y, weight;
 };
+
+struct CubeObservation {
+    int face;
+    float area;
+    CameraBase plane;
+    CameraBase cube;
+    MarkerCorner corners[4];
+};
+
+void SetFace(CubeObservation& observation, int face) {
+    observation.face = face;
+    observation.cube = observation.plane;
+    FromCubeFace(face, observation.cube);
+    const Vector3& normal = kFaceNormal[face];
+    const Vector3& right = kFaceRight[face];
+    const Vector3 down = Vector3::Cross(right, normal);
+    const float half = 28.0f / 48.0f;
+    for (int i = 0; i < 4; ++i)
+        observation.corners[i].world = normal + right * ((i == 1 || i == 2) ? half : -half)
+                                             + down * (i >= 2 ? half : -half);
+}
 
 bool SolvePoseStep(float system[6][7]) {
     for (int i=0; i<6; ++i) {
@@ -122,6 +130,12 @@ float PoseError(const CameraBase& camera, const MarkerCorner* corners, int count
         error += corners[i].weight * (x*x + y*y);
     }
     return error;
+}
+
+float FaceErrorPixels(const CameraBase& pose, const CubeObservation& face, float focal) {
+    // A pose cannot observe a marker on the back of a face.
+    if (kFaceNormal[face.face].Dot(pose.pos) <= 1.0f) return 1e6f;
+    return sqrtf(PoseError(pose, face.corners, 4) / (4.f * face.corners[0].weight)) * focal;
 }
 
 // Refine the pose against the observed marker corners.
@@ -207,6 +221,82 @@ void StabilizePose(const CameraBase* previous, CameraBase& next, const MarkerCor
     const Vector3 center = oldCenter * (1.f - gain) + newCenter * gain;
     next.rot = Quaternion::Slerp(previous->rot, next.rot, gain);
     next.pos = next.rot * -center;
+}
+
+bool FitCube(CubeObservation* faces, int count, const CameraBase* previous,
+             float focal, float scanFocal, CameraBase& pose) {
+    if (!count) return false;
+    if (previous) {
+        for (int i = 0; i < count; ++i) {
+            CubeObservation& face = faces[i];
+            // On a handoff, glare can change two bits of the label while the
+            // outline still reprojects on a face we already know.
+            if (FaceErrorPixels(*previous, face, scanFocal) < 7.f) continue;
+            CubeObservation alternative = face;
+            int bestFace = face.face;
+            float bestError = 4.f;
+            for (int candidate = 0; candidate < W3dCubeFaceCount; ++candidate) {
+                if (candidate == face.face) continue;
+                SetFace(alternative, candidate);
+                const float error = FaceErrorPixels(*previous, alternative, scanFocal);
+                if (error < bestError) { bestError = error; bestFace = candidate; }
+            }
+            if (bestFace != face.face) SetFace(face, bestFace);
+        }
+    }
+
+    // Consider every decoded face as a seed. The projected pixels, not the
+    // largest marker's label, decide which other faces are on the same cube.
+    int bestCount = 0;
+    float bestScore = 1e20f;
+    unsigned bestMask = 0;
+    for (int seed = 0; seed < count + (previous ? 1 : 0); ++seed) {
+        const CameraBase& candidate = seed < count ? faces[seed].cube : *previous;
+        unsigned ids = 0, mask = 0;
+        int support = 0;
+        float score = 0, weight = 0;
+        for (int i = 0; i < count; ++i) {
+            const unsigned id = 1u << faces[i].face;
+            const float error = FaceErrorPixels(candidate, faces[i], scanFocal);
+            const float limit = 5.f + .12f * sqrtf(faces[i].area);
+            if ((ids & id) || error > limit) continue;
+            ids |= id;
+            mask |= 1u << i;
+            ++support;
+            score += faces[i].area * error * error;
+            weight += faces[i].area;
+        }
+        if (!support) continue;
+        score /= weight;
+        if (previous) score += .1f * (1.f - RotationAgreement(previous->rot, candidate.rot));
+        if (support > bestCount || (support == bestCount && score < bestScore)) {
+            bestCount = support;
+            bestScore = score;
+            bestMask = mask;
+            pose = candidate;
+        }
+    }
+    if (!bestCount) return false;
+
+    MarkerCorner corners[4 * W3dMaxVisibleCubeFaces];
+    int used = 0;
+    float totalArea = 0;
+    const CameraBase reference = pose;
+    for (int i = 0; i < count; ++i) {
+        if (!(bestMask & (1u << i))) continue;
+        const CubeObservation& face = faces[i];
+        for (int k = 0; k < 4; ++k) corners[used++] = face.corners[k];
+        if (!ConsistentCubePose(reference, face.cube)) continue;
+        const float gain = face.area / (totalArea + face.area);
+        pose.pos = pose.pos * (1.f - gain) + face.cube.pos * gain;
+        pose.rot = Quaternion::Slerp(pose.rot, face.cube.rot, gain);
+        totalArea += face.area;
+    }
+    // A large or oblique face can give a biased independent pose. Keep the
+    // seed if the average starts further from the common corner observations.
+    if (PoseError(pose, corners, used) > PoseError(reference, corners, used)) pose = reference;
+    StabilizePose(previous, pose, corners, used, focal, scanFocal);
+    return true;
 }
 
 void StabilizePlane(const CameraBase* previous, CameraBase& pose, const float xy[8],
@@ -309,7 +399,7 @@ bool W3dQrCameraPose(const float corners[8], int width, int height, CameraBase& 
 }
 
 W3dQrTracking::W3dQrTracking() : scanner(NULL), scanW(0), scanH(0), modules(0), patternId(0),
-    lastScanW(0), lastScanH(0), idleFrames(0), missingFrames(0), hasPose(false), hasPendingRotation(false) {}
+    lastScanW(0), lastScanH(0), idleFrames(0), missingFrames(0), plainFrames(0), hasPose(false), hasPendingRotation(false) {}
 W3dQrTracking::~W3dQrTracking() { if (scanner) quirc_destroy(scanner); }
 
 bool W3dQrTracking::TrackQr(int w, int h, int width, int height, const CameraBase* previous, CameraBase& bestPose) {
@@ -356,15 +446,20 @@ bool W3dQrTracking::TrackQr(int w, int h, int width, int height, const CameraBas
 bool W3dQrTracking::TrackPattern(const std::vector<unsigned char>& rgba, int w, int h,
                                 int width, int height, const CameraBase* previous, CameraBase& pose) {
     const ScanRect full = {0, 0, w, h};
-    ScanRect rect = lastScanW == w && lastScanH == h ? AroundMarker(lastCorners, w, h) : full;
+    // While tracking a plain square, periodically look beyond it for cube faces.
+    const bool searchFullFrame = patternId == W3dPlainMarker && plainFrames++ % 8 == 0;
+    ScanRect rect = !searchFullFrame && lastScanW == w && lastScanH == h ? AroundMarker(lastCorners, w, h) : full;
     for (;;) {
         FillGray(rgba, width, height, w, h, rect, gray);
         W3dPatternMarker markers[W3dMaxVisibleCubeFaces];
         const int count = W3dFindPatternMarkers(gray, rect.w, rect.h, patternId, markers);
-        unsigned accepted = 0;
-        float totalArea = 0;
-        CameraBase reference;
-        MarkerCorner observations[4 * W3dMaxVisibleCubeFaces];
+        // A crop around the provisional square may exclude the other faces.
+        if (count && W3dIsCubeFace(markers[0].id) && patternId != W3dCubeLock &&
+            (rect.w != w || rect.h != h)) {
+            rect = full;
+            continue;
+        }
+        CubeObservation observations[W3dMaxVisibleCubeFaces];
         int observed = 0;
         const float focal = height / (2.0f * tanf(kFov * kPi / 360.0f));
         for (int markerIndex = 0; markerIndex < count; ++markerIndex) {
@@ -387,40 +482,20 @@ bool W3dQrTracking::TrackPattern(const std::vector<unsigned char>& rgba, int w, 
                 patternId = marker.id;
                 return true;
             }
-            const int face = marker.id - W3dCubeFirstFace;
-            if (!SameVisibleSide(face, accepted)) continue;
-            FromCubeFace(face, candidate);
-            if (!accepted) {
-                pose = reference = candidate;
-                totalArea = (float)marker.area;
-            } else {
-                const float x = (projected[0]+projected[2]+projected[4]+projected[6])*.25f - width*.5f;
-                const float y = height*.5f - (projected[1]+projected[3]+projected[5]+projected[7])*.25f;
-                if (!FaceBelongsToCube(reference, face, x, y, focal)) continue;
-                if (ConsistentCubePose(reference, candidate)) {
-                    // More projected pixels give that face a more reliable pose.
-                    const float weight = marker.area / (totalArea + marker.area);
-                    pose.pos = pose.pos * (1.0f - weight) + candidate.pos * weight;
-                    pose.rot = Quaternion::Slerp(pose.rot, candidate.rot, weight);
-                    totalArea += marker.area;
-                }
-            }
-            accepted |= 1u << face;
-            const Vector3& normal = kFaceNormal[face];
-            const Vector3& right = kFaceRight[face];
-            const Vector3 down = Vector3::Cross(right, normal);
-            const float half = 28.0f / 48.0f;
+            CubeObservation& face = observations[observed++];
+            face.area = marker.area;
+            face.plane = candidate;
+            SetFace(face, marker.id - W3dCubeFirstFace);
             for (int i=0; i<4; ++i) {
-                MarkerCorner& observation = observations[observed++];
-                observation.world = normal + right * ((i == 1 || i == 2) ? half : -half)
-                                           + down * ((i >= 2) ? half : -half);
+                MarkerCorner& observation = face.corners[i];
                 observation.x = (projected[2*i] - width*.5f) / focal;
                 observation.y = (height*.5f - projected[2*i+1]) / focal;
-                observation.weight = sqrtf((float)marker.area) / 50.0f;
+                observation.weight = sqrtf(face.area) / 50.0f;
             }
         }
-        if (accepted) {
-            StabilizePose(previous, pose, observations, observed, focal, focal * h / height);
+        // A planar anchor uses a different origin, scale and axes.
+        const CameraBase* previousCube = patternId == W3dCubeLock ? previous : NULL;
+        if (FitCube(observations, observed, previousCube, focal, focal * h / height, pose)) {
             CubeBounds(pose, width, height, w, h, lastCorners);
             lastScanW = w;
             lastScanH = h;
@@ -439,6 +514,7 @@ bool W3dQrTracking::Update(const std::vector<unsigned char>& rgba, int width, in
     const int w = longest > kScanLimit ? std::max(1, width * kScanLimit / longest) : width;
     const int h = longest > kScanLimit ? std::max(1, height * kScanLimit / longest) : height;
     const CameraBase* previous = hasPose && missingFrames < 4 ? &lastPose : NULL;
+    const bool wasCube = patternId == W3dCubeLock;
     CameraBase bestPose;
     if (modules) {
         const ScanRect full = {0, 0, w, h};
@@ -456,7 +532,7 @@ bool W3dQrTracking::Update(const std::vector<unsigned char>& rgba, int width, in
     }
     // A noisy block on the cube can briefly make a face look like another
     // one. Confirm a jump of about 35 degrees with the next observation.
-    const bool largeRotation = previous && patternId == W3dCubeLock &&
+    const bool largeRotation = previous && wasCube && patternId == W3dCubeLock &&
         RotationAgreement(previous->rot,bestPose.rot) < .955f;
     if (largeRotation && (!hasPendingRotation || RotationAgreement(pendingRotation,bestPose.rot) < .964f)) {
         pendingRotation = bestPose.rot;

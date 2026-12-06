@@ -1,4 +1,5 @@
 #include "Collection.h"
+#include "objects/W3dViewportGeometry.h"
 #include "config/W3dLang.h"   // el nombre por defecto nace en el idioma del usuario
 #include "Camera.h"              // CameraActive: la lente de "sortOnce"
 #include "objects/CameraBase.h"  // g_renderCamPos/Rot: la vista que esta dibujando
@@ -218,8 +219,12 @@ bool Collection::BatchRender() {
     // saltea SOLO este frame (ver w3dBatchStamp en Mesh.h). El pase del espejo
     // corre dentro del mismo pase -> mismo sello -> ahi tampoco se duplican (el
     // lote se re-dibuja mirrado cuando el espejo re-recorre esta Collection).
-    for (size_t i = 0; i < meshes.size() && i < batchData->included.size(); i++)
-        if (batchData->included[i]) meshes[i]->inStaticBatch = w3dBatchStamp;
+    for (size_t i = 0; i < meshes.size() && i < batchData->included.size(); i++) {
+        if (batchData->included[i]) {
+            meshes[i]->inStaticBatch = w3dBatchStamp;
+            if (g_w3dViewportGeometry && !gfx::w3dPassProbe) g_w3dViewportGeometry(meshes[i]);
+        }
+    }
 
     if (batchData->idx.empty()) return true;   // lote vacio: los hijos igual se dibujan (abajo)
 

@@ -27,7 +27,7 @@ private:
     int scanW, scanH, modules, patternId;
     int lastScanW, lastScanH;
     float lastCorners[8];
-    unsigned idleFrames, missingFrames;
+    unsigned idleFrames, missingFrames, plainFrames;
     bool hasPose, hasPendingRotation;
     CameraBase lastPose;
     Quaternion pendingRotation;

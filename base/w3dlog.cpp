@@ -97,7 +97,13 @@ static bool LogOpen(bool aTruncate) {
     TBuf<128> path;
     path.Copy(TPtrC8((const TUint8*)gPathLog));
     TInt err;
-    if (aTruncate) err = gLogFile.Replace(gLogFs, path, EFileWrite | EFileShareAny);
+    if (aTruncate) {
+        TBuf<133> previous;
+        previous.Copy(path);
+        previous.Append(_L(".prev"));
+        gLogFs.Replace(path, previous);
+        err = gLogFile.Replace(gLogFs, path, EFileWrite | EFileShareAny);
+    }
     else {
         err = gLogFile.Open(gLogFs, path, EFileWrite | EFileShareAny);
         if (err == KErrNotFound) err = gLogFile.Create(gLogFs, path, EFileWrite | EFileShareAny);

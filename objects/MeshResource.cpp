@@ -1010,6 +1010,15 @@ int W3dMeshResourceUsersInScene(const MeshResource* r, const Object* root) {
     if (!r) return 0;
     int n = 0;
     if (root) { InTree(root, r, n); return n; }
+    // Para una malla con pocos usuarios, comprobar sus ramas cuesta menos
+    // que recorrer todas las escenas. El undo puede retener usuarios sueltos.
+    if (r->users.size() <= 4) {
+        for (size_t i = 0; i < r->users.size(); i++) {
+            Mesh* m = r->users[i];
+            if (m && m->Parent && W3dAttachedRoot(m)) ++n;
+        }
+        return n;
+    }
     // sin raiz: TODAS las raices cargadas del proyecto (la activa y las escenas/prefabs que no se
     // estan mirando). Una malla que solo usa otra escena NO es huerfana ni de un solo usuario.
     std::vector<Object*> roots;

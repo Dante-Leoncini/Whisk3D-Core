@@ -1,4 +1,5 @@
 #include "Mesh.h"
+#include "objects/W3dViewportGeometry.h"
 #include "animation/VertexAnimation.h" // ~Mesh: liberar el controlador de vertex anim (o queda colgando)
 #include "animation/Armature2DAnimation.h" // ~Mesh: liberar los clips del armature 2D
 #include "objects/Armature.h" // skinArmature->poseSerial (gate del VBO skinneado por pose, no por frame)
@@ -2355,6 +2356,7 @@ void Mesh::RenderObject() {
         }
     }
     w3dEngine::g_statMeshes++; // estadistica de frame (bench): mallas que llegan a dibujarse
+    if (g_w3dViewportGeometry && !w3dEngine::w3dPassProbe) g_w3dViewportGeometry(this);
     // GRABADOR de visibilidad (harness 'cullcamaras'): registra el NOMBRE de cada malla que pasa el
     // autocull y llega a dibujarse, acumulado sobre la cinematica -> lo que las camaras VEN de verdad.
     // Lo no visto nunca se puede borrar del .w3d (el exterior, el fondo tapado). g_cullRecord lo prende

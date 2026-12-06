@@ -150,7 +150,7 @@ class EditMesh {
         void ToggleFace(int f, bool onlyThis); // pick de cara
         // L: Select Linked — selecciona la isla conexa que contiene al elemento k (en
         // 'modo' SelVertex/Edge/Face). onlyThis reemplaza; si no, agrega.
-        void SelectLinked(int k, int mode, bool onlyThis);
+        void SelectLinked(int k, int mode, bool onlyThis, bool select = true);
         // Shift+Alt+Click (modo cara): Loop Select de caras desde el borde edgeK
         // (propaga por quads, perpendicular al borde). onlyThis reemplaza; si no, agrega.
         void SelectLoopFace(int edgeK, bool onlyThis);

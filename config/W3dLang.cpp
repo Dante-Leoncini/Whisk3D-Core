@@ -107,9 +107,14 @@ void W3dLanguageDetect(){
     }
 
 #elif defined(_WIN32)
-    // El idioma de la UI, no el de formato de numeros: son cosas distintas y el que importa aca es el de la UI.
-    const LANGID id = GetUserDefaultUILanguage();
-    switch (PRIMARYLANGID(id)){
+    // Prefer the display language. An English base installation may only expose the
+    // user's language through regional settings, especially on older Windows editions.
+    WORD language = PRIMARYLANGID(GetUserDefaultUILanguage());
+#if !defined(_WIN64)
+    if (language == LANG_ENGLISH || language == LANG_NEUTRAL)
+        language = PRIMARYLANGID(GetUserDefaultLangID());
+#endif
+    switch (language){
         case LANG_SPANISH:    g_language = W3dLangES; break;
         case LANG_PORTUGUESE: g_language = W3dLangPT; break;
         case LANG_FRENCH:     g_language = W3dLangFR; break;

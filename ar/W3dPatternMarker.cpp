@@ -52,15 +52,18 @@ void Quad(std::vector<Point>& points, std::vector<Point>& hull) {
     }
 }
 
-int Threshold(const std::vector<unsigned char>& gray) {
-    int count[256] = {0}, total = 0;
-    for (size_t i = 0; i < gray.size(); ++i) { ++count[gray[i]]; total += gray[i]; }
+int Threshold(const int count[256], int last) {
+    int pixels = 0, total = 0;
+    for (int i = 0; i <= last; ++i) {
+        pixels += count[i];
+        total += i * count[i];
+    }
     float best = 0.0f;
     int cut = -1, weight = 0, sum = 0;
-    for (int i = 0; i < 255; ++i) {
+    for (int i = 0; i < last; ++i) {
         weight += count[i];
         sum += i * count[i];
-        const int rest = (int)gray.size() - weight;
+        const int rest = pixels - weight;
         if (!weight || !rest) continue;
         const float delta = (float)sum / weight - (float)(total - sum) / rest;
         const float separation = delta * delta * weight * rest;
@@ -94,8 +97,6 @@ struct Sample {
     }
     float x, y, xu, xv, yu, yv, g, h;
 };
-
-const int kPlainMarker = 16;
 
 struct Edge {
     float x, y, offset;
@@ -201,34 +202,29 @@ int Match(const float corners[8], const std::vector<unsigned char>& gray, int w,
             if (bit == 1) id |= 1 << i;
         }
         static const int valid = (1 << 1) | (1 << 6) | (1 << 8) | (1 << 9) | (1 << 11) | (1 << 13) | (1 << 15);
-        if (gap < 3 || readable != 4 || !(valid & (1 << id))) id = kPlainMarker;
-        if (id == kPlainMarker) {
+        if (gap < 3 || readable != 4 || !(valid & (1 << id))) id = W3dPlainMarker;
+        if (id == W3dPlainMarker) {
             const int outside = (sample.At(.5f, -.1f, gray, w, h, cut) == 0) +
                                 (sample.At(.5f, 1.1f, gray, w, h, cut) == 0) +
                                 (sample.At(-.1f, .5f, gray, w, h, cut) == 0) +
                                 (sample.At(1.1f, .5f, gray, w, h, cut) == 0);
             if (outside < 2) continue;
         }
-        if (wanted && wanted != kPlainMarker && id != kPlainMarker && id != wanted) continue;
+        if (wanted && wanted != W3dPlainMarker && id != W3dPlainMarker && id != wanted) continue;
         first = rot;
         return wanted ? wanted : id;
     }
     return 0;
 }
-}
 
-int W3dFindPatternMarkers(const std::vector<unsigned char>& gray, int width, int height,
-                          int lockedId, W3dPatternMarker markers[W3dMaxVisibleCubeFaces]) {
+void ScanMarkers(const std::vector<unsigned char>& gray, int width, int height, int cut,
+                 int lockedId, bool findCube, W3dPatternMarker cube[W3dCubeFaceCount],
+                 W3dPatternMarker& planar) {
     const int minSide = 5;
-    if (width < minSide || height < minSide || gray.size() != (size_t)width * height) return 0;
-    const int cut = Threshold(gray);
-    if (cut < 0) return 0;
     const int count = width * height;
     std::vector<unsigned char> mask(count);
     for (int i = 0; i < count; ++i) mask[i] = gray[i] <= cut;
     const int minArea = 2 * 40;
-    W3dPatternMarker planar = {};
-    W3dPatternMarker cube[W3dCubeFaceCount] = {};
     std::vector<Run> runs;
     std::vector<int> left(height), right(height);
     std::vector<int> top(width), bottom(width);
@@ -280,7 +276,7 @@ int W3dFindPatternMarkers(const std::vector<unsigned char>& gray, int width, int
         }
         int first = 0, id = 0;
         const float* corners = raw;
-        if (!lockedId || lockedId == W3dCubeLock) {
+        if (findCube) {
             std::fill(top.begin() + xmin, top.begin() + xmax + 1, height);
             std::fill(bottom.begin() + xmin, bottom.begin() + xmax + 1, -1);
             for (size_t j=0; j<runs.size(); ++j) {
@@ -310,6 +306,33 @@ int W3dFindPatternMarkers(const std::vector<unsigned char>& gray, int width, int
             const int index = 2 * ((first + j) % 4);
             marker.corners[2*j] = corners[index];
             marker.corners[2*j + 1] = corners[index + 1];
+        }
+    }
+}
+}
+
+int W3dFindPatternMarkers(const std::vector<unsigned char>& gray, int width, int height,
+                          int lockedId, W3dPatternMarker markers[W3dMaxVisibleCubeFaces]) {
+    if (width < 5 || height < 5 || gray.size() != (size_t)width * height) return 0;
+    int histogram[256] = {};
+    for (size_t i = 0; i < gray.size(); ++i) ++histogram[gray[i]];
+    const int cut = Threshold(histogram, 255);
+    if (cut < 0) return 0;
+
+    // A cube can first be seen as a plain square when its face code is blurred.
+    const bool findCube = !lockedId || lockedId == W3dPlainMarker || lockedId == W3dCubeLock;
+    W3dPatternMarker planar = {};
+    W3dPatternMarker cube[W3dCubeFaceCount] = {};
+    ScanMarkers(gray, width, height, cut, lockedId, findCube, cube, planar);
+    if (findCube) {
+        int found = 0;
+        for (int f = 0; f < W3dCubeFaceCount; ++f) if (cube[f].area) ++found;
+        if (found < W3dMaxVisibleCubeFaces) {
+            // In a shadow the paper can be darker than the frame-wide cutoff.
+            // Separate the darker tones and merge faces from the two passes.
+            const int shadowCut = Threshold(histogram, cut);
+            if (shadowCut >= 0 && cut - shadowCut >= 12)
+                ScanMarkers(gray, width, height, shadowCut, W3dCubeLock, true, cube, planar);
         }
     }
     int found = 0;

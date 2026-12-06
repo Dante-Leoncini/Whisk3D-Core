@@ -112,6 +112,7 @@ bool W3dRenderSeparatedCornersActive();
 // (la "U" que deja el Boolean alrededor de un agujero). pos = float[3] por indice. Siempre m-2 triangulos. Lo usan el
 // index buffer del render, el loop cut, el export glTF y el snap a cara: TODOS ven la misma cara.
 void W3dTriangulateFace(const float* pos, const std::vector<int>& idx, std::vector<MeshIndex>& tris);
+bool W3dJoinSelectedFaces(Mesh* mesh, void (*beforeEdit)(Mesh*));
 
 // las opciones de INSET FACES (Mesh::InsetEdit), las del panel "Inset Faces". Por defecto, las de Blender
 struct InsetOptions {

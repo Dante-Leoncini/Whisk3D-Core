@@ -346,6 +346,16 @@ bool TextureSize(unsigned int id, int& w, int& h) {
 // EL ALFA QUE ES UN DATO (TexAlphaDiscard): mientras esta prendido, lo que se sube va OPACO
 static bool g_texAlphaDiscard = false;
 void TexAlphaDiscard(bool on) { g_texAlphaDiscard = on; }
+#ifdef W3D_SYMBIAN
+static bool TextureUploadSucceeded(GLuint id, int w, int h) {
+    const GLenum err = glGetError();
+    if (id && err == GL_NO_ERROR) return true;
+    w3dLogfW("[textura] subida %dx%d fallida (GL 0x%x, id %u)", w, h, (unsigned)err, (unsigned)id);
+    DeleteTexture(id);
+    return false;
+}
+#endif
+
 unsigned int UploadRGBA(const unsigned char* rgba, int w, int h, bool filtered, bool withMips, bool forcePOT,
                         bool allow16) {
     if (!rgba || w <= 0 || h <= 0) {
@@ -391,13 +401,29 @@ unsigned int UploadRGBA(const unsigned char* rgba, int w, int h, bool filtered, 
                 }
                 rgba = potBuf; w = pw; h = ph;
             }
+#ifdef W3D_SYMBIAN
+            else {
+                w3dLogfW("[textura] sin memoria para preparar %dx%d", pw, ph);
+                return 0;
+            }
+#endif
         }
     }
 #else
     (void)forcePOT;
 #endif
     GLuint id = 0;
+#ifdef W3D_SYMBIAN
+    while (glGetError() != GL_NO_ERROR) {}
+#endif
     glGenTextures(1, &id);
+#ifdef W3D_SYMBIAN
+    if (!id) {
+        delete[] potBuf;
+        TextureUploadSucceeded(id, w, h);
+        return 0;
+    }
+#endif
     if (id) g_liveTextures++;
     // OJO: bind por la ABSTRACCION, no glBindTexture crudo: el backend cachea la textura bindeada
     // y un bind por afuera lo deja mintiendo (la proxima BindTexture(id) se saltea y dibuja otra).
@@ -444,8 +470,6 @@ unsigned int UploadRGBA(const unsigned char* rgba, int w, int h, bool filtered, 
     if (mips) glTexParameteri(GL_TEXTURE_2D, GL_GENERATE_MIPMAP, GL_FALSE);
 #endif
     if (from16) glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    TexMipsRegister(id, mips);
-    TexMemAnnotate(id, w, h, from16 ? 2 : 4, mips, withMips && MipmapsGlobal());
 
     const GLint filter = filtered ? GL_LINEAR : GL_NEAREST;
     const GLint filterMin = !mips ? filter
@@ -456,13 +480,19 @@ unsigned int UploadRGBA(const unsigned char* rgba, int w, int h, bool filtered, 
     const GLint wrap = pot ? GL_REPEAT : GL_CLAMP_TO_EDGE;
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap);
+#ifdef W3D_SYMBIAN
+    delete[] potBuf;
+    if (!TextureUploadSucceeded(id, w, h)) return 0;
+#endif
+    TexMipsRegister(id, mips);
+    TexMemAnnotate(id, w, h, from16 ? 2 : 4, mips, withMips && MipmapsGlobal());
     // el cache de parametros arranca sabiendo lo que se acaba de poner (misma
     // firma que arma TexFilter/TexWrap): el primer frame ya no re-manda nada
     TexParamsRegister(id, (filtered ? 1 : 0) | (mips ? 2 : 0), pot ? 1 : 0);
 
     w3dEngine::BindTexture(0);
     g_texSizes[id] = std::make_pair(w, h); // recordar el tamano para el aspect ratio del UV editor
-#if defined(W3D_SYMBIAN) || defined(W3D_TEX_POT_RGBA)
+#if defined(W3D_TEX_POT_RGBA) && !defined(W3D_SYMBIAN)
     if (potBuf) delete[] potBuf;
 #endif
     return id;
@@ -667,6 +697,7 @@ bool IsW3dt(const char* path) {
 // LoadTextureW3dt, que lee el archivo y llama a esta
 bool LoadTextureW3dtMemory(const unsigned char* data, size_t length, unsigned int& outId, int* outW, int* outH,
                             const char* name) {
+    outId = 0;
     const char* path = name ? name : "(memoria)";
 #ifdef W3D_TEX_POT_RGBA
     {   // GLdc no toma los 16 bits del archivo (5551/4444 en ese orden): se decodifica a RGBA y sube como cualquier otra
@@ -709,7 +740,13 @@ bool LoadTextureW3dtMemory(const unsigned char* data, size_t length, unsigned in
     // la piramide del archivo, si el proyecto quiere mipmaps (y la textura es POT: NPOT + piramide es incompleta)
     const bool mips = pot && MipmapsGlobal() && c.levels - first > 1;
     GLuint id = 0;
+#ifdef W3D_SYMBIAN
+    while (glGetError() != GL_NO_ERROR) {}
+#endif
     glGenTextures(1, &id);
+#ifdef W3D_SYMBIAN
+    if (!id) return TextureUploadSucceeded(id, c.w, c.h);
+#endif
     if (id) g_liveTextures++;
     BindTexture(id);
     glPixelStorei(GL_UNPACK_ALIGNMENT, bpp == 4 ? 4 : (bpp == 2 ? 2 : 1));
@@ -728,10 +765,13 @@ bool LoadTextureW3dtMemory(const unsigned char* data, size_t length, unsigned in
     const GLint wrap = pot ? GL_REPEAT : GL_CLAMP_TO_EDGE;
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap);
+    const int w0 = c.w >> first ? c.w >> first : 1, h0 = c.h >> first ? c.h >> first : 1;
+#ifdef W3D_SYMBIAN
+    if (!TextureUploadSucceeded(id, w0, h0)) return false;
+#endif
     TexParamsRegister(id, (pix ? 0 : 1) | (mips ? 2 : 0), pot ? 1 : 0);
     TexMipsRegister(id, mips);
     BindTexture(0);
-    const int w0 = c.w >> first ? c.w >> first : 1, h0 = c.h >> first ? c.h >> first : 1;
     g_texSizes[id] = std::make_pair(w0, h0);
     TexMemAnnotate(id, w0, h0, bpp, mips, mips);
     outId = id;

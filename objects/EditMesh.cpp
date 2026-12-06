@@ -695,10 +695,10 @@ void EditMesh::ToggleFace(int f, bool onlyThis) {
 // L: Select Linked — selecciona la ISLA (componente conexa por aristas) que contiene
 // al elemento k del 'modo' dado. onlyThis reemplaza la seleccion; si no, la agrega.
 // Ej: 2 cubos separados -> el mouse sobre uno + L selecciona ese cubo entero.
-void EditMesh::SelectLinked(int k, int mode, bool onlyThis) {
+void EditMesh::SelectLinked(int k, int mode, bool onlyThis, bool select) {
     const int nV = (int)editVerts.size();
     const int nE = (int)(lineIdx.size() / 2);
-    if (nV <= 0) return;
+    if (nV <= 0 || Hidden(mode, k)) return;
 
     // semilla: los verts del elemento clickeado
     std::vector<unsigned char> inIsland(nV, 0);
@@ -718,26 +718,35 @@ void EditMesh::SelectLinked(int k, int mode, bool onlyThis) {
     }
     if (stack.empty()) return;
 
-    // adyacencia vert<->vert por aristas + flood fill
+    // Las aristas ocultas no conectan las islas visibles.
     std::vector<std::vector<int> > adj(nV);
-    for (int eg=0; eg<nE; eg++){ int a=lineIdx[eg*2], b=lineIdx[eg*2+1];
-        if (a>=0&&a<nV&&b>=0&&b<nV){ adj[a].push_back(b); adj[b].push_back(a); } }
+    for (int eg = 0; eg < nE; eg++) {
+        if (Hidden(SelEdge, eg)) continue;
+        const int a = lineIdx[eg * 2], b = lineIdx[eg * 2 + 1];
+        if (a < 0 || a >= nV || b < 0 || b >= nV ||
+            Hidden(SelVertex, a) || Hidden(SelVertex, b)) continue;
+        adj[a].push_back(b);
+        adj[b].push_back(a);
+    }
     while (!stack.empty()){ int v=stack.back(); stack.pop_back();
         for (size_t j=0;j<adj[v].size();j++){ int w=adj[v][j]; if (!inIsland[w]){ inIsland[w]=1; stack.push_back(w); } } }
 
     if (onlyThis){ vertSel.assign(nV,0); edgeSel.assign(nE,0); faceSel.assign(faces.size(),0); }
 
     if (mode == SelFace){
-        for (size_t f=0;f<faces.size();f++){ const IntRows::Row p = faces[f]; if (p.empty()) continue;
+        for (size_t f=0;f<faces.size();f++){ const IntRows::Row p = faces[f];
+            if (p.empty() || Hidden(SelFace, (int)f)) continue;
             bool all=true; for (size_t c=0;c<p.size();c++) if (p[c]<0||p[c]>=nV||!inIsland[p[c]]){all=false;break;}
-            if (all) faceSel[f]=1; }
+            if (all) faceSel[f] = select; }
     } else if (mode == SelEdge){
-        for (int eg=0;eg<nE;eg++){ int a=lineIdx[eg*2], b=lineIdx[eg*2+1];
-            if (a>=0&&a<nV&&b>=0&&b<nV && inIsland[a] && inIsland[b]) edgeSel[eg]=1; }
+        for (int eg=0;eg<nE;eg++){ if (Hidden(SelEdge, eg)) continue;
+            int a=lineIdx[eg*2], b=lineIdx[eg*2+1];
+            if (a>=0&&a<nV&&b>=0&&b<nV && inIsland[a] && inIsland[b]) edgeSel[eg] = select; }
     } else {
-        for (int v=0;v<nV;v++) if (inIsland[v]) vertSel[v]=1;
+        for (int v=0;v<nV;v++) if (inIsland[v]) vertSel[v] = select;
     }
-    activeIdx = -1;
+    const std::vector<unsigned char>& flags = mode == SelFace ? faceSel : mode == SelEdge ? edgeSel : vertSel;
+    if (select || activeIdx >= (int)flags.size() || (activeIdx >= 0 && !flags[activeIdx])) activeIdx = -1;
     Recolor();
 }
 

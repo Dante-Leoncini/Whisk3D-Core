@@ -1357,24 +1357,30 @@ void BlendMode(int mode) { // capa multi-pass sobre lo de abajo (W3dLayerMix, ob
 // glTexParameter es estado DEL OBJETO textura: persiste con ella. La firma de lo
 // puesto se cachea POR TEXTURA (w3dTexture.cpp): re-mandar lo mismo por cada
 // malla que la usa era churn puro (Claude: 16 mallas x 4 glTexParameter = 64
-// llamadas identicas por frame). Con el bind desconocido se manda sin cachear.
+// llamadas identicas por frame). Si se invalido el bind, consultar el ID real
+// antes de cambiar la textura: su firma tambien debe quedar actualizada.
+static unsigned int BoundTextureForParams() {
+    if (gTexBound != 0xFFFFFFFFu) return gTexBound;
+    GLint id = 0;
+    W3D_GLC(glGetIntegerv(GL_TEXTURE_BINDING_2D, &id));
+    return (unsigned int)id;
+}
 void TexFilter(bool linear) {
+    const unsigned int id = BoundTextureForParams();
     GLint f = linear ? GL_LINEAR : GL_NEAREST;
     // min-filter con MIPMAPS si esta textura subio piramide (TexHasMips) y el
     // mipmapping global esta prendido; pedirselo a una sin piramide = incompleta.
     GLint fmin = f;
-    const bool withMips = MipmapsGlobal() && TexHasMips(gTexBound);
+    const bool withMips = MipmapsGlobal() && TexHasMips(id);
     if (withMips)
         fmin = linear ? (MipmapsTrilinear() ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR_MIPMAP_NEAREST)
                       : (MipmapsTrilinear() ? GL_NEAREST_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_NEAREST);
-    if (gTexBound != 0xFFFFFFFFu &&
-        !TexFilterChanges(gTexBound, (linear ? 1 : 0) | (withMips ? 2 : 0))) return;
+    if (!TexFilterChanges(id, (linear ? 1 : 0) | (withMips ? 2 : 0))) return;
     W3D_GLC(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, fmin));
     W3D_GLC(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, f));
 }
 void TexWrap(bool repeat) {
-    if (gTexBound != 0xFFFFFFFFu &&
-        !TexWrapChanges(gTexBound, repeat ? 1 : 0)) return;
+    if (!TexWrapChanges(BoundTextureForParams(), repeat ? 1 : 0)) return;
     GLfloat w = (GLfloat)(repeat ? GL_REPEAT : GL_CLAMP_TO_EDGE);
     W3D_GLC(glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, w));
     W3D_GLC(glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, w));

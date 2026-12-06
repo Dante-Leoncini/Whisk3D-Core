@@ -19,4 +19,8 @@ if(WHISK3D_AR_STANDALONE)
     target_sources(whisk3d_ar PRIVATE
         "${core}/math/Matrix4.cpp" "${core}/math/Quaternion.cpp"
         "${core}/math/Vector3.cpp" "${core}/objects/CameraBase.cpp")
+    enable_testing()
+    add_executable(whisk3d_cube_tracking_test tests/cube_tracking.cpp)
+    target_link_libraries(whisk3d_cube_tracking_test PRIVATE whisk3d_ar)
+    add_test(NAME whisk3d_cube_tracking COMMAND whisk3d_cube_tracking_test)
 endif()

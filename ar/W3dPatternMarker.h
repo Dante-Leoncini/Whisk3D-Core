@@ -3,7 +3,8 @@
 
 #include <vector>
 
-enum { W3dCubeFirstFace = 17, W3dCubeFaceCount = 6, W3dCubeLock = 23, W3dMaxVisibleCubeFaces = 3 };
+enum { W3dPlainMarker = 16, W3dCubeFirstFace = 17, W3dCubeFaceCount = 6,
+       W3dCubeLock = 23, W3dMaxVisibleCubeFaces = 3 };
 
 inline bool W3dIsCubeFace(int id) {
     return id >= W3dCubeFirstFace && id < W3dCubeFirstFace + W3dCubeFaceCount;

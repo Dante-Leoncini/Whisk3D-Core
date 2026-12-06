@@ -467,6 +467,15 @@ ViewportBase* BuildLayout(Node* n){
                 return it != p.end() ? (it->second == "true" || it->second == "1") : def; } } B(n->props);
         uv->syncSelection = B("syncSelection", uv->syncSelection);
         uv->repeatTexture = B("repeatTexture", uv->repeatTexture);
+        uv->unfilteredTexture = B("unfilteredTexture", false);
+        uv->uvSnapEnabled = B("snapEnabled", false);
+        uv->uvSnapClosest = B("snapClosest", true);
+        std::map<std::string,std::string>::const_iterator snap = n->props.find("snapTarget");
+        if (snap != n->props.end()) {
+            const int target = atoi(snap->second.c_str());
+            if (target >= UVEditor::SnapVertex && target <= UVEditor::SnapTexelCenters)
+                uv->uvSnapTarget = (UVEditor::SnapTarget)target;
+        }
         uv->showUV        = B("showUV", uv->showUV);
         uv->showArm2D     = B("showArm2D", uv->showArm2D);
         uv->showCursor2D  = B("showCursor2D", uv->showCursor2D);
@@ -2164,15 +2173,15 @@ static void LoadModifiers(JVal* j, Mesh* mesh) {
             const std::string mode = JS(e, "mode", "collapse");
             d.mode = mode == "planar" ? DecimateOptions::Planar :
                 mode == "unsubdivide" ? DecimateOptions::Unsubdivide : DecimateOptions::Collapse;
-            d.ratio = std::max(0.0f, std::min(1.0f, JF(e, "ratio", d.ratio)));
-            d.iterations = std::max(0.0f, std::min(100.0f, JF(e, "iterations", d.iterations)));
-            d.angleLimit = std::max(0.0f, std::min(180.0f, JF(e, "angleLimit", d.angleLimit)));
+            d.ratio = (std::max)(0.0f, (std::min)(1.0f, JF(e, "ratio", d.ratio)));
+            d.iterations = (std::max)(0.0f, (std::min)(100.0f, JF(e, "iterations", d.iterations)));
+            d.angleLimit = (std::max)(0.0f, (std::min)(180.0f, JF(e, "angleLimit", d.angleLimit)));
             d.symmetry = JB(e, "symmetry", d.symmetry);
-            d.axis = std::max(0, std::min(2, JI(e, "axis", d.axis)));
+            d.axis = (std::max)(0, (std::min)(2, JI(e, "axis", d.axis)));
             d.triangulate = JB(e, "triangulate", d.triangulate);
             d.group = JS(e, "vertexGroup", "");
             d.invertGroup = JB(e, "invertGroup", d.invertGroup);
-            d.factor = std::max(0.0f, std::min(1000.0f, JF(e, "factor", d.factor)));
+            d.factor = (std::max)(0.0f, (std::min)(1000.0f, JF(e, "factor", d.factor)));
             d.delimitNormal = JB(e, "normal", d.delimitNormal);
             d.delimitMaterial = JB(e, "material", d.delimitMaterial);
             d.delimitSeam = JB(e, "seam", d.delimitSeam);
@@ -5050,12 +5059,15 @@ static bool OpenSceneJson(const char* data, size_t n, const std::string& base) {
     {
         JVal* rn = JChild(root, "render", 4);
         g_shadows = W3dShadowsOpt();   // (sin la tarjeta en el archivo: las de fabrica)
-        // el resto de la tarjeta Render (g_render): lo que no esta, el valor de fabrica. La carpeta, si existe aca
+        // Las rutas relativas se resuelven al renderizar, respecto de este archivo.
         const W3dRenderOpt d;
         W3dRenderOpt r;
         if (rn) {
             const std::string folder = JS(rn, "folder", "");
-            if (!folder.empty() && w3dFileSystem::IsDir(folder)) r.folder = folder;
+            if (!folder.empty()) {
+                const bool absolute = folder[0] == '/' || folder[0] == '\\' || (folder.size() > 1 && folder[1] == ':');
+                if (!absolute || w3dFileSystem::IsDir(folder)) r.folder = folder;
+            }
             r.name = JS(rn, "name", d.name.c_str());
             r.w = JF(rn, "width", d.w); r.h = JF(rn, "height", d.h);
             r.format  = JI(rn, "format", d.format); r.quality = JF(rn, "quality", d.quality);

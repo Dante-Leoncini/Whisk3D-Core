@@ -1,4 +1,5 @@
 #include "Routine.h"
+#include "objects/W3dViewportGeometry.h"
 #include "objects/Mesh.h"
 #include "objects/Textures.h"
 #include "objects/MeshResource.h"
@@ -1131,6 +1132,7 @@ void Routine::RenderObject() {
         if (!W3dRoutineValidateHook(this)) return;
     }
     run = true;
+    const int statsIndices = g_w3dViewportGeometry ? gfx::g_statIndices : 0;
     if (!preloaded) {
         // los VBO y los indices de TODAS sus mallas (tambien las de los bloques que hoy se saltean: el humo, los rivales
         // cercanos): subirlos cuando aparecen era un tiron a mitad de la carrera
@@ -1152,6 +1154,7 @@ void Routine::RenderObject() {
     }
     gInProgress = prev;
     CloseRun();
+    if (g_w3dViewportGeometry && gfx::g_statIndices > statsIndices) g_w3dViewportGeometry(this);
     if (g_routineProfile) {
         g_routineProfileMsOf[name] += ClockProfile() - t0;
         g_routineProfileTrisOf[name] += (long)gfx::g_opaqueStatTris + gfx::g_statTrisBlend - tris0;
