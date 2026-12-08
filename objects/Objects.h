@@ -176,7 +176,7 @@ class Object {
         // celda se cachea (escenario, cajas); false = DINAMICO (Crash, enemigos), se re-evalua su celda por
         // frame. Solo importa cuando el objeto cuelga de un GridCull (afuera se ignora). Default true.
         bool isStatic;
-        // SOMBRAS EN TIEMPO REAL (main/render/RealTimeShadows.h), como el "Cast / Receive Shadows" de Unity: PROYECTA = tapa
+        // SOMBRAS EN TIEMPO REAL (main/render/RealTimeShadows.h),: PROYECTA = tapa
         // la luz (su forma va al mapa de sombras); RECIBE = se oscurece donde otro le tapa la luz. Default true los dos
         bool projectsShadow;
         bool receivesShadow;
@@ -316,7 +316,7 @@ class Object {
 
         virtual ObjectType getType() { return ObjectType::baseObject; }
 
-        // SCRIPT estilo Unity (opcional, casi nadie lo usa: puntero, NULL default).
+        // SCRIPT (opcional, casi nadie lo usa: puntero, NULL default).
         // La ruta del .lua + las referencias expuestas viven aca; el runtime (las
         // instancias lua vivas durante el play) lo maneja script/W3dScript.
         struct W3dScriptData* scriptData;

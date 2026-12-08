@@ -105,7 +105,7 @@ class EditMesh {
                                                   // atras, la tapa la propia malla (se calcula al dibujar, una vez)
         std::vector<MeshIndex> faceTriDyn;         // triangulos de las caras SELECCIONADAS (fill)
         int activeIdx;                            // ultimo sub-elemento seleccionado (activo) o -1
-        // LO OCULTO (H / Shift+H / Alt+H en Edit Mode, como Blender): 1 = no se ve ni se elige. Es SOLO de la edicion: en
+        // LO OCULTO (H / Shift+H / Alt+H en Edit Mode): 1 = no se ve ni se elige. Es SOLO de la edicion: en
         // Modo Objeto la malla se ve entera. Sobrevive a rearmar la jaula (Mesh::InvalidateEdit lo guarda por POSICION,
         // como la seleccion: ver EditSelSnap)
         std::vector<unsigned char> vertHid, edgeHid, faceHid;
@@ -140,7 +140,7 @@ class EditMesh {
         void SelectAll(bool sel);
         void SaveSelection(EditSelSnap& s) const;      // (ver EditSelSnap)
         void RestoreSelection(const EditSelSnap& s);   // + Recolor
-        // al CAMBIAR el modo de seleccion (vertex/edge/face) la seleccion PASA al modo nuevo, como en Blender: las caras
+        // al CAMBIAR el modo de seleccion (vertex/edge/face) la seleccion PASA al modo nuevo: las caras
         // dan sus aristas / sus vertices, las aristas sus puntas, y hacia arriba quedan las aristas / caras que tienen
         // TODO adentro (un quad elegido -> sus 4 aristas -> sus 4 vertices, y de vuelta el mismo quad)
         void ConvertSelection(int fromMode, int toMode);
@@ -154,7 +154,7 @@ class EditMesh {
         // Shift+Alt+Click (modo cara): Loop Select de caras desde el borde edgeK
         // (propaga por quads, perpendicular al borde). onlyThis reemplaza; si no, agrega.
         void SelectLoopFace(int edgeK, bool onlyThis);
-        // Modo BORDE — dos tipos de loop (como Blender):
+        // Modo BORDE — dos tipos de loop:
         //  EDGE LOOP: el anillo que SIGUE la linea del borde (el circulo de un cilindro);
         //    cruza cada vertice regular (4 bordes) al borde que NO comparte cara.
         //  EDGE RING: los travesanos PERPENDICULARES (camina por quads como el loop de caras,
@@ -177,7 +177,7 @@ class EditMesh {
         // H: oculta lo elegido (unselected = Shift+H: lo NO elegido) en el modo de seleccion activo. Un vertice oculto se
         // lleva sus aristas y caras; una cara oculta, las aristas y vertices que no tocan una cara visible
         void Hide(bool unselected);
-        // Alt+H: muestra todo lo oculto y lo deja elegido (como Blender)
+        // Alt+H: muestra todo lo oculto y lo deja elegido
         void Reveal();
         void SaveHidden(EditSelSnap& s) const;      // lo oculto por POSICION (v/e/f de la foto)
         void RestoreHidden(const EditSelSnap& s);

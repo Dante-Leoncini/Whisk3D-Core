@@ -11,9 +11,7 @@
 // desde donde se mide (ver el comentario largo del .h)
 //
 // JUGANDO SE MIDE DESDE LA CAMARA DEL JUEGO, SIEMPRE.
-// Reporte del dueno, tercera vez: "siguen superpuestas el castillo y carpas de
-// los distintos LOD en vez de cambiar entre el de menos poligonos cuando esta
-// lejos y el de alta calidad cuando estas mas cerca".
+//
 // La causa de que NO CONMUTE es esta linea. `g_renderCamPos` es la vista que
 // esta dibujando, y dar Play en el editor NO cambia la vista del viewport:
 // GamePrepareViewports solo apaga los overlays, no toca ViewFromCameraActive.

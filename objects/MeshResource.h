@@ -1,8 +1,7 @@
 #ifndef MESH_RESOURCE_H
 #define MESH_RESOURCE_H
 // ============================================================================
-//  MeshResource — LA MALLA 3D COMO RECURSO COMPARTIDO (el "datablock" de mesh
-//  de Blender): una malla con NOMBRE PROPIO, independiente de los objetos que
+//  MeshResource — LA MALLA 3D COMO RECURSO COMPARTIDO : una malla con NOMBRE PROPIO, independiente de los objetos que
 //  la usan, guardada UNA vez en su entrada .w3db del contenedor y cargada UNA
 //  vez en memoria (CPU y GPU) sin importar cuantos objetos la dibujen.
 //
@@ -297,7 +296,7 @@ bool W3dMeshResourceApplyBytes(MeshResource* r, const std::string& bytes, const 
 // 'inFile' (opcional) = los nombres de material que dicen sus bytes. false = no se pudo leer.
 bool W3dMeshResourceMaterials(MeshResource* r, std::vector<std::string>* inFile);
 // cambia el material de la parte 'k' en el RECURSO y en TODOS sus usuarios (el material es
-// dato de la malla, como en Blender). Los bytes se regeneran al guardar (PART por nombre).
+// dato de la malla). Los bytes se regeneran al guardar (PART por nombre).
 void W3dMeshResourceChangeMaterial(MeshResource* r, int k, Material* mat);
 
 // ---------------------------------------------------------------------------

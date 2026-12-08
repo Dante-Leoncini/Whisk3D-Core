@@ -192,7 +192,7 @@ Object::Object(Object* parent, const std::string& newName, Vector3 Pos, Vector3 
       renderable(true),
       listingRail(255),
       isStatic(true),   // por defecto NO se mueve en runtime (convencion RenderWare); el juego marca dinamicos a Crash/enemigos
-      projectsShadow(true), receivesShadow(true),   // (las sombras en tiempo real: como Unity, las dos prendidas)
+      projectsShadow(true), receivesShadow(true),   // (las sombras en tiempo real:, las dos prendidas)
       bouncesLight(true), catchesShadows(false),    // (la luz precalculada: rebota y no es captador de sombras)
       inProbes(true),                               // (lo ven las sondas de reflejo y de luz)
       noTransform(false),
@@ -1017,7 +1017,7 @@ static int W3dChildOfBone(W3dConstraint* c, const Armature* a){
     return c->boneCache;
 }
 // Mt = mundo de la fuente (con el hueso si hay), con los componentes NO heredados sacados (Loc/Rot/Scale
-// como en Blender). 'Wf' = el mundo de la fuente si el que llama ya lo tiene (la fuente es el padre).
+// ). 'Wf' = el mundo de la fuente si el que llama ya lo tiene (la fuente es el padre).
 static void W3dChildOfMatrix(W3dConstraint* c, const Matrix4* Wf, Matrix4& Mt){
     Object* f = c->sourceObj;
     if (Wf) Mt = *Wf; else f->GetWorldMatrix(Mt);
@@ -1341,7 +1341,7 @@ bool W3dConsApply(W3dConstraint* c, W3dConsCtx& x){
                 }
                 if (!W3dMatrixQuat(W3dMatrixFromEuler(te, ord), qm)) return false;
             }
-            if (c->mixMode == 1) {          // Add: suma de euler (el "Add" de Blender)
+            if (c->mixMode == 1) {          // Add: suma de euler
                 if (!W3dMatrixQuat(W3dMatrixFromEuler(oe + te, ord), nq)) return false;
             }
             else if (c->mixMode == 2) nq = qm * oq;   // Before: el target ANTES que el original
@@ -1400,7 +1400,7 @@ bool W3dConsApply(W3dConstraint* c, W3dConsCtx& x){
                 nq = W3dQuatFromTo(ap.Normalized(), dp.Normalized()) * oq;
             } else {
                 // Track To: el eje apunta al target y el 'up' queda lo mas arriba posible (el +Y del mundo,
-                // o el del target si targetUp: lo de "Target Z" de Blender, con el arriba del motor)
+                // o el del target si targetUp, usando el eje vertical del motor)
                 const Vector3 upRef = c->targetUp ? W3dDir(x.target.M, Vector3(0, 1, 0)).Normalized() : worldUp;
                 if (!W3dAimBasis(c->trackAxis, c->upAxis, d, upRef, oq, nq)) return false;
             }
@@ -1415,7 +1415,7 @@ bool W3dConsApply(W3dConstraint* c, W3dConsCtx& x){
             if (dist < 1e-8f) return false;
             d = d * (1.0f / dist);
             // el largo de REPOSO: el dado; si no, el del hueso; si no (un objeto), la distancia del primer
-            // frame, que se ANOTA (como hace Blender con orglength) para que de ahi en mas estire contra eso
+            // frame, que se ANOTA (en la longitud inicial) para que de ahi en mas estire contra eso
             float L0 = c->restLength;
             if (L0 <= 0.0f) {
                 if (x.isBone && x.owner.length > 0.0f) L0 = x.owner.length;
@@ -1481,7 +1481,7 @@ bool W3dConsApply(W3dConstraint* c, W3dConsCtx& x){
             Vector3 p = W3dTr(Mo);
             Vector3 v = p - ctr;
             const float dcur = v.Length();
-            if (c->distance <= 0.0f) c->distance = dcur;   // como Blender: la del primer frame
+            if (c->distance <= 0.0f) c->distance = dcur;   // la del primer frame
             const float D = c->distance;
             const Vector3 dir = (dcur > 1e-8f) ? v * (1.0f / dcur) : worldUp;
             if (c->distMode == 0)      { if (dcur > D) p = ctr + dir * D; }
@@ -1549,7 +1549,7 @@ bool W3dConsApply(W3dConstraint* c, W3dConsCtx& x){
             Vector3 ot, os; Quaternion oq;
             if (!W3dDecomp(Mo, ot, oq, os)) return false;
             if (c->pivotRotAxis >= 0) {
-                // pivotea SOLO en un rango de la rotacion (Blender: "Pivot When"): 0-2 = el eje negativo, 3-5 = positivo
+                // pivotea SOLO en un rango de la rotacion : 0-2 = el eje negativo, 3-5 = positivo
                 const Vector3 e = W3dEulerFromMatrix(W3dRotMat(oq), x.eulerOrder);
                 const int k = c->pivotRotAxis % 3;
                 if (c->pivotRotAxis < 3 ? (e[k] > 0.0f) : (e[k] < 0.0f)) return false;
@@ -1573,7 +1573,7 @@ bool W3dConsApply(W3dConstraint* c, W3dConsCtx& x){
                 if (W3dAimBasis(c->trackAxis, c->upAxis, tan, Vector3(0, 1, 0), Quaternion(), q)) P = W3dRotMat(q);
             }
             W3dSetTr(P, pt);
-            // como Blender: mundo' = curva * camino * mundo del dueno (el pos propio queda como OFFSET sobre
+            // mundo' = curva * camino * mundo del dueno (el pos propio queda como OFFSET sobre
             // el camino), conservando la escala del dueno
             Matrix4 N = x.targetObjM * P * Mo;
             const Vector3 os(W3dCol(Mo, 0).Length(), W3dCol(Mo, 1).Length(), W3dCol(Mo, 2).Length());

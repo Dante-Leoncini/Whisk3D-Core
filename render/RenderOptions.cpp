@@ -136,7 +136,7 @@ bool g_meshesEdited  = false; // alguna malla cambio su geometria -> regenerar l
 // arranca en true para dibujar el primer frame
 bool g_redraw = true;
 
-// ajustes de transformacion del EDITOR (pivot + normales). Default Blender.
+// ajustes de transformacion del EDITOR (pivot + normales).
 int g_transformPivot = PivotMedian;   // pivote por defecto = punto medio
 float g_mergeDist = 0.0002f;          // Merge > By Distance: suelda verts a <= 0.0002 m. El editor cuantiza los
                                       // verts a una grilla de 1e-4, asi que 0.0002 es el minimo util (justo por

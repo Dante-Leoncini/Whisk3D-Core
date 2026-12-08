@@ -1,7 +1,7 @@
 #ifndef REAL_TIME_SHADOWS_H
 #define REAL_TIME_SHADOWS_H
 // ============================================================================
-//  SOMBRAS EN TIEMPO REAL: la tarjeta "Real-time shadows" de la pestania Render (apagada de fabrica), como las de Unity.
+//  SOMBRAS EN TIEMPO REAL: la tarjeta "Real-time shadows" de la pestania Render (apagada de fabrica).
 //  Da sombra la primera LUZ SOLAR (direccional) de la escena; cada objeto elige si PROYECTA (tapa la luz) y si RECIBE
 //  (Object::projectsShadow / receivesShadow, de fabrica las dos).
 //

@@ -86,11 +86,11 @@ int  W3dArmatureClipByName(const Armature* a, const std::string& name); // -1 = 
 // LA TIRA DE ESQUELETO de una escena (SceneAnimation::skeletons) nombra a su armature por su NOMBRE ("Alien_1") o, si
 // el armature lo genera un PROXY o una instancia de prefab, por "<instancia>/<armature>" ("Alien_1/Marciano"): adentro
 // de las instancias los nombres se repiten (tres proxies del mismo marciano tienen tres "Marciano") y cada uno baila su
-// clip. (Pedido del duenio, 2026-11-28: "el gatito y los marcianos tienen que ser proxys de los assets")
+// clip.
 bool W3dSkeletonTrackIs(const std::string& track, const Object* a);
 // el cuadro del CLIP (con fraccion) que toca una tira (empieza en el cuadro 'start' de la escena, con su escala y sus
 // repeticiones: SceneAnimation::SkeletonTrack) en el cuadro 'sceneFrame' de la escena, para un clip de c0 a c1. Como el
-// NLA de Blender: cada repeticion vuelve a c0 y, antes de la tira, la primera pose; despues, la ultima
+// Tira de animacion: cada repeticion vuelve a c0 y, antes de la tira, la primera pose; despues, la ultima
 float W3dSkeletonTrackClipFrame(int start, float scale, float repeat, int c0, int c1, float sceneFrame);
 
 // ===== MIX de animaciones (capas; ver W3dLayerAnim en objects/Armature.h) =====

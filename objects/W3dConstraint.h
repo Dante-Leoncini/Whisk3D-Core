@@ -38,14 +38,14 @@ struct W3dConstraintType { enum Enum { CopyLocation = 0, CopyRotation = 1, Billb
     Floor = 15, Transformation = 16, Pivot = 17, FollowPath = 18, ClampTo = 19, IK = 20,
     Count = 21 }; };
 struct W3dConstraintSource { enum Enum { Object = 0, View = 1 }; };
-// EL ESPACIO en que un constraint lee al target y escribe al dueno (los de Blender que hacen falta):
+// EL ESPACIO en que un constraint lee al target y escribe al dueno :
 //   World = el mundo de la escena.
 //   Local = relativo al padre: un objeto, sus pos/rot/escala; un HUESO, su pose relativa a su REPOSO
-//           (lo que en Blender son los canales del pose bone), medida en el marco del hueso.
+//           , medida en el marco del hueso.
 //   Pose  = el espacio del objeto ARMATURE (solo huesos; en un objeto es lo mismo que World).
 struct W3dConstraintSpace { enum Enum { World = 0, Local = 1, Pose = 2 }; };
 // un eje LOCAL del dueno (Track To / Damped / Locked / Floor / Follow Path...). Son ejes INTERNOS del
-// motor (Y arriba). En un HUESO son los del MARCO del hueso: +Y = de la cabeza a la punta (como Blender).
+// motor (Y arriba). En un HUESO son los del MARCO del hueso: +Y = de la cabeza a la punta.
 struct W3dConstraintAxis { enum Enum { X = 0, Y = 1, Z = 2, NegX = 3, NegY = 4, NegZ = 5 }; };
 
 // ============================================================================
@@ -84,9 +84,7 @@ class W3dConstraint {
         bool         active;    // el "ojito" de la lista
 
         // ================================================================================
-        //  VER EN MODO EDICION (lo pidio el dueno, textual: "si el constraint tiene tildado
-        //  'ver en modo edicion' se ve en modo edicion. sino, dejame editarlo en su posicion,
-        //  rotacion, escala real porque sino se hace muy dificil").
+        //  VER EN MODO EDICION.
         //  Cuando esta APAGADO, el objeto que se esta editando dibuja y se edita con su
         //  transform REAL (la que muestra la pestania Objeto y la que va al .w3d): un arbol
         //  con billboard deja de perseguir a la camara mientras uno le mueve los vertices.
@@ -158,12 +156,12 @@ class W3dConstraint {
         Matrix4      inverse;
 
         // ================================================================================
-        //  LOS TIPOS NUEVOS (fase 2: todos los de Blender que tienen sentido aca + los de HUESO).
+        //  LOS TIPOS NUEVOS (constraints de objeto y de hueso).
         //  Los campos son PLANOS y compartidos entre tipos (un Copy Scale y un Limit Scale usan
         //  los mismos ejes): el panel los bindea por puntero (float*/bool*/int*) y una union o una
         //  subclase por tipo obligaria a re-armar la tarjeta cada vez que cambia el tipo. Pesan
         //  ~300 bytes por constraint, que no es nada al lado de un hueso.
-        //  Los DEFAULTS son los de Blender (el conversor de rigs mapea uno a uno); los que dependen
+        //  El conversor de rigs mapea los valores por defecto uno a uno; los que dependen
         //  del tipo los pone el ctor y los que dependen de si el dueno es un HUESO los pone
         //  W3dConstraintBoneDefaults.
         // ================================================================================
@@ -182,7 +180,7 @@ class W3dConstraint {
         int          trackAxis;          // W3dConstraintAxis del dueno que APUNTA (Floor: el eje del piso)
         int          upAxis;             // X/Y/Z: el eje del dueno que queda ARRIBA (Track To, Follow Path)
         int          lockAxis;           // X/Y/Z: Locked Track gira SOLO alrededor de este eje
-        bool         targetUp;           // Track To: "arriba" es el +Y del target y no el del mundo (Blender: Target Z)
+        bool         targetUp;           // Track To: "arriba" es el +Y del target y no el del mundo
         // ---- Stretch To ----
         float        restLength;         // largo de reposo; 0 = el del hueso (o la distancia del 1er frame en un objeto)
         float        bulge;              // cuanto engorda al encogerse (1 = conserva el volumen)
@@ -192,7 +190,7 @@ class W3dConstraint {
         bool         useMin[3], useMax[3];
         Vector3      vmin, vmax;
         // ---- Limit Distance ----
-        float        distance;           // 0 = la distancia del primer frame (como Blender)
+        float        distance;           // 0 = la distancia del primer frame
         int          distMode;           // 0 Inside, 1 Outside, 2 On Surface
         // ---- Maintain Volume ----
         float        volume;
@@ -213,7 +211,7 @@ class W3dConstraint {
         // ---- Follow Path / Clamp To (el target es una Curve) ----
         bool         fixedPosition;      // true: la posicion es offsetFactor (0..1); false: el frame / pathDuration
         float        offsetFactor;
-        float        pathOffset;         // en frames (se RESTA al frame, como Blender)
+        float        pathOffset;         // en frames (se RESTA al frame)
         float        pathDuration;       // frames que tarda en recorrer la curva entera
         bool         followCurve;        // ademas se orienta con la tangente (trackAxis = adelante, upAxis = arriba)
         int          clampAxis;          // Clamp To: 0 auto (el mas largo de la caja), 1 X, 2 Y, 3 Z
@@ -280,7 +278,7 @@ class W3dConstraint {
               noticeCycle(false) {
             inverse.Identity(); cacheT.Identity(); cacheP.Identity(); cacheTRest.Identity();
             for (int k = 0; k < 3; k++) { useMin[k] = false; useMax[k] = false; mapAxis[k] = k; }
-            // defaults que dependen del TIPO (los de Blender; ver arriba)
+            // defaults que dependen del TIPO
             switch (t) {
                 case W3dConstraintType::TrackTo:
                     // un OBJETO mira por su -Z con el +Y arriba (la convencion de camaras del motor,
@@ -332,7 +330,7 @@ class W3dConstraint {
         }
 };
 
-// defaults de Blender cuando el dueno es un HUESO (el marco del hueso tiene el +Y A LO LARGO del hueso):
+// valores por defecto para un constraint de hueso (el marco del hueso tiene el +Y A LO LARGO del hueso):
 // Track To / Damped / Locked apuntan con el +Y; Track To deja el +Z arriba. Lo llaman el Add del panel
 // y el lector del .w3d ANTES de leer las claves (una clave ausente = este default).
 inline void W3dConstraintBoneDefaults(W3dConstraint* c) {
@@ -415,8 +413,8 @@ struct W3dConsCtx {
         toWorld.Identity(); fromWorld.Identity(); targetObjM.Identity(); }
 };
 // aplica UN constraint (cualquier tipo salvo Billboard e IK) a ctx.owner.M, mezclando por la influencia.
-// false = no hizo nada (sin target, sin ejes, ...). No toca nada fuera de ctx (salvo el restLength /
-// distance automaticos, que se fijan en la primera evaluacion como en Blender).
+// false = no hizo nada (sin target, sin ejes...). No toca nada fuera de ctx (salvo el restLength /
+// distance automaticos, que se fijan en la primera evaluacion).
 bool W3dConsApply(W3dConstraint* c, W3dConsCtx& ctx);
 // el constraint necesita un TARGET para hacer algo?
 bool W3dConsNeedsTarget(int type);

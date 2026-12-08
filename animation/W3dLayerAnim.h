@@ -3,7 +3,7 @@
 #include <string>
 
 // ============================================================================
-//  UNA CAPA DEL MIX (estilo Maya/Unity): un clip que suena a la vez que otros, con su influencia y su modo.
+//  UNA CAPA DEL MIX: un clip que suena a la vez que otros, con su influencia y su modo.
 //  El armature muestra la MEZCLA de sus capas visibles, en orden (la primera es la base):
 //    Mezclar (0): la pose va hacia la de la capa en 'influencia' (lerp / slerp por hueso)
 //    Sumar   (1): se le SUMA lo que la capa se aparta del reposo (una capa aditiva: respirar, apuntar...)

@@ -302,8 +302,7 @@ static bool ReduceBackground(int W, int H, int passes, std::vector<unsigned char
     return false;
 #endif
 }
-// LA IRRADIANCIA DEL FONDO 360: la luz difusa que le llega a una superficie segun hacia donde mira, como el ambiente de
-// Blender o la "ambient probe" de Unity. Se PRECALCULA una vez por imagen: los armonicos esfericos de orden 2 (9
+// LA IRRADIANCIA DEL FONDO 360: la luz difusa que le llega a una superficie segun hacia donde mira,  Se PRECALCULA una vez por imagen: los armonicos esfericos de orden 2 (9
 // coeficientes por color; Ramamoorthi y Hanrahan, 2001) sobre una grilla de 128 x 64 de la imagen (cada punto pesado por
 // su angulo solido), evaluados en una imagen chica equirectangular de 64 x 32 (la que lee el shader para la luz difusa y
 // los reflejos rugosos). 'prom' es el promedio: el ambiente de lo que no tiene luz por pixel (pipeline fijo, el N95)

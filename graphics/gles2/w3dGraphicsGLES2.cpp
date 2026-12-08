@@ -20,6 +20,7 @@
 //  wireframe por glPolygonMode.
 // ============================================================================
 #include "w3dGraphics.h"
+#include "graphics/w3dTexture.h"
 #include "graphics/w3dBackend.h"   // el namespace propio del backend (varios en un ejecutable)
 #include "w3dlog.h"
 #include "math/Matrix4.h"
@@ -743,7 +744,7 @@ static const char* FS =
 // la luz que queda en la sombra: de toda (1) al COLOR de la sombra, por la intensidad. 'piso' = lo que queda de la luz
 // sobre la luz HORNEADA (la indirecta tambien esta en la textura: un 25% aunque la sombra sea negra)
 "vec3 ShadowF(float s,float floor){ return mix(vec3(1.0),floor+(1.0-floor)*uShadowColor.rgb,uShadowQ.x*(1.0-s)); }\n"
-// LA SOMBRA DE LO QUE SE MUEVE SOBRE LA LUZ HORNEADA (como el "Shadowmask" de Unity): L es la luz de la textura horneada
+// LA SOMBRA DE LO QUE SE MUEVE SOBRE LA LUZ HORNEADA: L es la luz de la textura horneada
 // en el texel y 'a' su MASCARA DEL SOL (el alfa: que fraccion de L es la directa del sol). La sombra le saca solo esa
 // parte (tenida por el color, por la intensidad): queda la luz del ambiente y de los rebotes, la misma que hay en la
 // sombra horneada, y donde las dos se tocan no hay costura ni se oscurece dos veces. Sin mascara (un horneado de antes)
@@ -897,7 +898,7 @@ W3D_FINITE_LIGHT_GLSL
 "  if(uLightOn==1){\n"
 "    W3D_HIGHP vec3 N=normalize(vNe); W3D_HIGHP vec3 eye=vPe;\n"
 // EL NORMAL MAP: la normal de la textura (tangente) llevada al espacio del ojo con la base que sale de las derivadas de la
-// posicion y de la UV en la pantalla (sin tangentes por vertice). Como en Blender: verde para arriba (OpenGL)
+// posicion y de la UV en la pantalla (sin tangentes por vertice).: verde para arriba (OpenGL)
 "#ifdef W3D_MAPS\n"
 "    if(uMapOn.x>0.5){ vec3 tn=texture2D(uMapN,vT).xyz*2.0-1.0;\n"
 "      W3D_HIGHP vec3 dp1=dFdx(eye); W3D_HIGHP vec3 dp2=dFdy(eye); vec2 du1=dFdx(vT); vec2 du2=dFdy(vT);\n"
@@ -951,7 +952,7 @@ W3D_FINITE_LIGHT_GLSL
 "    vec3 f0B=mix(vec3(mp.z),md.rgb,mp.x);\n"
 "    vec3 colB=f0B+(vec3(1.0)-f0B)*borderF;\n"
 "    float kd=pbr?(1.0-mp.x):1.0;\n"
-// EL AMBIENTE PBR es la LUZ DEL FONDO (EscenaRender: BackgroundAmbient) sobre el color difuso, como en Blender: el color
+// EL AMBIENTE PBR es la LUZ DEL FONDO (EscenaRender: BackgroundAmbient) sobre el color difuso: el color
 // del fondo, o la irradiancia del 360 en la direccion de la normal por su factor (el alfa del ambiente). Sin PBR sigue el
 // ambiente del material por el global (el pipeline fijo)
 "    vec3 ambPbr=uAmbGlobal.rgb;\n"
@@ -1146,7 +1147,7 @@ W3D_FINITE_LIGHT_GLSL
 "  vec3 colBase=col.rgb;\n"
 // EL BRILLO Y EL REFLEJO SE SUMAN EN LINEAL (la luz se suma en lineal; la pantalla es sRGB): raiz(base^2 + brillo) -
 // base es lo que suman en pantalla. Sobre algo claro casi no cambia; sobre algo OSCURO se ve: el 4% de reflejo de un ojo
-// negro sumado en sRGB era negro ("ojos muertos", pedido del duenio, 2026-11-27), en lineal es un reflejo como en EEVEE.
+// negro sumado en sRGB era negro ("ojos muertos"), en lineal es un reflejo como en EEVEE.
 // (gamma 2: barato y sin pow en mediump)
 "  brightnessPbr=max(sqrt(colBase*colBase+brightnessPbr)-colBase,0.0);\n"
 "  col.rgb=min(col.rgb+brightnessPbr,1.0);\n"
@@ -2275,6 +2276,7 @@ static GLint FilterMin(unsigned int id, bool linear){
     return linear ? GL_LINEAR : GL_NEAREST;
 }
 void TexFilter(bool linear){
+    linear = linear && !TexUsesNearest(boundTex);
     const GLint mn = FilterMin(boundTex,linear), mg = linear?GL_LINEAR:GL_NEAREST;
     if(byDraw){ std::map<unsigned,TexParamGL>::iterator it = texParamGL.find(boundTex);
         if(it != texParamGL.end() && it->second.minF==mn && it->second.magF==mg) return;
@@ -2305,6 +2307,7 @@ void MixTextures(unsigned int idB, float k, bool filtered, bool repeat, int mode
     // 5: LAS SOMBRAS + LA INDIRECTA HORNEADAS (TexLayer::shadowmask): la usa la luz por pixel (ver el FS). Con un programa
     // por draw (las GPU chicas) no entra en las constantes del programa: el material queda con su luz de tiempo real
     if(mode==5 && byDraw){ MixTexturesOff(); return; }
+    filtered = filtered && !TexUsesNearest(idB);
     mixOn=true; mixTex=idB; mixK=k; texMixMode=mode;
     texParamGL.erase(idB);   // (sus parametros se ponen aca, sin el cache)
     W3D_GLC(glActiveTexture(GL_TEXTURE1));
@@ -2813,10 +2816,10 @@ void PrevPointer3f(const float* p){ prevPtr = p; }
 
 // ============================================================================
 //  SHADERS ESCRITOS (el "Shader personalizado" de los materiales; objects/WrittenShader.h). El usuario escribe solo
-//  Fragment() (y Vertex() si quiere); aca va lo de este backend: el PROLOGO (las entradas w3d_*, la precision) y el
+//  Fragment (y Vertex si quiere); aca va lo de este backend: el PROLOGO (las entradas w3d_*, la precision) y el
 //  main. Es GLSL ES 1.00: lo compila el driver de GLES 2.0 / WebGL, el GL 2.1 de la PC (con #version 120) y la capa de
 //  Vulkan (graphics/vulkan/w3dVkGL.cpp lo pasa a SPIR-V). Un backend futuro que no hable GLSL ES pondria SU prologo y su traduccion;
-//  el archivo del usuario no cambia.
+//  el archivo local no cambia.
 // ============================================================================
 static const char* VS_ESC_PRE =
 "uniform mat4 w3d_mvp; uniform mat4 w3d_mv; uniform mat3 w3d_nmat; uniform float w3d_time;\n"

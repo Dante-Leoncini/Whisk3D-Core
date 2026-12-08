@@ -409,8 +409,7 @@ void NewActiveVertexAnimation(Mesh* mesh, VertexAnimation* anim);
 //      de +-10, y al reabrir esa deformacion ERA el modelo), y
 //    - las claves de sharp/seam (que viven en el espacio de REPOSO) no
 //      resolvian contra las posiciones POSADAS -> el escritor las daba por
-//      perdidas y NO ESCRIBIA NI UNA MARCA. Ese es, literal, el sintoma que
-//      reporto el dueno: marcar, animar, y perder las marcas.
+//      perdidas y NO ESCRIBIA NI UNA MARCA. Caso de regresion: marcar, animar, y perder las marcas.
 //  El camino viejo por GLB evaluaba el frame base antes de exportar; al
 //  conectar el .w3dm ese paso se perdio y nadie lo puso de vuelta.
 //

@@ -24,7 +24,7 @@ static void Line(std::vector<GLfloat>& v, float ax, float ay, float az, float bx
     v.push_back(bx); v.push_back(by); v.push_back(bz);
 }
 // CUANTAS LINEAS tiene un circulo. En una pantalla chica (el N95, la PSP, la 3DS, la Dreamcast) no se ve la diferencia
-// y son menos vertices para dibujar: la mitad. La cruz, el cuadrado y el cubo ya son lo minimo (pedido del duenio).
+// y son menos vertices para dibujar: la mitad. La cruz, el cuadrado y el cubo ya son lo minimo.
 #if defined(W3D_SYMBIAN) || defined(W3D_PSP) || defined(W3D_3DS) || defined(W3D_DREAMCAST)
 static const int kSegCircle = 16, kSegSphere = 12;   // (la esfera son tres circulos)
 #else
@@ -116,10 +116,10 @@ void Empty::ImageCorners(float* out) const {
     float hw, hh; ImageHalfSize(hw, hh);
     const float s = (drawingSize > 0.0f) ? drawingSize : 1.0f;
     hw /= s; hh /= s;   // (ToInternal escala)
-    // ACOSTADA en el plano X-Y del objeto, como el "Image Empty" de Blender: con rotacion (0, 0, 0) mira para arriba, y
+    // ACOSTADA en el plano X-Y del objeto,: con rotacion (0, 0, 0) mira para arriba, y
     // Add > Reference la crea girada 90 grados en X -parada, mirando a la vista de frente, derecha y sin espejar-.
-    // (Pedido del duenio, 2026-11-27: "a 0, 0, 0 de rotacion tendrian que estar como en 90 en X"; antes se dibujaba
-    // parada con el objeto sin girar.) El ARRIBA de la imagen va hacia -Y (ejes del panel): el giro de 90 en X lo lleva
+    // (antes se dibujaba
+    // parada con el objeto sin girar) El ARRIBA de la imagen va hacia -Y (ejes del panel): el giro de 90 en X lo lleva
     // a +Z, arriba
     static std::vector<GLfloat> v(12);
     const float q[12] = { -hw, hh, 0,   hw, hh, 0,   -hw, -hh, 0,   hw, -hh, 0 };

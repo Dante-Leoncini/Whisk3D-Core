@@ -39,7 +39,7 @@ class Mesh;   // la malla de edicion interna (miembro 'edicion', ver abajo)
 class Material; // el material de la geometria generada (tubo / cinta)
 
 // ============================================================================
-//  SPLINES (Bezier / poly): la curva AUTORADA con manijas, como las de Blender.
+//  SPLINES (Bezier / poly): la curva AUTORADA con manijas.
 //
 //  Una Curve puede ser de dos clases, y NUNCA las dos a la vez:
 //   - CURVA DE NODOS (la de siempre): 'splines' VACIO. Los nodos son 'vertex' (+ 'edges' si
@@ -50,8 +50,8 @@ class Material; // el material de la geometria generada (tubo / cinta)
 //     FindNearest, el modificador Oclusion, un constraint que sigue el camino- anda igual
 //     sobre una Bezier sin enterarse de que existen las manijas.
 //
-//  Las manijas son POSICIONES ABSOLUTAS (como handle_left/handle_right de Blender), en el
-//  mismo espacio local que el punto. Los tipos tambien son los de Blender: Free, Aligned
+//  Las manijas son POSICIONES ABSOLUTAS , en el
+//  mismo espacio local que el punto. Los tipos son Free, Aligned
 //  (las dos opuestas, cada una con su largo), Vector (apunta a 1/3 del vecino) y Auto (las
 //  calcula la curva: CalcHandles, con la MISMA cuenta que Blender para que una curva traida
 //  de alla no cambie de forma al editarla aca).
@@ -68,7 +68,7 @@ struct CurvePoint {
     unsigned char typeL, typeR;   // W3dHandle*
     unsigned char sel;        // W3dCurveSel* (Edit Mode)
     float radius;             // escala del perfil del bevel en este punto (1 = el bevelDepth tal cual)
-    float tilt;               // giro del perfil alrededor de la tangente, en RADIANES (como Blender)
+    float tilt;               // giro del perfil alrededor de la tangente, en RADIANES
     CurvePoint() : typeL(W3dHandleAuto), typeR(W3dHandleAuto), sel(0), radius(1.0f), tilt(0.0f) {}
 };
 
@@ -142,12 +142,11 @@ class Curve : public Object {
 
         // FOCO/ENCUADRE ('.' / Frame Selected): centro y radio del bounding de los NODOS.
         // Sin esto el encuadre usaba el origen del objeto (radio 0) y un riel de 1000
-        // unidades "se encuadraba" a la nada (queja del dueno: "funciona muy mal").
+        // unidades "se encuadraba" a la nada.
         Vector3 PointFocus() const W3D_OVERRIDE;
         float   FocusRadius() const W3D_OVERRIDE;
 
-        // ---- GRAFO DE RAMAS (pedido del dueno: "el riel puede tener ramificaciones... todos
-        // los path de crash en un solo objeto") -------------------------------------------
+        // ---- GRAFO DE RAMAS -------------------------------------------
         // aristas: pares de indices de nodo. VACIO = polilinea implicita 0-1-2-... (los .cap
         // de siempre). Con aristas, el path es un GRAFO: extrudir varias veces desde un nodo
         // crea ramas, borrar un nodo separa sub-paths. Una RAMA = componente conexa; el
@@ -205,11 +204,11 @@ class Curve : public Object {
         bool overrideSplineResolution; // al editar la resolución de la curva, manda sobre los valores importados
         float renderResolution;
         bool useRenderResolution; // apagado: el render final reutiliza la malla de la vista
-        // GEOMETRIA (como el Bevel / Extrude de Blender): un TUBO redondo de radio bevelDepth (los
+        // GEOMETRIA: un TUBO redondo de radio bevelDepth (los
         // cables), una CINTA de ancho 2*extrude, o las dos juntas (un tubo estirado). 0 y 0 = solo
         // la linea (un riel / un camino). Vale tambien para una curva de nodos.
         float bevelDepth;       // radio del tubo (0 = sin tubo)
-        float bevelResolution;  // lados del tubo = 4 + 2 * bevelResolution, como Blender (entero; 4 = 12 lados)
+        float bevelResolution;  // lados del tubo = 4 + 2 * bevelResolution,  (entero; 4 = 12 lados)
         float extrude;          // media altura de la cinta (0 = sin cinta)
         bool  fillCaps;         // tapas en las puntas de un tubo abierto
         Material* material;     // el de la geometria (NULL = el por defecto)
@@ -257,7 +256,7 @@ class Curve : public Object {
         int  SegmentCount(int s) const;   // tramos de la spline s (cerrada: uno mas)
         // el tramo 'seg' de la spline s en u = 0..1, EXACTO (no sale de la teselacion)
         bool EvalSegment(int s, int seg, float u, Vector3* point, Vector3* tangent) const;
-        // t = 0..1 sobre la spline s, repartido parejo POR TRAMO (como el parametro de Blender). En una
+        // t = 0..1 sobre la spline s, repartido parejo POR TRAMO. En una
         // curva de nodos, sobre la polilinea (s se ignora). tangent sale normalizada (puede ser NULL).
         bool Evaluate(float t, Vector3* point, Vector3* tangent, int s = 0) const;
         // largo de la teselacion: de la spline s, o de toda la curva (s < 0)

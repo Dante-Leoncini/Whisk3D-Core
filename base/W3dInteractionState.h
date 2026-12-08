@@ -7,9 +7,10 @@
 // el motor las declara y define; el editor las ESCRIBE segun el input, el Core las LEE
 // (seleccion, gizmos). Dialecto C++03 (compila con RVCT en Symbian).
 
-// modos del viewport (solo con una MALLA activa). Edit y los Paint
-// todavia no estan implementados: por ahora el selector solo cambia InteractionMode.
-enum { ObjectMode, EditMode, VertexPaint, WeightPaint, TexturePaint, PoseMode };
+enum { ObjectMode, EditMode, VertexPaint, WeightPaint, TexturePaint, PoseMode, SculptMode };
+inline bool W3dBrushMode(int mode) {
+    return mode == VertexPaint || mode == WeightPaint || mode == TexturePaint || mode == SculptMode;
+}
 // sub-estado del viewport: navegando, o en medio de un transform (G/R/S/extrude...).
 enum { editNavigation, EdgeMove, FaceMove, timelineMove, rotation, EditScale, translation };
 

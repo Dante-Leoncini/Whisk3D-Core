@@ -169,7 +169,7 @@ struct W3dBone2D {
     // ("suelto": true solo cuando esta apagado con padre -> los archivos viejos no cambian).
     bool  connected;
     bool  select;                 // seleccion en el editor UV (transitorio, no se guarda)
-    bool  selHead, selTail;       // seleccion POR PUNTA estilo Blender (transitorio; hueso entero = select + ambas)
+    bool  selHead, selTail;       // seleccion POR PUNTA (transitorio; hueso entero = select + ambas)
     W3dBone2D() : parent(-1), headU(0.5f), headV(0.5f), tailU(0.5f), tailV(0.3f),
                   poseTU(0.0f), poseTV(0.0f), poseRot(0.0f), poseSX(1.0f), poseSY(1.0f),
                   connected(true), select(false), selHead(false), selTail(false) {}
@@ -202,7 +202,7 @@ private: // no copiable (es dueno de punteros): la lista guarda Armature2D*
 // MODIFICADOR: concepto del EDITOR (definido en libs/Whisk3DCore/edit/Modifier.h). El core solo guarda una lista de
 // PUNTEROS (no conoce la clase ni la procesa; el editor la crea/gestiona y a futuro genera la malla de render).
 // pero la realidad es que no me termina de gustar esta logica y lo quiero cambiar... me gustaria que el Core quede lo mas simple y limpio posible
-// pero toda la logica de modificadores, capas, etc etc solo lo complico de mas al pedo.
+// pero toda la logica de modificadores, capas, etc etc solo lo complico de mas sin necesidad.
 class Modifier;
 struct InsetOptions;   // (main/edit/MeshEdit.h) las opciones de Inset Faces
 struct BevelOptions;   // (main/edit/MeshEdit.h) las opciones del Bevel
@@ -795,7 +795,7 @@ class Mesh : public Object {
 
         // el render uv[]/vertexColor[] se DERIVA de la capa ACTIVA (la llama el editor al
         // cambiar de capa activa o editar una capa)
-        void ApplyLayersToRender();
+        void ApplyLayersToRender(bool updateModifiers = true);
 
         // === Las DOS unicas puertas al render (las ops NO tocan vertex[]/faces3d a mano) ===
         // IN-PLACE rapido (mover verts / pintar): empuja posiciones del edit + capa activa,
@@ -1215,7 +1215,7 @@ class Mesh : public Object {
         // RemapVertexAnims para recalcular ese vert en CADA keyframe (que el corte SIGA la
         // animacion, no quede estatico). a==b = copia simple. La op de corte llena
         // vtxAnimRecipes (una por vert nuevo, desde vtxAnimRecipeBase) antes de GenerateRender.
-        // onlyUV (duplicar/extrude, pedido del dueno): la receta aplica SOLO a la capa UV
+        // onlyUV (duplicar/extrude): la receta aplica SOLO a la capa UV
         // (el vert nuevo COPIA el UV animado de su vert de ORIGEN en cada keyframe);
         // posiciones y normales quedan ESTATICAS en la pose actual (regla previa intacta:
         // lo duplicado/extruido no hereda la animacion de posiciones).
@@ -1577,8 +1577,7 @@ extern unsigned g_w3dPass;
 // que en su pantalla no se ve (la subdivision del visor, la luz por pixel de lo mate). El render final no cambia
 bool W3dSmallGPU();
 
-// LO OCULTO CON H (EditMesh: vertHid / edgeHid / faceHid) sigue oculto en Edit Mode y en los modos de PINTURA (pedido del
-// duenio, 2026-11-29: ocultar lo que estorba y pintar comodo). En Modo Objeto la malla se ve entera. En la pintura el OJO
+// LO OCULTO CON H (EditMesh: vertHid / edgeHid / faceHid) sigue oculto en Edit Mode y en los modos de PINTURA. En Modo Objeto la malla se ve entera. En la pintura el OJO
 // de la barra (g_w3dPaintShowHidden) lo muestra. true = esta malla AHORA se dibuja (y se pinta) sin lo oculto
 extern bool g_w3dPaintShowHidden;
 bool W3dMeshHidesHidden(const Mesh* m);

@@ -26,12 +26,12 @@ inline std::string W3dLuaOrder(std::string o) {
 class Object;
 
 // ============================================================================
-//  W3dScript — scripts LUA estilo Unity: cualquier objeto puede tener un .lua
+//  W3dScript — scripts LUA: cualquier objeto puede tener un .lua
 //  colgado. El interprete (Lua 5.4, C plano, bien liviano) vive en el Core:
 //  el juego final y el editor usan EXACTAMENTE el mismo runtime.
 //
 //  El .lua declara una tabla global `propiedades` con lo que quiere que el
-//  editor exponga (estilo Unity): referencias a objetos, desplegables de
+//  editor exponga: referencias a objetos, desplegables de
 //  opciones y VALORES editables por instancia (numero / bool / texto):
 //
 //      propiedades = {
@@ -41,11 +41,11 @@ class Object;
 //        agarrada   = false,                             -- valor bool
 //        etiqueta   = "x",                               -- valor de texto
 //      }
-//      function start() ... end            -- una vez, al dar PLAY
+//      function start ... end            -- una vez, al dar PLAY
 //      function update(dt) ... end      -- cada frame (dt en segundos)
 //
 //  El .lua lee lo configurado con object("pelota"), option("dificultad") y
-//  property("frame") (si la instancia no configuro nada, property() devuelve
+//  property("frame") (si la instancia no configuro nada, property devuelve
 //  el default declarado en la tabla).
 //
 //  Cada instancia corre en su PROPIO lua_State (aislada). El orden de
@@ -218,7 +218,7 @@ struct W3dScriptData {
 // crea UNA instancia por script del objeto (lee propiedades; false si fallo todo)
 bool W3dScriptLoad(Object* owner);
 // prende/apaga el script 'idx' con el juego andando (el ojo de la lista). Prenderlo por primera vez llama a su
-// start(), si todavia no corrio (como en Unity: Start corre la primera vez que el componente esta activo)
+// start, si todavia no corrio (Start corre la primera vez que el componente esta activo)
 void W3dScriptSetOff(Object* owner, int idx, bool off);
 // resuelve una referencia expuesta del script 'idx' (el editor busca por nombre)
 void W3dScriptResolveRef(Object* owner, int idx, const std::string& prop, Object* obj);
@@ -229,7 +229,7 @@ void W3dScriptResolveOption(Object* owner, int idx, const std::string& prop, con
 void W3dScriptResolveValue(Object* owner, int idx, const std::string& prop, const std::string& value);
 bool W3dScriptStart(Object* owner);              // llama start() de cada script
 bool W3dScriptUpdate(Object* owner, float dt);// llama update(dt) de cada uno
-// EVENTOS estilo Unity (hitbox, contactos de cuerpos rigidos): llama fn(objs..., nums...) en
+// EVENTOS (hitbox, contactos de cuerpos rigidos): llama fn(objs..., nums...) en
 // CADA script de 'duenio' que defina esa funcion global. Los objetos viajan como siempre
 // (lightuserdata; NULL = nil) y despues los numeros. Los eventos conocidos (alEntrar,
 // alQuedarse, alSalir, alTocar) se CACHEAN por instancia: un script que no define la funcion

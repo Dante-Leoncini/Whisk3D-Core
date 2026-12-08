@@ -21,14 +21,13 @@
 //
 //  Esta funcion es la UNICA puerta y es de SOLO LECTURA: ni el LOD ni el Culling
 //  escriben una variable del viewport para conseguir "la camara del juego". Es la
-//  regresion que reporto el dueno ("cuando aprieto play no quiero que me
-//  modifiques el paneo/zoom de la camara activa"): dar Play reseteaba la
+//  regresion de la vista durante la simulacion: dar Play reseteaba la
 //  inspeccion (camViewZoom/camViewPanX/Y) del viewport. Ahora Play no toca nada
 //  de la vista y la medida sale de aca.
 // ---------------------------------------------------------------------------
 // HERENCIA de la designacion: mientras se dibuja el SUBARBOL de un Culling con
 // onlyCameraActive, todo el que mida adentro (otro Culling, un LOD anidado) mide
-// desde la MISMA camara designada. Reporte del dueno: con la opcion puesta en el
+// desde la MISMA camara designada.: con la opcion puesta en el
 // Culling padre, los LOD de adentro seguian eligiendo hijo con la camara del
 // viewport que dibujaba -> "el culling de cada viewport es parcialmente
 // independiente". La opcion designa una camara para el RECORTE ENTERO de ese

@@ -7,7 +7,7 @@
 struct JVal;   // io/JsonW3d.h
 
 // ============================================================================
-//  LightProbe — LA SONDA DE LUZ (como las "Light Probes" de Unity o el "Irradiance Volume" de Blender). Una CAJA con una
+//  LightProbe — LA SONDA DE LUZ. Una CAJA con una
 //  GRILLA de puntos: al HORNEAR, el trazado de rayos mira desde cada punto en todas las direcciones y guarda la luz que
 //  le llega -la del fondo y la que REBOTA en lo que hay alrededor (la luz INDIRECTA)- como armonicos esfericos de
 //  orden 2: 9 colores por punto, la misma cuenta que la luz del fondo 360 (SceneRender.cpp). La luz DIRECTA de las

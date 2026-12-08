@@ -209,7 +209,7 @@ void W3dMaterialApplyDecal(Material* m, bool on, float units) {
         m->lighting    = false;   // la sombra no se ilumina
     } else {
         // se deshace SOLO la receta. La transparencia se deja como esta: puede ser un
-        // alpha comun que el usuario quiere conservar, y adivinarlo seria peor.
+        // alpha comun que debe conservarse.
         m->depth_write = true;
         m->depth_bias  = 0.0f;
         m->order_pass  = 0;

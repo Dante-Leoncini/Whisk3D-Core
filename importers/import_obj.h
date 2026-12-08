@@ -113,7 +113,7 @@ void LoadPendingTextures();
 // vacia la cola entera de una (para el export: la textura tiene que estar cargada YA)
 void LoadAllPendingTextures();
 // cuantas quedan sin decodificar. El PLAY del juego no arranca con esto > 0
-// (reporte del dueno: "no se puede dar play hasta que carguen todas las texturas").
+// .
 int  PendingTextures();
 // tira la cola SIN cargar (cierre de proyecto: apunta a materiales que se van). Tambien las DORMIDAS.
 void ForgetPendingTextures();

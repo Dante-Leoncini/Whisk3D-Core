@@ -1,11 +1,9 @@
 // ============================================================================
 //  Whisk3DCore (engine) — CACHE DE TEXTURAS POR RUTA, con refcount
 //
-//  Reporte del dueno (2026-08): "las texturas las estas cargando multiples
-//  veces [...] tenes que guardar el path de una textura y si esa textura ya se
-//  cargo, ya se cargo! no la cargues en memoria multiples veces".
 //
-//  Era literal: TODOS los caminos que veian un `map_Kd` hacian `new Texture()`
+//
+//  Era literal: TODOS los caminos que veian un `map_Kd` hacian `new Texture`
 //  + LoadTexture sin mirar si esa ruta ya estaba cargada (import_obj.cpp:155 en
 //  la cola diferida, import_obj.cpp:858 en los sprites animados, el dialogo de
 //  "Load Texture"...). Un escenario partido en N trozos que comparten el mismo
@@ -25,7 +23,7 @@
 //
 //  POR QUE HAY REFCOUNT Y NO SOLO UN MAPA: sin contar referencias no se puede
 //  LIBERAR. Y liberar es la mitad del pedido ("que libere de verdad al
-//  descargar la escena"): RestartScene() no tocaba `Textures` ni una vez, o
+//  descargar la escena"): RestartScene no tocaba `Textures` ni una vez, o
 //  sea que abrir un proyecto tras otro fugaba TODAS las texturas del anterior
 //  (GPU incluida) para el resto de la vida del proceso.
 // ============================================================================

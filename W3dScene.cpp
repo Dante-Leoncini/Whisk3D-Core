@@ -375,7 +375,7 @@ int W3dNewPalette(const std::string& name, int baseIdx) {
     if (ps.size() >= 8) return -1;
     Palette pa;
     // antes RECHAZABA el nombre tomado (return -1). Ahora SUFIJA, como todo el resto
-    // del editor (pedido del dueno: "ponele el .001 si queres repetirlo").
+    // del editor.
     pa.name = W3dPaletteFreeName(name, -1);
     ps.push_back(pa);
     ps.back().colors.reserve(32);                  // punteros estables (ver arriba)

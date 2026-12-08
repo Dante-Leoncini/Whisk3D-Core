@@ -1026,7 +1026,7 @@ void Mesh::ApplyMaterial(Material* mat, bool withLight, bool solid, bool offsetE
     gfx::ShadingPerPixel(PerPixelEf(mat));   // (solo vale con shaders y con la luz prendida)
     // LAS SOMBRAS EN TIEMPO REAL, si la malla las recibe: con la luz de tiempo real, la del sol no llega donde algo la
     // tapa (1); con la luz HORNEADA entera, la sombra de lo que SE MUEVE oscurece el color (2: la de lo estatico ya esta
-    // en la textura horneada, como el "Subtractive" de Unity). Sin luz (un material "sin luz"), nada
+    // en la textura horneada). Sin luz (un material "sin luz"), nada
     // SOBRE LA HORNEADA la sombra va sobre la LUZ de la textura horneada (Shadowmask: ver TexLayer::maskSun): en esta
     // pasada si esa textura va en la unidad 1 (3); si llega en su propia pasada de capa, ahi (RenderObject) y aca nada
     if (gShadowObject) {
@@ -1069,7 +1069,7 @@ void Mesh::ApplyMaterial(Material* mat, bool withLight, bool solid, bool offsetE
     // W3dMaterialIsLight en Materials.h). No puede tapar nada, asi que su z solo
     // sirve para hacer dano: una chispa aditiva dibujada temprano en el arbol le
     // robaba el z-test a todo lo que viniera DESPUES y mas lejos, y dejaba un
-    // AGUJERO rectangular con la forma del quad (reporte del dueno, con captura;
+    // AGUJERO rectangular con la forma del quad (con captura;
     // prueba por pixeles en tools/pruebas/prueba_particulas_z.w3s). Es la MISMA
     // regla que ya cumple el pase diferido de particulas: translucido = z-test SI,
     // z-write NO. `depth_write` del material queda intacto (round-trip del .w3d).
@@ -1080,8 +1080,7 @@ void Mesh::ApplyMaterial(Material* mat, bool withLight, bool solid, bool offsetE
     // adelante. El offset del EDIT MODE (rellenos un toque atras) sigue valiendo si el
     // material no pide el suyo.
     // FUNCION DE PROFUNDIDAD DE LA CALCOMANIA: LEQUAL, no LESS.
-    // Reporte del dueno: "la sombra del personaje se pierde por z-fighting pese al
-    // material decal". Una sombra apoyada en el piso es COPLANAR con el: con
+    // Una sombra apoyada en el piso es COPLANAR con el: con
     // GL_LESS, todo pixel cuya profundidad salga EXACTAMENTE igual a la del piso
     // (lo normal cuando el blob y el terreno comparten plano, y cada vez mas
     // probable cuanto mas inclinada esta la superficie) NO pasa el test, y la
@@ -1159,7 +1158,7 @@ void (*g_meshOverlayHook)(Mesh*) = NULL;
 
 // WEIGHT PAINT: arma weightPaintColor (RGBA por vertice de render) desde un peso DENSO por
 // render-vert. La rampa es AZUL(0) -> amarillo(0.5) -> red(1). El cero es azul (no negro): negro
-// se confundia con el fondo/piso oscuro. Azul = "sin peso" es la convencion de Blender.
+// se confundia con el fondo/piso oscuro. Azul = "sin peso" indica ausencia de peso.
 // La comparten las dos entradas (3D por control-point / UV por corner): la unica diferencia entre
 // ellas es DE DONDE sale 'rvW', asi que el color se ve igual en los dos viewports.
 void Mesh::WeightColorFromRenderVert(const std::vector<float>& rvW) {
@@ -1608,8 +1607,7 @@ void Mesh::UploadGenVBO() {
 // ===========================================================================
 //  PASE DIFERIDO DE CALCOMANIAS (sombras sueltas)
 //
-//  Reporte del dueno: "la sombra del personaje se pierde por z-fighting pese al
-//  material decal", sobre terreno inclinado y sobre los troncos.
+//  sobre terreno inclinado y sobre los troncos.
 //
 //  El sesgo y la funcion de profundidad arreglan la sombra COPLANAR con la
 //  superficie que la recibe (ver ApplyMaterial), pero no alcanzan cuando la
@@ -1637,8 +1635,7 @@ void Mesh::UploadGenVBO() {
 //  ---------------------------------------------------------------------------
 //  PASE DIFERIDO DE LUCES (la mitad hermana: mallas ADITIVAS/SUSTRACTIVAS)
 //
-//  Reporte del dueno, con captura: "primero dibuja las particulas con alpha
-//  (bien) pero luego dibuja a [la mascara] atras y entonces queda un agujero".
+//
 //  Las "particulas" de ese efecto NO son el objeto Particulas: son una malla de
 //  quads con material ADITIVO que el script mueve, y que vive ARRIBA en el
 //  arbol; la mascara translucida a la que envuelven se declara MILES de lineas
@@ -1791,8 +1788,7 @@ void W3dDecalsDrawPending() {
     // DE ESTENCIL con la silueta del agua, y que ademas juegan con DepthRange y
     // ColorMask para estampar profundidad. Si alguno de esos estados llegara
     // prendido hasta aca, TODAS las sombras del nivel saldrian recortadas contra el
-    // borde del pozo de agua -- que es exactamente el sintoma que reporto el dueno
-    // ("la sombra del personaje sigue recortada"). Hoy el Mirror los deja balanceados,
+    // borde de la region de reflejo. Hoy el Mirror los deja balanceados,
     // pero "hoy queda balanceado" no es una garantia: el flush AFIRMA su estado en
     // vez de confiar en el de otro. Son cuatro llamadas por frame.
     gfx::StencilTurnOff();          // sin mascara: la sombra no vive adentro de ningun espejo
@@ -2219,8 +2215,7 @@ static void IndirectLightVertices(Mesh* m, const Material* mat, const GLfloat* p
     }
 }
 
-// LA MALLA QUE SE PINTA se ve CON SU TEXTURA aunque la vista este en Solido o en Alambre (pedido del duenio: "dibujo y no
-// veo los cambios"). En Solido, como la Vista Material (la misma luz de frente); en Alambre, sin luz (los colores tal
+// LA MALLA QUE SE PINTA se ve CON SU TEXTURA aunque la vista este en Solido o en Alambre. En Solido, como la Vista Material (la misma luz de frente); en Alambre, sin luz (los colores tal
 // cual, como el editor UV). Lo demas de la escena sigue en el modo de la vista. Los flags globales vuelven al salir
 struct PaintedMeshView {
     bool on, solid, wire;
@@ -2566,7 +2561,7 @@ void Mesh::RenderObject() {
 
         // la malla GENERADA por los modificadores (el espejo, el array...) se dibuja en los tres pases: la de Normal con SUS
         // normales (genNormals) y su color por vertice armado sobre SUS vertices. Antes Normal usaba siempre la BASE y el
-        // espejo no se veia en esa vista (pedido del duenio, 2026-11-27). posBuf = skinVertex si hay esqueleto -> los 3
+        // espejo no se veia en esa vista. posBuf = skinVertex si hay esqueleto -> los 3
         // pases muestran la malla DEFORMADA por la pose, no el bind.
         const bool useGen = (genValid && genVertex && genFaces) && (passWhite || genNormals);
         gfx::VertexPointer3f(0, useGen ? genVertex : posBuf);
@@ -2751,7 +2746,8 @@ void Mesh::RenderObject() {
         // glBufferData por cambio de sector que vivia aca era exactamente el
         // anti-patron del stall del tiler MBX (re-especificar un buffer que el tiler
         // todavia lee del frame anterior).
-        const bool usePvs = (!useGen && !editActive && pvsFaces &&
+        const bool liveSculpt = InteractionMode == SculptMode && this == ActiveObj;
+        const bool usePvs = (!useGen && !editActive && !liveSculpt && pvsFaces &&
                              pvsGroups.size() == materialsGroup.size());
         // EDIT MODE CON CARAS OCULTAS (H, EditMesh::Hide): las caras que se ven, por mesh part (los indices de la jaula)
         // (y en la PINTURA con el ojo cerrado: W3dMeshHidesHidden)
@@ -2760,7 +2756,7 @@ void Mesh::RenderObject() {
         bool drawVBO = false;
         unsigned int vboIdxInUse = 0;   // el IBO del dibujo en curso (el propio o el del recurso)
         vboUVInUse = 0;
-        if (gfx::VBOSupported() && !useGen && !weightPaintOn && !vertexPaintOn && !editActive && !anyFancy && faces && facesSize >= 3) {
+        if (gfx::VBOSupported() && !useGen && !weightPaintOn && !vertexPaintOn && !editActive && !liveSculpt && !anyFancy && faces && facesSize >= 3) {
             // LA MALLA COMO RECURSO (MeshResource.h): las capas que siguen compartidas se dibujan
             // desde los VBO del RECURSO (subidos UNA vez para todos sus objetos). Una pose de
             // skinning (posBuf = skinVertex) es de ESTA instancia: esas capas van por los propios.

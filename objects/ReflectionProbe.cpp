@@ -97,7 +97,7 @@ void ReflectionProbeEdges(const ReflectionProbe* s, float out[72]) {
 }
 
 // LA ESFERA DE MUESTRA (la sonda seleccionada): un ESPEJO en el centro de la captura con la imagen de la sonda, como
-// la de Unity: se ve lo que se horneo (o lo que esta viendo la de tiempo real) tal como lo refleja un metal liso. El
+// se ve lo que se horneo (o lo que esta viendo la de tiempo real) tal como lo refleja un metal liso. El
 // reflejo se calcula por esquina en la CPU (la vista en cada vertice, reflejada en la normal y llevada al MUNDO), asi
 // anda igual con shaders y en el pipeline fijo
 extern float g_w3dEyeToWorld[9];   // (EscenaRender: la vista de este pase, ojo -> mundo)

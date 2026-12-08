@@ -3,11 +3,10 @@
 #include "objects/Objects.h"
 
 // COMO SE DIBUJA un Vacio. Es SOLO la vista: no cambia el objeto, ni su transformacion, ni a sus hijos.
-// (Pedido del duenio, 2026-11-09: "se puede cambiar la forma a cruz, cuadrado, circulo o esfera con 3 lineas... esto
-// solo es como se ve".) Los numeros viajan en el .w3d ("forma"): no cambiar el orden.
-// IMAGEN (al final, 2026-11-27): la REFERENCIA para modelar encima (Add > Reference, como el "Image Empty" de Blender).
+// Los numeros viajan en el .w3d ("forma"): no cambiar el orden.
+// IMAGEN (al final, 2026-11-27): la REFERENCIA para modelar encima (Add > Reference).
 // No es una malla (no va a "Mallas 3D" de la biblioteca ni al render): una imagen con su proporcion, acostada en el X-Y
-// del objeto (como Blender: Add > Reference la crea girada 90 en X, parada mirando al frente), que se ve en TODOS los
+// del objeto (Add > Reference la crea girada 90 en X, parada mirando al frente), que se ve en TODOS los
 // modos de vista -tambien en alambre, para calcar encima-
 enum { EmptyCross = 0, EmptySquare, EmptyCircle, EmptySphere, EmptyCube, EmptyImage, EmptyShapes };   // (los nuevos, al final)
 

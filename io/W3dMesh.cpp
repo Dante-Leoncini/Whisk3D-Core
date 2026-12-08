@@ -463,7 +463,7 @@ void W3dMeshMarksValid(const Mesh* m, const W3dMeshPoints& P, const std::set<std
     // sharp/seam viven en el espacio de REPOSO. Con la malla POSADA por una vertex
     // anim, 'mapP' se armo con las posiciones DE LA POSE y NINGUNA clave resuelve
     // -> el escritor las daba TODAS por perdidas y el archivo salia sin UNA SOLA
-    // marca. Ese es, literal, el sintoma que reporto el dueno: marcar, mover el
+    // marca. Caso de regresion: marcar, mover el
     // playhead, guardar. Aca el mapa de busqueda se rearma con las posiciones del
     // KEYFRAME BASE; rvToPoint (render-vert -> punto) NO depende de la pose, asi que
     // los indices que se escriben son exactamente los mismos.

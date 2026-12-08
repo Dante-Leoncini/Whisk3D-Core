@@ -32,7 +32,7 @@ Light::Light(Object* parent, float x, float y, float z)
     intensity = 1.0f;
     distance = 0.0f;
     rtRadius = 0.2f; rtRays = 0.0f;            // trazado de rayos: una lampara chica (penumbra suave al prender el trazado), rayos = el global
-    area = false; areaShape = W3D_AREA_SQUARE; areaSizeX = 1.0f; areaSizeY = 1.0f;   // (la de area: un cuadrado de 1 m, como en Blender)
+    area = false; areaShape = W3D_AREA_SQUARE; areaSizeX = 1.0f; areaSizeY = 1.0f;   // (la de area: un cuadrado de 1 m)
 }
 
 // Método Create
@@ -116,7 +116,7 @@ void W3dLightAreaAsSpot(const Light* l, float sx, float sy, float att[3]) {
     att[1] = 0.0f;
     att[2] = 1.0f;
 }
-// la ESCALA del objeto en X e Y (la de area se agranda con ella, como en Blender)
+// la ESCALA del objeto en X e Y (la de area se agranda con ella)
 static void AreaScale(Light* l, float& sx, float& sy) {
     Matrix4 W; l->GetWorldMatrix(W);
     sx = sqrtf(W.m[0] * W.m[0] + W.m[1] * W.m[1] + W.m[2] * W.m[2]);

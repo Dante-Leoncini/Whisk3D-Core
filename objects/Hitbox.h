@@ -6,17 +6,17 @@
 struct JVal;   // io/JsonW3d.h
 
 // ============================================================================
-//  Hitbox — CAJA DE DETECCION (trigger estilo Unity). No empuja nada: avisa a
+//  Hitbox — CAJA DE DETECCION (trigger). No empuja nada: avisa a
 //  los scripts cuando algo le entra, se queda adentro o sale (alEntrar /
 //  alQuedarse / alSalir). El motor y las reglas estan en el Core
 //  (libs/Whisk3DCore/physics/W3dHitbox.h); aca vive lo del objeto de escena:
 //
-//    activo          false = no participa (tampoco sus pares: salen)
-//    tam[3]          ancho X, alto Y, largo Z en espacio LOCAL (la escala de
+//    activo false = no participa (tampoco sus pares: salen)
+//    tam[3] ancho X, alto Y, largo Z en espacio LOCAL (la escala de
 //                    mundo se aplica: un hitbox hijo de un objeto escalado crece)
-//    centro[3]       centro de la caja respecto del origen del objeto
-//    etiqueta        lo que ven los filtros de los otros hitbox ("jugador")
-//    filtro          solo reacciona a otros con esa etiqueta ("" = todos)
+//    centro[3] centro de la caja respecto del origen del objeto
+//    etiqueta lo que ven los filtros de los otros hitbox ("jugador")
+//    filtro solo reacciona a otros con esa etiqueta ("" = todos)
 //    detectBodies tambien contra los cuerpos rigidos (Add > Physics)
 //
 //  Se dibuja como caja de ALAMBRE: verde activo, gris inactivo, AMARILLA si en

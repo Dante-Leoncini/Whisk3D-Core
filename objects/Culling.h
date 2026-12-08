@@ -49,8 +49,7 @@ extern int g_cullVisibleChildren;
 // Devuelve la Camera ACTIVA de la escena si hay que medir desde el JUEGO (el objeto
 // lo pidio con onlyCameraActive, O el juego esta corriendo), y NULL si hay que medir
 // desde la vista QUE DIBUJA (g_renderCam*).
-// IMPORTANTE: esto NO ESCRIBE NADA del viewport. Reporte del dueno: "cuando aprieto
-// play no quiero que me modifiques el paneo/zoom de la camara activa" -- para que
+// IMPORTANTE: esto NO ESCRIBE NADA del viewport. -- para que
 // jugando se midiera desde la camara del juego se habia terminado tocando la vista
 // del viewport; ahora LOD y Culling la piden aca y el viewport queda intacto.
 class Camera;
@@ -95,12 +94,11 @@ public:
     //               alguno de sus clusters esta en esa fila (AND de bitsets), y despues pasa por el frustum
     //               de siempre. Sin dato / camara en solido: frustum. Los hijos que no estan en el dato se
     //               dibujan siempre (objetos dinamicos).
-    // (El viejo "Triangulo" SE FUE de este objeto -pedido del dueno-: el contenedor
-    //  muestra/oculta OBJETOS hijos, estilo Unity. El PVS por triangulo es asunto del
+    // (El viejo "Triangulo" SE FUE de este objeto: el contenedor
+    //  muestra/oculta OBJETOS hijos. El PVS por triangulo es asunto del
     //  modificador "Oclusion" (CullingTri) de cada malla; un .w3d viejo con
     //  metodo:"triangulo" cae a Frustum solo, via CullingMethodFrom.)
-    //   Riel      = oclusion de OBJETOS por nodo de riel, estilo NSD de PS1 (pedido del
-    //               dueno): el dato precalculado dice que HIJOS se ven desde cada nodo del
+    //   Riel      = oclusion de objetos por nodo de riel. el dato precalculado dice que HIJOS se ven desde cada nodo del
     //               recorrido, y el render usa una LISTA CACHEADA (listRender) en vez de
     //               recorrer los hijos uno por uno. Cero calculo por frame: nearest de
     //               camara -> celda -> lista, todo dato.
@@ -109,11 +107,7 @@ public:
 
     // INTERRUPTOR del recorte (checkbox "Active" del panel de propiedades).
     // Apagado, el objeto dibuja TODOS sus hijos: no se recorta ni por frustum ni
-    // por distancia. Pedido del dueno, textual: "el objeto culling dame la opcion
-    // de desactivarlo con un checkbox, mi idea es que desde la camara activa del
-    // editor hacer zoom y poder activarlo y desactivarlo y poder ver como los
-    // triangulos que quedan fuera de la camara 4:3 desaparecen ... y al desactivar
-    // el culling poder volver a ver tooodo el escenario".
+    // por distancia.
     // Es un flag de RENDER: no toca el arbol, ni la seleccion, ni el guardado de
     // los hijos, asi que se puede prender/apagar en vivo durante una demo.
     bool  active;           // default true (los .w3d viejos no lo traen)

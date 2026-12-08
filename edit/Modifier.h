@@ -6,6 +6,7 @@
 #include "objects/VisSet.h" // metodo "celdas" del Culling por triangulo (dato .w3dvis)
 
 class Object; // el target del Mirror puede ser CUALQUIER objeto de la escena (su world matrix define el plano)
+class Texture;
 
 // ============================================================================
 //  MODIFICADOR — concepto del EDITOR (Whisk3D), NO del core (Whisk3DCore).
@@ -18,7 +19,36 @@ class Object; // el target del Mirror puede ser CUALQUIER objeto de la escena (s
 struct ModifierType {
     // AL FINAL a proposito (los ids viejos no se mueven): CullingTri = culling de la malla
     // POR TRIANGULO, sector a sector, con datos PRECALCULADOS (PVS estilo PS1). Ver abajo.
-    enum Enum { Screw = 0, Mirror, Array, SubdivisionSurface, Boolean, Armature, CullingTri, Scatter, Decimate };
+    enum Enum { Screw = 0, Mirror, Array, SubdivisionSurface, Boolean, Armature, CullingTri, Scatter, Decimate, Wireframe, Displace };
+};
+
+struct DisplaceOptions {
+    enum Coordinates { Local, UV };
+    enum Direction { Normal, X, Y, Z };
+    std::string texture, group;
+    int coordinates, direction;
+    float strength, midlevel;
+    bool invertGroup;
+    DisplaceOptions() : coordinates(Local), direction(Normal), strength(0.1f), midlevel(0.5f), invertGroup(false) {}
+};
+
+struct DisplaceImage {
+    Texture* source;
+    std::string path;
+    std::vector<unsigned char> heightmap;
+    int width, height;
+    unsigned textureId;
+    DisplaceImage() : source(NULL), width(0), height(0), textureId(0) {}
+    DisplaceImage(const DisplaceImage& other);
+    DisplaceImage& operator=(const DisplaceImage& other);
+    ~DisplaceImage();
+};
+
+struct WireframeOptions {
+    float thickness, offset;
+    bool boundary, replace, even, relative;
+    WireframeOptions() : thickness(0.15f), offset(0.0f),
+        boundary(false), replace(true), even(true), relative(false) {}
 };
 
 struct DecimateOptions {
@@ -91,7 +121,7 @@ class Modifier {
 
         // --- MIRROR (por ahora solo este modificador tiene params; cuando haya mas -> subclases) ---
         bool  axisX, axisY, axisZ; // ejes a espejar (default X). El espejo es secuencial: X, luego Y sobre el
-                                // resultado, luego Z (como Blender).
+                                // resultado, luego Z.
         Object* target;         // NULL = espejo desde el ORIGEN del objeto; si no, desde el origen del TARGET
                                 // (su posicion + ROTACION en el mundo definen el plano; la escala no importa).
         bool  merge;            // "soldar" (visual) los verts que tocan el plano: los snapea al plano + alinea
@@ -107,6 +137,9 @@ class Modifier {
         bool  subSimple;        // false = Catmull-Clark (suaviza), true = Simple (subdivide sin mover verts)
         DecimateOptions decimate;
         int decimateFaces; // conteo evaluado, solo para la interfaz
+        WireframeOptions wireframe;
+        DisplaceOptions displace;
+        DisplaceImage displaceImage;
 
         // --- SCREW --- barre el perfil (aristas) alrededor de un eje. steps como float (PropFloat entero).
         float screwAngle;       // grados que gira del primero al ultimo (default 360)
@@ -225,7 +258,7 @@ class Modifier {
         // sigue el riel solo). OFF = desde la vista del viewport activo: volas libre por el
         // escenario y ves aparecer/desaparecer lo que el dato dice (demo A/B en vivo).
         bool onlyCameraActive;
-        // RAMAS del path habilitadas para el nodo-mas-cercano (pedido del dueno: un path puede
+        // RAMAS del path habilitadas para el nodo-mas-cercano (un path puede
         // tener ramificaciones -nivel principal, bonus- y "la rama principal no sirve con el
         // objeto de bonus"). Indice = rama (componente conexa del path); VACIO = todas.
         std::vector<char> branchesOn;
@@ -260,6 +293,8 @@ class Modifier {
         virtual ~Modifier() {}
 };
 
+const std::string& W3dDisplaceTexturePath(const Modifier& mod);
+
 // nombre por defecto de cada tipo (para la lista + el menu "Add")
 inline const char* ModifierTypeName(int t) {
     switch (t) {
@@ -269,9 +304,11 @@ inline const char* ModifierTypeName(int t) {
         case ModifierType::SubdivisionSurface: return "Subdivision Surface";
         case ModifierType::Boolean:            return "Boolean";
         case ModifierType::Armature:           return "Armature";
-        case ModifierType::CullingTri:         return "Occlusion";   // culling POR TRIANGULO con dato precalculado (el buen nombre, pedido del dueno)
+        case ModifierType::CullingTri:         return "Occlusion";   // culling POR TRIANGULO con dato precalculado (el buen nombre)
         case ModifierType::Scatter:            return "Scatter";
         case ModifierType::Decimate:           return "Decimate";
+        case ModifierType::Wireframe:          return "Wireframe";
+        case ModifierType::Displace:           return "Displace";
     }
     return "Modifier";
 }

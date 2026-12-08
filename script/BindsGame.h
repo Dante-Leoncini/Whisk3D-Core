@@ -149,10 +149,7 @@ void BindsGameResetPointers(void);
 // ============================================================================
 //  LOS CONTROLES CONECTADOS — EL REGISTRO COMPARTIDO (HOTPLUG).
 //
-//  Pedido del dueno, textual: "me gustaria que cuando conecte por usb el control
-//  de ps4 o de xbox diga 'se detecto un nuevo control' con un mensaje/popup que
-//  ya tiene el sistema y desde consola. y mensaje de error de 'se desconecto un
-//  control'". Antes habia que CERRAR el editor, enchufar y volver a abrir: el
+//  Antes habia que CERRAR el editor, enchufar y volver a abrir: el
 //  mando se buscaba UNA sola vez, al arrancar (SDL_GameControllerOpen(0)).
 //
 //  Este registro es la parte que NO sabe de SDL: la lista de lo que hay
@@ -161,7 +158,7 @@ void BindsGameResetPointers(void);
 //  W3dControlAdd/W3dControlRemove y ESTAS avisan por el sistema de
 //  notificaciones + la consola, iguales en los dos lados.
 //
-//  Preparado para lua: los binds `controls()` y `control(n)` ya salen de aca
+//  Preparado para lua: los binds `controls` y `control(n)` ya salen de aca
 //  (cuantos hay, como se llama cada uno y de que tipo es), asi que un script
 //  puede pausar al desconectarse un mando sin tocar C++.
 // ============================================================================

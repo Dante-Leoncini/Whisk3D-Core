@@ -7,18 +7,26 @@
 #include "edit/BooleanMod.h"    // el CSG del modificador Boolean (BSP sobre poligonos)
 #include "edit/ScatterMod.h"    // el modificador Scatter (copias de otros objetos sobre la malla)
 #include "edit/Decimate.h"
+#include "edit/Wireframe.h"
 #include "io/W3dMeshBin.h"      // W3dMeshBinIndices (el index buffer canonico del .w3db) + materializar la edicion
 #include "objects/MeshResource.h" // la malla como recurso: las puertas al render anotan la malla editada
 #include "objects/Materials.h"
+#include "objects/Textures.h"
 #include "animation/SkeletalAnimation.h" // SkinMesh (Apply del modificador Armature: hornear la pose)
 #include "animation/Animation.h"         // CurrentFrame
 #include "animation/VertexAnimation.h"   // RemapVertexAnims: remapear la vertex anim al editar la topologia
 #include "base/W3dHost.h"      // el deshacer (Undo*) y los destinos de rename: los pone el anfitrion
+#include "base/W3dInteractionState.h"
 #include "objects/Armature.h"   // rename de vertex group: arrastrar el hueso homonimo del rig
 #include "animation/Armature2DAnimation.h" // rename de UV group: arrastrar el hueso 2D homonimo
 #include "W3dNames.h"          // LA regla de nombres unicos (compartida)
 #include "W3dNotice.h"         // avisos con nombres SIN desbordar (declara Notificar; ver W3dNotice.h)
 #include "w3dGraphics.h"
+#include "w3dTexture.h"
+#ifndef W3D_NO_EDITOR
+#include "io/EditedTexture.h"
+#include "io/TextureModifiers.h"
+#endif
 #include "render/RenderOptions.h"
 #include "io/JsonW3d.h"         // parser del sidecar <modelo>.pvs.json (modificador Culling/PVS)
 #include "w3dFilesystem.h"      // ReadFileBytes: el sidecar puede ser una ENTRADA del .w3d v4
@@ -34,6 +42,9 @@
 #include <vector>
 
 namespace gfx = w3dEngine;
+
+void W3dBuildSculptNormalGroups(Mesh& mesh, std::vector<int>& groups);
+static void WriteCornerGroupNormals(Mesh& mesh, const std::vector<int>& groups, std::vector<Vector3>& sums);
 
 // ============================================================================
 //  Logica de EDICION de la malla (Edit Mode) — movido de Mesh.cpp (Fase A del
@@ -64,7 +75,7 @@ void Mesh::RefreshRender() {
     if (edit) UninstantiateData(W3DMD_POS);  // COW: PushPositions escribe vertex[] (MeshData.h)
     if (edit) { edit->PushPositions();    // posiciones (autoritativas en el edit) -> render
                 edit->RefreshOverlay(); } // lineas/puntos del overlay desde pos[]
-    ApplyLayersToRender();                // uv/color de la capa activa -> render
+    ApplyLayersToRender(false);           // uv/color de la capa activa -> render
     chromeUVValid = false;                // se movieron verts -> recalcular el reflejo equirect
     if (!modifiers.empty()) GenerateMeshModified(); // preview de modificadores en tiempo real al mover verts
 }
@@ -74,7 +85,7 @@ void Mesh::RefreshRender() {
 // noEditable: escenario cerrado a edicion (sin posRep/edges) -> NUNCA construir el
 // cage (cubre todos los llamadores: render, undo, weight paint, tests).
 // lo OCULTO de cada malla mientras su jaula no existe (una op que cambia la geometria la rearma): por serial (no se
-// recicla), por POSICION. NO se vacia al salir de Edit Mode (pedido del duenio, 2026-11-29): en Modo Objeto la malla se
+// recicla), por POSICION. NO se vacia al salir de Edit Mode: en Modo Objeto la malla se
 // ve entera (W3dMeshHidesHidden), pero al volver a Edit Mode -o a pintar- lo oculto sigue oculto
 static std::map<unsigned, EditSelSnap>& EditHiddenMemory() { static std::map<unsigned, EditSelSnap> m; return m; }
 // la memoria al dia con la jaula (se oculto / se mostro / se deshizo): lo oculto de ahora, o nada
@@ -241,8 +252,7 @@ void Mesh::DeleteSelectionEdit(int deleteType, bool noRests) {
         }
     }
     #undef SELG
-    // BORRAR ARISTAS tambien se lleva las aristas SUELTAS elegidas (pedido del duenio, 2026-11-27: "selecciono una
-    // arista, borrar arista y no se borra"): antes solo borraba las caras que la usaban y una arista suelta quedaba.
+    // BORRAR ARISTAS tambien se lleva las aristas SUELTAS elegidas: antes solo borraba las caras que la usaban y una arista suelta quedaba.
     // Elegida = en modo arista, la de la seleccion; en modo vertice, la de los dos extremos elegidos
     std::set<std::pair<int,int> > selEdgeReps;
     if (deleteType == SelEdge) {
@@ -505,7 +515,7 @@ void MergeVertsEdit(Mesh* m, int mode, float dist, const Vector3& cursorLocal) {
     std::vector<int> nLoose;
     for (size_t le=0; le+1 < m->looseEdges.size(); le+=2){ int a=m->looseEdges[le], b=m->looseEdges[le+1];
         if (a<0||a>=nV||b<0||b>=nV) continue; if (MID(a)==MID(b)) continue; nLoose.push_back(a); nLoose.push_back(b); }
-    // los lados de una cara pellizcada que ninguna cara que queda tiene: aristas sueltas (como en Blender: la cara se va,
+    // los lados de una cara pellizcada que ninguna cara que queda tiene: aristas sueltas (la cara se va,
     // sus aristas quedan)
     if (!pinchedEdges.empty()) {
         std::set<std::pair<int,int> > alive;
@@ -1089,11 +1099,45 @@ static void EditActiveByPos(Mesh* m, const std::vector<Vector3>& P) {
     if (found >= 0) { ne->activeIdx = found; ne->Recolor(); }
 }
 
+static Vector3 MeshFaceArea(const GLfloat* vertices, const std::vector<int>& ring) {
+    Vector3 area(0, 0, 0);
+    if (ring.size() < 3) return area;
+    const GLfloat* first = &vertices[ring[0] * 3];
+    for (size_t i = 1; i + 1 < ring.size(); ++i) {
+        const GLfloat* a = &vertices[ring[i] * 3];
+        const GLfloat* b = &vertices[ring[i + 1] * 3];
+        const Vector3 u(a[0] - first[0], a[1] - first[1], a[2] - first[2]);
+        const Vector3 v(b[0] - first[0], b[1] - first[1], b[2] - first[2]);
+        area += Vector3(u.y*v.z - u.z*v.y, u.z*v.x - u.x*v.z, u.x*v.y - u.y*v.x);
+    }
+    return area;
+}
+
+// Solo hay una extrusión modal activa. Los índices corresponden a las caras lógicas
+// y se conservan al reconstruir el render de la tapa.
+struct ExtrudeShell {
+    Vector3 area;
+    std::vector<int> base, moved;
+    ExtrudeShell() : area(0, 0, 0) {}
+};
+static std::vector<ExtrudeShell> gExtrudeShells;
+static unsigned int gExtrudeShellOwner = 0;
+
+static void ExactFacesSelected(const EditMesh& e, std::vector<char>& selected, std::vector<char>* visible = NULL) {
+    for (size_t f = 0; f < e.faceSrc.size(); ++f) {
+        const int src = e.faceSrc[f];
+        if (src < 0 || src >= (int)selected.size() || e.Hidden(SelFace, (int)f)) continue;
+        if (visible) (*visible)[src] = 1;
+        if (e.faceSel[f]) selected[src] = 1;
+    }
+}
+
 bool Mesh::ExtrudeEdit(Vector3& outDirLocal, bool& outConstrain) {
     UninstantiateData(W3DMD_ALL);  // COW: la op de edicion muta la geometria (MeshData.h)
     EnsureEdit();
     if (!edit || !vertex || vertexSize <= 0) return false;
-    UndoCaptureMeshGeo(this); // Ctrl+Z: snapshot pre-extrude (cubre la topologia + el move)
+    gExtrudeShells.clear();
+    gExtrudeShellOwner = serial;
     extrudeFreeFaces.clear();
     PopulateLayers(); // asegura las capas (las paredes nuevas agregan corners a TODAS)
     EditMesh* e = edit;
@@ -1108,7 +1152,8 @@ bool Mesh::ExtrudeEdit(Vector3& outDirLocal, bool& outConstrain) {
 
     // ---- segun el modo: capReps (a duplicar), interiorReps (caras: a mover) + datos ----
     std::vector<char> selFace(faces3d.size(), 0);
-    std::vector<char> looseFace(faces3d.size(), 0);    // caras de un pedazo SUELTO: la original queda de fondo (ver abajo)
+    std::vector<int> looseFace(faces3d.size(), -1);
+    std::map<std::pair<int,int>,int> boundaryFace;
     std::set<int> capReps, interiorReps;
     std::vector<std::pair<int,int> > selEdgesDir;        // edge mode: (ra,rb) dirigido
     std::set<std::pair<int,int> > selEdgesSet;           // edge mode: undirected
@@ -1121,12 +1166,13 @@ bool Mesh::ExtrudeEdit(Vector3& outDirLocal, bool& outConstrain) {
     // de la UI): en modo vertice, seleccionar los verts de una cara extruye la CARA; 2
     // verts de una arista extruyen la ARISTA; verts sueltos extruyen VERTICE.
     int mode;
+    if (selModeUI == SelFace) ExactFacesSelected(*e, selFace);
     int nSelF = 0;
     for (size_t f = 0; f < faces3d.size(); f++) {
         const std::vector<int>& idx = faces3d[f].idx;
         if (idx.size() < 3) continue;
-        bool all = true;
-        for (size_t c = 0; c < idx.size(); c++) { int gi=idx[c]; if (gi<0||gi>=nV||!XSELG(gi)) { all=false; break; } }
+        bool all = selModeUI != SelFace || selFace[f];
+        for (size_t c = 0; c < idx.size() && all; c++) { int gi=idx[c]; if (gi<0||gi>=nV||!XSELG(gi)) all=false; }
         if (all) { selFace[f]=1; nSelF++; }
     }
     if (nSelF > 0) {
@@ -1138,6 +1184,7 @@ bool Mesh::ExtrudeEdit(Vector3& outDirLocal, bool& outConstrain) {
                 int lo=ra<rb?ra:rb, hi=ra<rb?rb:ra; std::pair<int,int> key(lo,hi);
                 if (edgeCount.find(key)==edgeCount.end()){ edgeCount[key]=0; edgeDir[key]=std::make_pair(ra,rb); edgeMat[key]=faces3d[f].mat; edgeSmooth[key]=faces3d[f].smooth; }
                 edgeCount[key]++;
+                boundaryFace[key] = (int)f;
             }
         }
         std::set<int> regionReps;
@@ -1147,10 +1194,18 @@ bool Mesh::ExtrudeEdit(Vector3& outDirLocal, bool& outConstrain) {
         }
         for (std::map<std::pair<int,int>,int>::iterator it=edgeCount.begin(); it!=edgeCount.end(); ++it)
             if (it->second == 1) { capReps.insert(it->first.first); capReps.insert(it->first.second); }
+        for (size_t f = 0; f < faces3d.size(); ++f) {
+            if (selFace[f]) continue;
+            const std::vector<int>& ring = faces3d[f].idx;
+            for (size_t c = 0; c < ring.size(); ++c) {
+                const int rep = XREP(ring[c]);
+                if (regionReps.count(rep)) capReps.insert(rep);
+            }
+        }
         for (std::set<int>::iterator it=regionReps.begin(); it!=regionReps.end(); ++it)
             if (!capReps.count(*it)) interiorReps.insert(*it);
 
-        // ---- PEDAZOS SUELTOS (pedido del duenio, 2026-11-09): un plano suelto extruido tiene que quedar CERRADO, como
+        // ---- PEDAZOS SUELTOS: un plano suelto extruido tiene que quedar CERRADO, como
         // una caja. La cara original se va solo si el pedazo esta PEGADO a otras caras (la de arriba de un cubo: si
         // quedara, seria una cara escondida adentro). Si ninguna arista del borde del pedazo toca una cara NO elegida,
         // la original QUEDA, dada vuelta (es el fondo), y la tapa sale entera de vertices nuevos. Un pedazo sin borde
@@ -1195,15 +1250,20 @@ bool Mesh::ExtrudeEdit(Vector3& outDirLocal, bool& outConstrain) {
                     if (useTotal[key] > 1) stuck[piece[f]] = 1;            // la usa tambien una cara NO elegida
                 }
             }
+            std::vector<int> shell(nPed, -1);
             for (size_t f = 0; f < faces3d.size(); f++) {
                 if (!selFace[f] || !withBorder[piece[f]] || stuck[piece[f]]) continue;
-                looseFace[f] = 1;
+                int& id = shell[piece[f]];
+                if (id < 0) { id = (int)gExtrudeShells.size(); gExtrudeShells.push_back(ExtrudeShell()); }
+                looseFace[f] = id;
+                gExtrudeShells[id].area += MeshFaceArea(vertex, faces3d[f].idx);
                 // TODOS sus vertices van a la tapa (tambien los de adentro): el fondo se queda con los originales, quietos
                 const std::vector<int>& idx = faces3d[f].idx;
                 for (size_t c = 0; c < idx.size(); c++) { int r = XREP(idx[c]); capReps.insert(r); interiorReps.erase(r); }
             }
         }
     } else {
+        if (selModeUI == SelFace) return false;
         // material (mesh part) de cada arista de la malla, buscando la cara que la contiene: las paredes
         // del extrude de aristas lo heredan (asi conservan el color de la cara de la que salen).
         for (size_t f = 0; f < faces3d.size(); f++) {
@@ -1226,8 +1286,7 @@ bool Mesh::ExtrudeEdit(Vector3& outDirLocal, bool& outConstrain) {
             mode = SelEdge;
             // EL SENTIDO de cada quad nuevo: el CONTRARIO al de la cara vecina sobre esa arista, asi el quad sigue el
             // mismo orden (la misma cara para afuera) que lo que ya estaba. Antes salia del orden de 'edges' (al azar):
-            // extruir dos vertices dejaba la cara mirando para un lado o para el otro ("re inconsistente el extrude",
-            // pedido del duenio, 2026-11-27). Una arista SUELTA no tiene vecina: su quad se orienta hacia la vista al
+            // extruir dos vertices dejaba la cara mirando para un lado o para el otro ("re inconsistente el extrude"). Una arista SUELTA no tiene vecina: su quad se orienta hacia la vista al
             // confirmar el movimiento (extrudeFreeFaces)
             std::map<std::pair<int,int>,int> dirInFace;   // arista dirigida (como la recorre una cara) -> cuantas
             for (size_t f = 0; f < faces3d.size(); f++) {
@@ -1276,6 +1335,7 @@ bool Mesh::ExtrudeEdit(Vector3& outDirLocal, bool& outConstrain) {
     // el offset chico de separacion.
     outConstrain = (mode == SelFace);
     outDirLocal = nrm;
+    UndoCaptureMeshGeo(this); // geometría anterior y desplazamiento, en un solo paso
 
     // ---- crecer arrays: +1 vert por rep de la TAPA (offset eps), mover interiores ----
     const float eps = 1.5e-4f; // apenas > umbral posRep (1e-4) -> la tapa es un rep distinto pero casi coincidente,
@@ -1298,7 +1358,7 @@ bool Mesh::ExtrudeEdit(Vector3& outDirLocal, bool& outConstrain) {
     // ANIM UV DE LA TAPA (consistente con duplicar, ver DuplicateSelectionEdit): cada vert
     // nuevo del extrude deja una RECETA onlyUV con su vert de ORIGEN -> hereda el canal UV
     // animado del origen en todos los keyframes (posiciones/normales ESTATICAS, regla previa).
-    // El dueno pidio "cara o vertice" duplicados; extrude se suma por consistencia: el mapeo
+    // duplicados; extrude se suma por consistencia: el mapeo
     // de origen ya existe (newOf) y el vert nuevo nace con el UV vivo del origen igual.
     vtxAnimRecipes.clear(); vtxAnimRecipeBase = nV;
     std::map<int,int> newOf; int wi = nV;
@@ -1344,6 +1404,7 @@ bool Mesh::ExtrudeEdit(Vector3& outDirLocal, bool& outConstrain) {
         for (size_t f=0;f<faces3d.size();f++){ const std::vector<int>& ix=faces3d[f].idx;
             for (size_t c=0;c<ix.size();c++){ int r=XREP(ix[c]); if (r>=0&&r<nV&&vertCorner[r]<0) vertCorner[r]=Lc; Lc++; } } }
     std::vector<MeshFace> nf3d;
+    std::vector<char> capFaces;
     for (size_t f = 0; f < faces3d.size(); f++) {
         const std::vector<int>& idx = faces3d[f].idx;
         std::vector<int> ring;
@@ -1351,6 +1412,8 @@ bool Mesh::ExtrudeEdit(Vector3& outDirLocal, bool& outConstrain) {
             for (size_t c = 0; c < idx.size(); c++) { int gi=idx[c]; int r=XREP(gi); ring.push_back(capReps.count(r)? newOf[r] : gi); }
         } else ring = idx; // resto: sin tocar
         if (ring.size() < 3) continue;
+        if (looseFace[f] >= 0) gExtrudeShells[looseFace[f]].moved.push_back((int)nf3d.size());
+        capFaces.push_back(selFace[f]);
         MeshFace mf; mf.idx = ring; mf.mat = faces3d[f].mat; mf.smooth = faces3d[f].smooth; nf3d.push_back(mf); // conserva mesh part + shading
     }
     if (mode == SelFace) { // PAREDES en el contorno: quad [b_new,a_new,a_old,b_old]
@@ -1363,21 +1426,22 @@ bool Mesh::ExtrudeEdit(Vector3& outDirLocal, bool& outConstrain) {
             if (EdgeInPlaneMirror(this, ra, rb)) continue;
             std::map<int,int>::iterator na=newOf.find(ra), nb=newOf.find(rb);
             if (na==newOf.end()||nb==newOf.end()) continue;
+            const int shell = looseFace[boundaryFace[it->first]];
+            if (shell >= 0) gExtrudeShells[shell].moved.push_back((int)nf3d.size());
             std::vector<int> w; w.push_back(nb->second); w.push_back(na->second); w.push_back(ra); w.push_back(rb);
             MeshFace mf; mf.idx=w; mf.mat=edgeMat[it->first]; mf.smooth=edgeSmooth[it->first]; nf3d.push_back(mf); // la pared hereda mesh part + shading de la cara del contorno
             // la pared hereda uv/color de los verts que conecta (b_new/b_old<-rb, a_new/a_old<-ra)
             AddCornerLayers(this,vertCorner[rb]); AddCornerLayers(this,vertCorner[ra]);
             AddCornerLayers(this,vertCorner[ra]); AddCornerLayers(this,vertCorner[rb]);
         }
-        // el FONDO de los pedazos sueltos: la cara original con sus vertices de siempre, dada vuelta (mira para el lado
-        // contrario de la tapa). Hereda las capas (uv/color) de sus propias esquinas, en el orden invertido.
+        // El fondo mantiene la orientación original hasta confirmar un desplazamiento.
         { int Lc = 0;
           for (size_t f = 0; f < faces3d.size(); f++) {
               const std::vector<int>& idx = faces3d[f].idx; const int m = (int)idx.size();
-              if (looseFace[f] && m >= 3) {
-                  std::vector<int> w; for (int c = m - 1; c >= 0; c--) w.push_back(idx[c]);
-                  MeshFace mf; mf.idx = w; mf.mat = faces3d[f].mat; mf.smooth = faces3d[f].smooth; nf3d.push_back(mf);
-                  for (int c = m - 1; c >= 0; c--) AddCornerLayers(this, Lc + c);
+              if (looseFace[f] >= 0 && m >= 3) {
+                  gExtrudeShells[looseFace[f]].base.push_back((int)nf3d.size());
+                  nf3d.push_back(faces3d[f]);
+                  for (int c = 0; c < m; ++c) AddCornerLayers(this, Lc + c);
               }
               Lc += m;   // (la misma cuenta que vertCorner: todas las esquinas de faces3d, en orden)
           } }
@@ -1405,8 +1469,7 @@ bool Mesh::ExtrudeEdit(Vector3& outDirLocal, bool& outConstrain) {
     // la seleccion de la TAPA se restaura POR POSICION: GenerateRender re-numera los verts
     // (la tapa repuntada cae en una cara temprana -> su indice viejo deja de servir).
     std::vector<Vector3> posCap = CapturePosSel(isCap);
-    // LO EXTRUIDO PASA A SER EL ACTIVO (pedido del duenio, 2026-11-27: "lo que extrui tendria que ser el nuevo vertice
-    // activo"): las posiciones de la TAPA del elemento activo -su vertice nuevo, o el interior movido-, para encontrarlo
+    // LO EXTRUIDO PASA A SER EL ACTIVO: las posiciones de la TAPA del elemento activo -su vertice nuevo, o el interior movido-, para encontrarlo
     // despues del rearmado (que re-numera todo)
     std::vector<Vector3> activeCapPos;
     {
@@ -1429,8 +1492,15 @@ bool Mesh::ExtrudeEdit(Vector3& outDirLocal, bool& outConstrain) {
             activeCapPos.push_back(Vector3(vertex[cg*3], vertex[cg*3+1], vertex[cg*3+2]));
         }
     }
-    GenerateRender();                 // re-merge + render (re-triangula + materialsGroup + ComputeBorders + loose)
+    GenerateRender(false);            // conserva las normales de origen hasta que haya desplazamiento
     RebuildEditSelByPos(posCap); // deja seleccionada la TAPA
+    if (selModeUI == SelFace && edit) {
+        for (size_t f = 0; f < edit->faceSrc.size(); ++f) {
+            const int src = edit->faceSrc[f];
+            edit->faceSel[f] = src >= 0 && src < (int)capFaces.size() && capFaces[src];
+        }
+        edit->Recolor();
+    }
     EditActiveByPos(this, activeCapPos);   // (sin activo y con un solo elemento extruido: ese)
     return true;
 }
@@ -1807,7 +1877,7 @@ bool Mesh::DuplicateSelectionEdit() {
         if(tNor){nNor[gi*3]=normals[gi*3];nNor[gi*3+1]=normals[gi*3+1];nNor[gi*3+2]=normals[gi*3+2];}else{nNor[gi*3]=0;nNor[gi*3+1]=127;nNor[gi*3+2]=0;}
         if(tUV){nUV[gi*2]=uv[gi*2];nUV[gi*2+1]=uv[gi*2+1];}else{nUV[gi*2]=0;nUV[gi*2+1]=0;}
         if(tCol){for(int q=0;q<4;q++)nCol[gi*4+q]=vertexColor[gi*4+q];}else{for(int q=0;q<4;q++)nCol[gi*4+q]=255;} }
-    // ANIM UV DEL DUPLICADO (pedido del dueno): cada vert copiado deja una RECETA onlyUV con
+    // ANIM UV DEL DUPLICADO: cada vert copiado deja una RECETA onlyUV con
     // su vert de ORIGEN -> RemapVertexAnims le copia el canal UV del origen en TODOS los
     // keyframes de todas las vertex anims (la capa VertexFrame::uvs; los frames sin capa uv
     // se respetan). Las POSICIONES del duplicado siguen ESTATICAS (regla previa intacta:
@@ -2089,8 +2159,7 @@ bool Mesh::CreateFaceEdit(const float* eyeLocal, const float* fwdLocal, bool ort
         std::vector<int> vertCorner(nV, -1); int Lc=0;
         for (size_t f=0;f<faces3d.size();f++){ const std::vector<int>& ix=faces3d[f].idx;
             for (size_t c=0;c<ix.size();c++){ if (ix[c]>=0&&ix[c]<nV&&vertCorner[ix[c]]<0) vertCorner[ix[c]]=Lc; Lc++; } }
-        // HACIA DONDE MIRA LA CARA NUEVA (el orden de sus vertices): hacia la VISTA, que es la que la queres ver (pedido del
-        // duenio: "apreto F y se crea para el otro lado y tengo que hacer Ctrl+N"). Antes salia del orden en que se
+        // HACIA DONDE MIRA LA CARA NUEVA (el orden de sus vertices): hacia la vista. Antes salia del orden en que se
         // eligieron los vertices (o del signo de un producto cruz cualquiera) y la mitad de las veces miraba para atras.
         // Si la cara queda DE CANTO a la vista (no se sabe de que lado se la mira), sigue a sus VECINAS: una arista que
         // comparte con otra cara va recorrida al reves que en esa (las dos mirando para el mismo lado)
@@ -2370,7 +2439,7 @@ bool Mesh::LoopCutEdit(int startEditEdge, int numCuts, float factor, bool correc
     std::vector<GLfloat> vp(vertex, vertex+nV*3);
     // parametros de corte s_j: los cortes mantienen su separacion pareja y se DESLIZAN
     // rigido con el factor (no se estiran). factor 0 = parejo; +1/-1 = el grupo se corre
-    // hasta que el corte del extremo toca el borde (Blender). s_j = (j+1+factor)/(n+1).
+    // hasta que el corte del extremo toca el borde. s_j = (j+1+factor)/(n+1).
     std::vector<float> sj(numCuts);
     for (int j=0;j<numCuts;j++){ float s=(float)(j+1+factor)/(float)(numCuts+1);
         if (s<0.0f) s=0.0f; if (s>1.0f) s=1.0f; sj[j]=s; }
@@ -2501,12 +2570,10 @@ bool Mesh::LoopCutEdit(int startEditEdge, int numCuts, float factor, bool correc
 }
 
 // =====================================================================================================================
-//  EL CUCHILLO (K). Pedido del duenio, 2026-11-27: "apretar K y con el mouse pasar por la geometria; si enganchas un
-//  vertice, un cuadrado como el snap; sino, desde el medio de una cara; ir haciendo click: corta, divide y va creando
-//  vertices". Codigo propio. Cada TRAMO del corte (dos puntos seguidos) arma un PLANO con el ojo: lo que se ve de la
+//  EL CUCHILLO (K). Codigo propio. Cada TRAMO del corte (dos puntos seguidos) arma un PLANO con el ojo: lo que se ve de la
 //  linea en la pantalla. Donde ese plano cruza una arista dentro del tramo (y a la vista, salvo "a traves") nace un
 //  vertice; la cara que el corte atraviesa de lado a lado se parte en dos, y lo que queda colgando adentro de una cara
-//  (empezar o terminar en el medio) queda como arista SUELTA, como el "wire" de Blender. Todo en el espacio LOCAL de la
+//  (empezar o terminar en el medio) queda como arista SUELTA. Todo en el espacio LOCAL de la
 //  malla: su matriz es afin y conserva los planos y el orden a lo largo de un rayo
 // =====================================================================================================================
 namespace {
@@ -2980,7 +3047,7 @@ bool Mesh::KnifeCutEdit(const std::vector<KnifePoint>& pts, const Vector3& eye, 
                     split = true;
                 } else if (adjacent) split = true;   // (va por un lado que ya existe)
             }
-            if (!split)   // SUELTO: aristas sueltas (como el "wire" de Blender)
+            if (!split)   // SUELTO: aristas sueltas
                 for (size_t y = 0; y + 1 < ch.size(); y++) { looseEdges.push_back(nodes[(size_t)ch[y]].g); looseEdges.push_back(nodes[(size_t)ch[y + 1]].g); }
         }
         for (size_t x = 0; x < polys.size(); x++) {
@@ -3002,58 +3069,166 @@ bool Mesh::KnifeCutEdit(const std::vector<KnifePoint>& pts, const Vector3& eye, 
     return true;
 }
 
-// RECALCULATE NORMALS (menu Face): re-orienta el WINDING de las caras para que las
-// normales miren coherentemente para AFUERA, usando como referencia el centro
-// geometrico de la malla (heuristica: la normal de una cara deberia apuntar desde el
-// centro hacia la cara). 'inside'=true las deja para ADENTRO (la tilde del panel redo).
-// Opera sobre las caras SELECCIONADAS; si no hay ninguna, sobre TODAS. Arregla las
-// caras invisibles (normal al reves) sin tocar la geometria (solo el orden de los verts).
+static void ReverseMeshFaces(Mesh* mesh, const std::vector<char>& flip) {
+    int offset = 0;
+    for (size_t f = 0; f < mesh->faces3d.size(); ++f) {
+        std::vector<int>& ring = mesh->faces3d[f].idx;
+        if (flip[f]) {
+            std::reverse(ring.begin(), ring.end());
+            ReverseCornerLayers(mesh, offset, (int)ring.size());
+        }
+        offset += (int)ring.size();
+    }
+}
+
+bool W3dFinishFaceExtrude(Mesh* mesh, const Vector3& delta) {
+    if (mesh->serial != gExtrudeShellOwner || gExtrudeShells.empty()) return false;
+    std::vector<ExtrudeShell> shells;
+    shells.swap(gExtrudeShells);
+    if (delta.Dot(delta) == 0.0f) return false;
+    std::vector<char> flip(mesh->faces3d.size(), 0);
+    bool changed = false;
+    for (size_t i = 0; i < shells.size(); ++i) {
+        const ExtrudeShell& shell = shells[i];
+        // El signo del volumen barrido decide qué lado del sólido es el exterior.
+        const float sweep = shell.area.Dot(delta);
+        if (fabsf(sweep) <= 1e-6f * shell.area.Length() * delta.Length()) continue;
+        const std::vector<int>& faces = sweep > 0.0f ? shell.base : shell.moved;
+        for (size_t f = 0; f < faces.size(); ++f)
+            if (faces[f] >= 0 && faces[f] < (int)flip.size()) { flip[faces[f]] = 1; changed = true; }
+    }
+    if (!changed) return false;
+    EditSelSnap selection;
+    if (mesh->edit) mesh->edit->SaveSelection(selection);
+    mesh->PopulateLayers();
+    ReverseMeshFaces(mesh, flip);
+    mesh->RecalculateNormals();
+    mesh->GenerateRender();
+    mesh->EnsureEdit();
+    if (mesh->edit) mesh->edit->RestoreSelection(selection);
+    return true;
+}
+
+struct OrientationEdge {
+    int face[2], direction[2], count;
+    OrientationEdge() : count(0) {}
+    void Add(int f, int dir) {
+        if (count < 2) { face[count] = f; direction[count] = dir; ++count; }
+        else count = 3;
+    }
+};
+
+// El volumen firmado de una superficie cerrada también funciona con concavidades.
+static double FaceVolume6(const GLfloat* vertex, const std::vector<int>& ring, const GLfloat* origin) {
+    const GLfloat* a = &vertex[ring[0] * 3];
+    const double ax = (double)a[0] - origin[0], ay = (double)a[1] - origin[1], az = (double)a[2] - origin[2];
+    double volume = 0.0;
+    for (size_t i = 1; i + 1 < ring.size(); ++i) {
+        const GLfloat* b = &vertex[ring[i] * 3];
+        const GLfloat* c = &vertex[ring[i + 1] * 3];
+        const double bx = (double)b[0] - origin[0], by = (double)b[1] - origin[1], bz = (double)b[2] - origin[2];
+        const double cx = (double)c[0] - origin[0], cy = (double)c[1] - origin[1], cz = (double)c[2] - origin[2];
+        volume += ax*(by*cz - bz*cy) + ay*(bz*cx - bx*cz) + az*(bx*cy - by*cx);
+    }
+    return volume;
+}
+
+static void OrientationTargets(const Mesh& mesh, std::vector<char>& target) {
+    const size_t count = mesh.faces3d.size();
+    const bool hasRep = mesh.posRep.size() == (size_t)mesh.vertexSize;
+    target.assign(count, 0);
+    std::vector<char> visible(count, 0);
+    ExactFacesSelected(*mesh.edit, target, &visible);
+    if (EditSelectMode != SelFace) {
+        std::vector<char> sel;
+        SelRepByMode(mesh.edit, EditSelectMode, mesh.vertexSize, sel);
+        for (size_t f = 0; f < count; ++f) {
+            const std::vector<int>& ring = mesh.faces3d[f].idx;
+            bool selected = visible[f] && ring.size() >= 3;
+            for (size_t c = 0; c < ring.size() && selected; ++c) {
+                const int v = ring[c];
+                selected = v >= 0 && v < mesh.vertexSize && sel[hasRep ? mesh.posRep[v] : v];
+            }
+            target[f] = selected;
+        }
+    }
+    if (std::find(target.begin(), target.end(), 1) == target.end()) target = visible;
+}
+
 bool Mesh::RecalculateOrientationEdit(bool inside) {
     EnsureEdit();
     if (!edit || !vertex || vertexSize <= 0 || faces3d.empty()) return false;
-    UndoCaptureMeshGeo(this); // Ctrl+Z: snapshot pre-recalcular-normales (winding de faces3d + normales)
-    EditMesh* e = edit;
-    const int nV = vertexSize;
-    const bool hasRep = ((int)posRep.size() == nV);
-    #define RREP(gi) (hasRep ? posRep[gi] : (gi))
+    const size_t count = faces3d.size();
+    const bool hasRep = posRep.size() == (size_t)vertexSize;
+    std::vector<char> target;
+    OrientationTargets(*this, target);
+    if (std::find(target.begin(), target.end(), 1) == target.end()) return false;
 
-    // verts seleccionados (segun el modo) -> elegir caras objetivo + preservar la seleccion
-    std::vector<char> selRep; SelRepByMode(e, EditSelectMode, nV, selRep);
+    typedef std::pair<int,int> EdgeKey;
+    std::map<EdgeKey, OrientationEdge> edgeUses;
+    std::vector<char> valid(count, 0);
+    for (size_t f = 0; f < count; ++f) {
+        const std::vector<int>& ring = faces3d[f].idx;
+        bool ok = ring.size() >= 3;
+        for (size_t c = 0; c < ring.size() && ok; ++c) ok = ring[c] >= 0 && ring[c] < vertexSize;
+        if (!ok) continue;
+        valid[f] = 1;
+        for (size_t c = 0; c < ring.size(); ++c) {
+            int a = ring[c], b = ring[(c + 1) % ring.size()];
+            if (hasRep) { a = posRep[a]; b = posRep[b]; }
+            if (a == b) continue;
+            edgeUses[a < b ? EdgeKey(a,b) : EdgeKey(b,a)].Add((int)f, a < b ? 1 : -1);
+        }
+    }
 
-    // caras objetivo = las que tienen TODAS sus puntas seleccionadas; si no hay, TODAS
-    std::vector<char> target(faces3d.size(), 0); int nObj=0;
-    for (size_t f=0;f<faces3d.size();f++){ const std::vector<int>& idx=faces3d[f].idx; if (idx.size()<3) continue;
-        bool all=true; for (size_t c=0;c<idx.size();c++){ int gi=idx[c]; if (gi<0||gi>=nV||!selRep[RREP(gi)]){all=false;break;} }
-        if (all){ target[f]=1; nObj++; } }
-    if (nObj==0) { for (size_t f=0;f<faces3d.size();f++) if (faces3d[f].idx.size()>=3){ target[f]=1; nObj++; } }
-    if (nObj==0) return false;
-
-    PopulateLayers(); // asegura las capas (la activa = el render actual) para reversearlas bien
-    Vector3 mc = centerGeom; // centro de la malla (ComputeBorders lo deja al dia)
-    int Loff = 0;            // offset de corner de la cara actual (sobre TODAS las caras)
-    for (size_t f=0;f<faces3d.size();f++){
-        std::vector<int>& idx=faces3d[f].idx; int mc2=(int)idx.size();
-        if (target[f] && mc2>=3){
-            float nx=0,ny=0,nz=0; Vector3 fc(0,0,0); // normal Newell + centro de la cara
-            for (int k=0;k<mc2;k++){ GLfloat* a=&vertex[idx[k]*3]; GLfloat* b=&vertex[idx[(k+1)%mc2]*3];
-                nx+=(a[1]-b[1])*(a[2]+b[2]); ny+=(a[2]-b[2])*(a[0]+b[0]); nz+=(a[0]-b[0])*(a[1]+b[1]);
-                fc.x+=a[0]; fc.y+=a[1]; fc.z+=a[2]; }
-            fc=fc*(1.0f/(float)mc2);
-            Vector3 dir(fc.x-mc.x, fc.y-mc.y, fc.z-mc.z); // afuera = del centro hacia la cara
-            float dl=sqrtf(dir.x*dir.x+dir.y*dir.y+dir.z*dir.z);
-            if (dl >= 1e-5f){
-                if (inside){ dir.x=-dir.x; dir.y=-dir.y; dir.z=-dir.z; }
-                if (nx*dir.x + ny*dir.y + nz*dir.z < 0.0f){ // la normal va al reves -> dar vuelta
-                    for (int a=0,b=mc2-1;a<b;a++,b--){ int t=idx[a]; idx[a]=idx[b]; idx[b]=t; }
-                    ReverseCornerLayers(this,Loff, mc2); // las capas siguen el flip del winding
-                }
+    // Propaga el orden por aristas manifold: las dos caras recorren la arista en sentidos opuestos.
+    std::vector<int> direction(count, 0), shell;
+    std::vector<char> flip(count, 0);
+    for (size_t seed = 0; seed < count; ++seed) {
+        if (!valid[seed] || direction[seed]) continue;
+        shell.clear();
+        shell.push_back((int)seed);
+        direction[seed] = 1;
+        bool closed = true, anchored = false;
+        double agreement = 0.0, anchorAgreement = 0.0, volume = 0.0, volumeMagnitude = 0.0;
+        const GLfloat* origin = &vertex[faces3d[seed].idx[0] * 3];
+        for (size_t i = 0; i < shell.size(); ++i) {
+            const int f = shell[i];
+            const std::vector<int>& ring = faces3d[f].idx;
+            const double weight = MeshFaceArea(vertex, ring).Length() * direction[f];
+            agreement += weight;
+            if (!target[f]) { anchored = true; anchorAgreement += weight; }
+            if (closed) {
+                const double term = FaceVolume6(vertex, ring, origin) * direction[f];
+                volume += term;
+                volumeMagnitude += fabs(term);
+            }
+            for (size_t c = 0; c < ring.size(); ++c) {
+                int a = ring[c], b = ring[(c + 1) % ring.size()];
+                if (hasRep) { a = posRep[a]; b = posRep[b]; }
+                if (a == b) continue;
+                const OrientationEdge& edge = edgeUses.find(a < b ? EdgeKey(a,b) : EdgeKey(b,a))->second;
+                if (edge.count != 2 || edge.face[0] == edge.face[1]) { closed = false; continue; }
+                const int other = edge.face[edge.face[0] == f ? 1 : 0];
+                const int wanted = -direction[f] * edge.direction[0] * edge.direction[1];
+                if (direction[other] == 0) { direction[other] = wanted; shell.push_back(other); }
+                else if (direction[other] != wanted) closed = false;
             }
         }
-        Loff += mc2;
+        double sign = agreement; // abierta: conserva el sentido predominante de la superficie
+        if (anchored && anchorAgreement != 0.0) sign = anchorAgreement;
+        else if (closed && fabs(volume) > volumeMagnitude * 1e-9) sign = volume;
+        for (size_t i = 0; i < shell.size(); ++i) {
+            const int f = shell[i];
+            if (target[f]) flip[f] = (direction[f] * (sign < 0.0 ? -1 : 1) < 0) != inside;
+        }
     }
-    #undef RREP
 
-    EditSelSnap keep; e->SaveSelection(keep);   // la MISMA seleccion (exacta: aristas y caras, no derivada de los verts)
+    UndoCaptureMeshGeo(this);
+    EditSelSnap keep;
+    edit->SaveSelection(keep);
+    PopulateLayers();
+    ReverseMeshFaces(this, flip);
     RecalculateNormals(); // normales del nuevo winding (posiciones sin cambiar -> posRep OK)
     GenerateRender();     // re-merge + render (re-triangula + materialsGroup + ComputeBorders)
     EnsureEdit(); if (edit) edit->RestoreSelection(keep);
@@ -3097,30 +3272,13 @@ bool Mesh::OrientFacesToward(const std::vector<int>& list, const Vector3& eye, c
 bool Mesh::FlipNormalsEdit() {
     EnsureEdit();
     if (!edit || !vertex || vertexSize <= 0 || faces3d.empty()) return false;
-    UndoCaptureMeshGeo(this); // Ctrl+Z
-    EditMesh* e = edit;
-    const int nV = vertexSize;
-    const bool hasRep = ((int)posRep.size() == nV);
-    #define FREP(gi) (hasRep ? posRep[gi] : (gi))
-    std::vector<char> selRep; SelRepByMode(e, EditSelectMode, nV, selRep);
-    std::vector<char> target(faces3d.size(), 0); int nObj=0;
-    for (size_t f=0;f<faces3d.size();f++){ const std::vector<int>& idx=faces3d[f].idx; if (idx.size()<3) continue;
-        bool all=true; for (size_t c=0;c<idx.size();c++){ int gi=idx[c]; if (gi<0||gi>=nV||!selRep[FREP(gi)]){all=false;break;} }
-        if (all){ target[f]=1; nObj++; } }
-    if (nObj==0) { for (size_t f=0;f<faces3d.size();f++) if (faces3d[f].idx.size()>=3){ target[f]=1; nObj++; } } // sin sel: TODAS
-    if (nObj==0) return false;
+    std::vector<char> target;
+    OrientationTargets(*this, target);
+    if (std::find(target.begin(), target.end(), 1) == target.end()) return false;
+    UndoCaptureMeshGeo(this);
     PopulateLayers();
-    int Loff=0;
-    for (size_t f=0;f<faces3d.size();f++){
-        std::vector<int>& idx=faces3d[f].idx; int mc2=(int)idx.size();
-        if (target[f] && mc2>=3){
-            for (int a=0,b=mc2-1;a<b;a++,b--){ int t=idx[a]; idx[a]=idx[b]; idx[b]=t; } // revertir winding
-            ReverseCornerLayers(this,Loff,mc2); // las capas siguen el flip
-        }
-        Loff += mc2;
-    }
-    #undef FREP
-    EditSelSnap keep; e->SaveSelection(keep);   // la MISMA seleccion
+    ReverseMeshFaces(this, target);
+    EditSelSnap keep; edit->SaveSelection(keep);
     RecalculateNormals();
     GenerateRender();
     EnsureEdit(); if (edit) edit->RestoreSelection(keep);
@@ -3787,7 +3945,7 @@ void Mesh::ApplyMatrix(const Matrix4& B) {
     UninstantiateData(W3DMD_NOR);
     {
         // SHARP / SEAM: sus claves son los BYTES de la posicion, asi que hornear la
-        // matriz las deja apuntando a donde ya no hay ningun punto. El bug del dueno:
+        // matriz las deja apuntando a donde ya no hay ningun punto. El:
         // marcar las costuras y despues Apply Scale antes de desplegar UV tiraba TODAS
         // las marcas (se seguian dibujando, pero el .w3dm salia sin SHARP ni SEAM). El
         // guard re-ancla al cerrar el scope; cierra ANTES del GenerateRender de abajo
@@ -3975,18 +4133,26 @@ static bool EdgeInPlaneMirror(Mesh* m, int ra, int rb){
 // viendo todo y ocultar no servia). Solo para DIBUJAR (GenerateMeshModified): aplicar el modificador usa la malla entera
 static bool g_buildSkipHidden = false;
 // arma la PolyMesh desde faces3d: deduplica los verts de render por POSICION (posRep) -> verts topologicos.
-void BuildPolyMesh(Mesh* m, PolyMesh& W, bool trackCorners) {
+void BuildPolyMesh(Mesh* m, PolyMesh& W, bool trackCorners, std::vector<int>* sourceVertices) {
     // el juego compilado carga el .w3db SIN los bloques de edicion (faces3d/posRep): si esta
     // malla los necesita (un modificador geometrico, o es el target de un Boolean) se leen ACA,
     // una sola vez, de su entrada. En el editor nunca hay nada pendiente.
     if (!m->pendingEdit.empty()) W3dMeshBinMaterializeEdit(m);
     const int nV = m->vertexSize;
+    const UVMap* uvMap = NULL;
+    const int corners = m->CountCorners();
+    if (m->uvActiveMap >= 0 && m->uvActiveMap < (int)m->uvMaps.size())
+        uvMap = m->uvMaps[m->uvActiveMap];
+    if (uvMap && uvMap->uv.size() != (size_t)corners * 2) uvMap = NULL;
+    W.hasUV = uvMap || m->uv;
     const bool hasRep = ((int)m->posRep.size() == nV);
     std::map<int,int> repToTopo; std::vector<int> gpuToTopo(nV, -1);
     for (int gi=0; gi<nV; gi++){ int r = hasRep ? m->posRep[gi] : gi; if (r<0||r>=nV) r=gi;
         std::map<int,int>::iterator it = repToTopo.find(r);
         if (it==repToTopo.end()){ int t=(int)W.P.size(); repToTopo[r]=t; gpuToTopo[gi]=t;
-            W.P.push_back(Vector3(m->vertex[r*3], m->vertex[r*3+1], m->vertex[r*3+2])); }
+            W.P.push_back(Vector3(m->vertex[r*3], m->vertex[r*3+1], m->vertex[r*3+2]));
+            if (sourceVertices) sourceVertices->push_back(r);
+        }
         else gpuToTopo[gi]=it->second;
     }
     // las caras OCULTAS de la malla en edicion (faces3d por la cara de la jaula: EditMesh::faceSrc)
@@ -4007,12 +4173,14 @@ void BuildPolyMesh(Mesh* m, PolyMesh& W, bool trackCorners) {
         std::vector<int> face; std::vector<float> uv; std::vector<unsigned char> col;
         for (size_t c=0;c<idx.size();c++){ int gi=idx[c]; if (gi<0||gi>=nV){ face.clear(); break; }
             face.push_back(gpuToTopo[gi]);
-            uv.push_back(m->uv?m->uv[gi*2]:0.0f); uv.push_back(m->uv?m->uv[gi*2+1]:0.0f);
+            const GLfloat* uvCoord = uvMap ? &uvMap->uv[(firstCorner + c)*2] : m->uv ? &m->uv[gi*2] : NULL;
+            uv.push_back(uvCoord ? uvCoord[0] : 0.0f);
+            uv.push_back(uvCoord ? uvCoord[1] : 0.0f);
             for (int q=0;q<4;q++) col.push_back(m->vertexColor?m->vertexColor[gi*4+q]:(unsigned char)255);
         }
         // CORNERS REPETIDOS seguidos (el mismo vertice topologico dos veces: el polo de una esfera UV es un quad con un
         // lado colapsado) -> uno solo. Para Catmull-Clark esa arista de largo cero rompia el polo (salia en punta);
-        // como triangulo se suaviza bien, como en Blender
+        // como triangulo se suaviza bien
         { std::vector<int> f2; std::vector<float> u2; std::vector<unsigned char> c2;
           std::vector<int> sourceCorners;
           for (size_t c = 0; c < face.size(); c++) {
@@ -4043,15 +4211,83 @@ void BuildPolyMesh(Mesh* m, PolyMesh& W, bool trackCorners) {
     W.Emat = 0; // las caras que genera el Screw van al primer mesh part
 }
 
+// The child quads use the source corner, the next edge midpoint, the
+// face center and the previous edge midpoint, in that order.
+static void SubdivideFaceUV(const float* uv, size_t corners, float* out) {
+    float center[2] = {0.0f, 0.0f};
+    for (size_t i = 0; i < corners; ++i) {
+        center[0] += uv[i*2];
+        center[1] += uv[i*2+1];
+    }
+    const float inverse = 1.0f / corners;
+    for (size_t i = 0; i < corners; ++i) {
+        const size_t prev = (i + corners - 1) % corners;
+        const size_t next = (i + 1) % corners;
+        for (int axis = 0; axis < 2; ++axis) {
+            const float value = uv[i*2+axis];
+            out[i*8+axis] = value;
+            out[i*8+2+axis] = (value + uv[next*2+axis]) * 0.5f;
+            out[i*8+4+axis] = center[axis] * inverse;
+            out[i*8+6+axis] = (uv[prev*2+axis] + value) * 0.5f;
+        }
+    }
+}
+
+// Capture the original islands in polygon order. Fcorner also maps faces
+// with a repeated corner, which BuildPolyMesh can reduce to triangles.
+static void CaptureSubdivisionUVs(const Mesh& mesh, const PolyMesh& poly, std::vector<UVMap>& layers) {
+    const size_t count = (std::max)(mesh.uvMaps.size(), mesh.uvExtra.size());
+    if (count == 0) return;
+    const size_t active = mesh.uvActiveMap >= 0 && mesh.uvActiveMap < (int)count ? (size_t)mesh.uvActiveMap : 0;
+    std::vector<int> sourceVerts;
+    for (size_t f = 0; f < mesh.faces3d.size(); ++f)
+        sourceVerts.insert(sourceVerts.end(), mesh.faces3d[f].idx.begin(), mesh.faces3d[f].idx.end());
+    for (size_t k = 0; k < count; ++k) {
+        const UVMap* map = k < mesh.uvMaps.size() ? mesh.uvMaps[k] : NULL;
+        char name[24]; snprintf(name, sizeof name, "UV%u", (unsigned)k + 1);
+        layers.push_back(UVMap(map ? map->name : std::string(name)));
+        std::vector<float>& uv = layers.back().uv;
+        const bool perCorner = map && map->uv.size() == sourceVerts.size() * 2;
+        const bool perVertex = k < mesh.uvExtra.size() && mesh.uvExtra[k].size() == (size_t)mesh.vertexSize * 2;
+        if (k != active && !perCorner && !perVertex) continue;
+        for (size_t f = 0; f < poly.Fcorner.size(); ++f) {
+            if (k == active) {
+                uv.insert(uv.end(), poly.Fuv[f].begin(), poly.Fuv[f].end());
+                continue;
+            }
+            for (size_t c = 0; c < poly.Fcorner[f].size(); ++c) {
+                const int corner = poly.Fcorner[f][c];
+                const float* value = perCorner ? &map->uv[corner*2] : &mesh.uvExtra[k][sourceVerts[corner]*2];
+                uv.push_back(value[0]); uv.push_back(value[1]);
+            }
+        }
+    }
+}
+
+static void SubdivideUVLayers(const PolyMesh& poly, std::vector<UVMap>& layers) {
+    for (size_t k = 0; k < layers.size(); ++k) {
+        std::vector<float>& source = layers[k].uv;
+        if (source.empty()) continue;
+        std::vector<float> result(source.size() * 4);
+        size_t offset = 0;
+        for (size_t f = 0; f < poly.F.size(); ++f) {
+            const size_t corners = poly.F[f].size();
+            SubdivideFaceUV(&source[offset], corners, &result[offset*4]);
+            offset += corners*2;
+        }
+        source.swap(result);
+    }
+}
+
 // UN nivel de subdivision. simple=true -> Simple (subdivide sin mover verts); false -> Catmull-Clark (suaviza).
 static void SubdivideLevel(PolyMesh& W, bool simple) {
     const int nP=(int)W.P.size(), nF=(int)W.F.size(); if (nP==0||nF==0) return;
-    // 1) punto de CARA (centroide) + uv/color promedio
-    std::vector<Vector3> FP(nF); std::vector<float> FPu(nF*2,0.0f), FPc(nF*4,0.0f);
-    for (int f=0; f<nF; f++){ int m=(int)W.F[f].size(); Vector3 c(0,0,0); float u=0,v=0,cc[4]={0,0,0,0};
-        for (int i=0;i<m;i++){ int vi=W.F[f][i]; c=c+W.P[vi]; u+=W.Fuv[f][i*2]; v+=W.Fuv[f][i*2+1];
+    // 1) punto de CARA (centroide) + color promedio
+    std::vector<Vector3> FP(nF); std::vector<float> FPc(nF*4,0.0f);
+    for (int f=0; f<nF; f++){ int m=(int)W.F[f].size(); Vector3 c(0,0,0); float cc[4]={0,0,0,0};
+        for (int i=0;i<m;i++){ int vi=W.F[f][i]; c=c+W.P[vi];
             for(int q=0;q<4;q++) cc[q]+=W.Fcol[f][i*4+q]; }
-        float im=1.0f/(float)m; FP[f]=c*im; FPu[f*2]=u*im; FPu[f*2+1]=v*im; for(int q=0;q<4;q++) FPc[f*4+q]=cc[q]*im; }
+        float im=1.0f/(float)m; FP[f]=c*im; for(int q=0;q<4;q++) FPc[f*4+q]=cc[q]*im; }
     // 2) aristas -> id + caras adyacentes
     std::map<std::pair<int,int>,int> eid; std::vector<std::pair<int,int> > ev; std::vector<std::vector<int> > eface;
     for (int f=0; f<nF; f++){ int m=(int)W.F[f].size(); for (int i=0;i<m;i++){ int a=W.F[f][i], b=W.F[f][(i+1)%m];
@@ -4085,28 +4321,41 @@ static void SubdivideLevel(PolyMesh& W, bool simple) {
     for (int v=0;v<nP;v++) out.P.push_back(VP[v]);
     int baseF=(int)out.P.size(); for (int f=0;f<nF;f++) out.P.push_back(FP[f]);
     int baseE=(int)out.P.size(); for (int e=0;e<nE;e++) out.P.push_back(EP[e]);
+    std::vector<float> splitUV;
     for (int f=0; f<nF; f++){ int m=(int)W.F[f].size();
+        splitUV.resize((size_t)m * 8);
+        SubdivideFaceUV(&W.Fuv[f][0], m, &splitUV[0]);
         for (int i=0;i<m;i++){ int pi=(i+m-1)%m, ni=(i+1)%m; int vi=W.F[f][i], vprev=W.F[f][pi], vnext=W.F[f][ni];
             int eN=eid[std::make_pair(vi<vnext?vi:vnext, vi<vnext?vnext:vi)];
             int eP=eid[std::make_pair(vprev<vi?vprev:vi, vprev<vi?vi:vprev)];
             std::vector<int> q; q.push_back(vi); q.push_back(baseE+eN); q.push_back(baseF+f); q.push_back(baseE+eP);
             out.F.push_back(q); out.Fmat.push_back(W.Fmat[f]); out.Fsmooth.push_back(PolySmoothOf(W, f)); out.Fsrc.push_back(PolySrcOf(W, f));
-            std::vector<float> qu; std::vector<unsigned char> qc;
-            // V (corner i)
-            qu.push_back(W.Fuv[f][i*2]); qu.push_back(W.Fuv[f][i*2+1]); for(int z=0;z<4;z++) qc.push_back(W.Fcol[f][i*4+z]);
-            // E(v,next) = promedio corner i y next
-            qu.push_back((W.Fuv[f][i*2]+W.Fuv[f][ni*2])*0.5f); qu.push_back((W.Fuv[f][i*2+1]+W.Fuv[f][ni*2+1])*0.5f);
+            std::vector<unsigned char> qc;
+            for(int z=0;z<4;z++) qc.push_back(W.Fcol[f][i*4+z]);
             for(int z=0;z<4;z++) qc.push_back((unsigned char)(((int)W.Fcol[f][i*4+z]+(int)W.Fcol[f][ni*4+z])/2));
-            // F (cara)
-            qu.push_back(FPu[f*2]); qu.push_back(FPu[f*2+1]); for(int z=0;z<4;z++) qc.push_back((unsigned char)FPc[f*4+z]);
-            // E(prev,v) = promedio corner prev e i
-            qu.push_back((W.Fuv[f][pi*2]+W.Fuv[f][i*2])*0.5f); qu.push_back((W.Fuv[f][pi*2+1]+W.Fuv[f][i*2+1])*0.5f);
+            for(int z=0;z<4;z++) qc.push_back((unsigned char)FPc[f*4+z]);
             for(int z=0;z<4;z++) qc.push_back((unsigned char)(((int)W.Fcol[f][pi*4+z]+(int)W.Fcol[f][i*4+z])/2));
-            out.Fuv.push_back(qu); out.Fcol.push_back(qc);
+            out.Fuv.push_back(std::vector<float>(splitUV.begin() + i*8, splitUV.begin() + (i+1)*8));
+            out.Fcol.push_back(qc);
         }
     }
     W.P.swap(out.P); W.F.swap(out.F); W.Fmat.swap(out.Fmat); W.Fsmooth.swap(out.Fsmooth); W.Fuv.swap(out.Fuv); W.Fcol.swap(out.Fcol);
     W.Fsrc.swap(out.Fsrc);
+    for (PolyMesh::WeightChannels::iterator channel = W.weights.begin(); channel != W.weights.end(); ++channel) {
+        std::vector<float>& weights = channel->second;
+        weights.resize(nP + nF + nE, 0.0f);
+        for (int f = 0; f < nF; ++f) {
+            const std::vector<int>& ring = out.F[f];
+            float sum = 0.0f;
+            for (size_t c = 0; c < ring.size(); ++c) sum += weights[ring[c]];
+            weights[baseF + f] = sum / ring.size();
+        }
+        for (int e = 0; e < nE; ++e) {
+            float sum = weights[ev[e].first] + weights[ev[e].second];
+            if (simple || eface[e].size() < 2) weights[baseE + e] = sum * 0.5f;
+            else weights[baseE + e] = (sum + weights[baseF + eface[e][0]] + weights[baseF + eface[e][1]]) * 0.25f;
+        }
+    }
 }
 
 // MIRROR sobre poligonos: refleja los verts a traves del plano (c,n) y agrega las caras reflejadas con winding
@@ -4116,7 +4365,12 @@ static void MirrorPoly(PolyMesh& W, const Vector3& c, const Vector3& n, bool mer
     int nP=(int)W.P.size(); std::vector<int> mir(nP);
     for (int i=0;i<nP;i++){ float d=(W.P[i].x-c.x)*n.x+(W.P[i].y-c.y)*n.y+(W.P[i].z-c.z)*n.z;
         if (merge && d>-mergeDist && d<mergeDist){ W.P[i]=W.P[i]-n*d; mir[i]=i; }
-        else { mir[i]=(int)W.P.size(); W.P.push_back(W.P[i]-n*(2*d)); } }
+        else { mir[i]=(int)W.P.size(); W.P.push_back(W.P[i]-n*(2*d));
+            for (PolyMesh::WeightChannels::iterator channel = W.weights.begin(); channel != W.weights.end(); ++channel) {
+                const float weight = channel->second[i];
+                channel->second.push_back(weight);
+            }
+        } }
     int nF=(int)W.F.size();
     PolySrcFit(W);
     for (int f=0; f<nF; f++){ int m=(int)W.F[f].size();
@@ -4239,6 +4493,12 @@ static void WeldPolyDist(PolyMesh& W, float dist) {
         nf.push_back(r); nfm.push_back(W.Fmat[f]); nfs.push_back(PolySmoothOf(W, f)); nfu.push_back(ru); nfc.push_back(rc); nfsrc.push_back(PolySrcOf(W, f)); }
     std::vector<std::pair<int,int> > ne;
     for (size_t e = 0; e < W.E.size(); e++) { const int a = remap[W.E[e].first], b = remap[W.E[e].second]; if (a != b) ne.push_back(std::make_pair(a, b)); }
+    for (PolyMesh::WeightChannels::iterator channel = W.weights.begin(); channel != W.weights.end(); ++channel) {
+        std::vector<float> welded(np.size(), 0.0f);
+        for (int v = 0; v < nP; ++v)
+            welded[remap[v]] = (std::max)(welded[remap[v]], channel->second[v]);
+        channel->second.swap(welded);
+    }
     W.P.swap(np); W.F.swap(nf); W.Fmat.swap(nfm); W.Fsmooth.swap(nfs); W.Fuv.swap(nfu); W.Fcol.swap(nfc); W.Fsrc.swap(nfsrc); W.E.swap(ne);
 }
 // ARRAY: 'count' copias; la copia k es C^k aplicada a la original (C = el desplazamiento de UNA copia)
@@ -4246,6 +4506,12 @@ static void ArrayPoly(PolyMesh& W, int count, const Matrix4& C, bool merge, floa
     if (count < 2 || W.P.empty()) return;
     const int nP = (int)W.P.size(); const size_t nF = W.F.size(), nE = W.E.size();
     W.P.reserve((size_t)nP * count);
+    for (PolyMesh::WeightChannels::iterator channel = W.weights.begin(); channel != W.weights.end(); ++channel) {
+        std::vector<float>& weights = channel->second;
+        weights.resize((size_t)nP * count);
+        for (int k = 1; k < count; ++k)
+            std::copy(weights.begin(), weights.begin() + nP, weights.begin() + (size_t)k * nP);
+    }
     Matrix4 cur = C;
     for (int k = 1; k < count; k++) {
         const int base = k * nP;
@@ -4262,11 +4528,208 @@ static void ArrayPoly(PolyMesh& W, int count, const Matrix4& C, bool merge, floa
     if (merge) WeldPolyDist(W, mergeDist);
 }
 
+static Vector3 PolyFaceAreaNormal(const PolyMesh& mesh, const std::vector<int>& ring) {
+    Vector3 normal;
+    const Vector3& origin = mesh.P[ring[0]];
+    for (size_t c = 0; c < ring.size(); ++c) {
+        const Vector3 a = mesh.P[ring[c]] - origin;
+        const Vector3 b = mesh.P[ring[(c + 1) % ring.size()]] - origin;
+        normal += Vector3::Cross(a, b);
+    }
+    return normal;
+}
+
+DisplaceImage::DisplaceImage(const DisplaceImage& other)
+    : source(other.source), width(0), height(0), textureId(0) {
+    TextureRetain(source);
+}
+
+DisplaceImage& DisplaceImage::operator=(const DisplaceImage& other) {
+    if (this == &other) return *this;
+    TextureSetIn(source, other.source);
+    path.clear();
+    heightmap.clear();
+    width = height = 0;
+    textureId = 0;
+    return *this;
+}
+
+DisplaceImage::~DisplaceImage() { TextureRelease(source); }
+
+const std::string& W3dDisplaceTexturePath(const Modifier& mod) {
+    return mod.displaceImage.source ? mod.displaceImage.source->path : mod.displace.texture;
+}
+
+static void FillDisplaceHeightmap(DisplaceImage& image, const unsigned char* pixels, int width, int height) {
+    image.width = width;
+    image.height = height;
+#ifdef W3D_SYMBIAN
+    const int longest = (std::max)(width, height);
+    if (longest > 512) {
+        image.width = (std::max)(1, width * 512 / longest);
+        image.height = (std::max)(1, height * 512 / longest);
+    }
+#endif
+    image.heightmap.resize((size_t)image.width * image.height);
+    for (int y = 0; y < image.height; ++y) for (int x = 0; x < image.width; ++x) {
+        const unsigned char* p = pixels + ((size_t)(y * height / image.height) * width + x * width / image.width) * 4;
+        image.heightmap[(size_t)y * image.width + x] = (unsigned char)((54 * p[0] + 183 * p[1] + 19 * p[2] + 128) >> 8);
+    }
+}
+
+static void LoadDisplaceImage(DisplaceImage& image, const std::string& path) {
+    const unsigned textureId = image.source ? image.source->iID : 0;
+    if (image.path == path && image.textureId == textureId) return;
+    image.path = path;
+    image.textureId = textureId;
+    std::vector<unsigned char>().swap(image.heightmap);
+    image.width = image.height = 0;
+    if (path.empty()) return;
+#ifndef W3D_NO_EDITOR
+    Texture* source = image.source ? image.source : TextureFind(path);
+    if (source && (TexEditFind(source) || TexModsActive(path))) {
+        TexPixels pixels;
+        if (TexEditPixels(source, pixels)) {
+            FillDisplaceHeightmap(image, pixels.px, pixels.w, pixels.h);
+            return;
+        }
+    }
+#endif
+    unsigned char* rgba = NULL;
+    int width = 0, height = 0;
+#ifdef W3D_SYMBIAN
+    if (!gfx::DecodeThumbnail(path.c_str(), 512, &rgba, &width, &height)) return;
+#else
+    if (!gfx::DecodeImage(path.c_str(), &rgba, &width, &height)) return;
+#endif
+    const unsigned char* pixels = rgba;
+#ifndef W3D_NO_EDITOR
+    std::vector<unsigned char> evaluated;
+    if (TexModsEvaluate(path, rgba, width, height, evaluated)) pixels = &evaluated[0];
+#endif
+    FillDisplaceHeightmap(image, pixels, width, height);
+    gfx::FreeImage(rgba);
+}
+
+bool W3dDisplaceSetTexture(Modifier& mod, const std::string& path) {
+    DisplaceImage next;
+    next.source = TextureTake(path);
+    LoadDisplaceImage(next, next.source ? next.source->path : path);
+    if (!path.empty() && next.heightmap.empty()) return false;
+    DisplaceImage& image = mod.displaceImage;
+    mod.displace.texture = next.source ? next.source->path : path;
+    std::swap(image.source, next.source);
+    image.path = mod.displace.texture;
+    image.heightmap.swap(next.heightmap);
+    image.width = next.width;
+    image.height = next.height;
+    image.textureId = image.source ? image.source->iID : 0;
+    return true;
+}
+
+static float DisplaceSample(const DisplaceImage& image, float u, float v) {
+    if (u < 0.0f || u > 1.0f) u -= floorf(u);
+    if (v < 0.0f || v > 1.0f) v -= floorf(v);
+    const float x = u * (image.width - 1), y = v * (image.height - 1);
+    const int x0 = (int)x, y0 = (int)y;
+    const int x1 = (std::min)(x0 + 1, image.width - 1), y1 = (std::min)(y0 + 1, image.height - 1);
+    const float fx = x - x0, fy = y - y0;
+    const unsigned char* a = &image.heightmap[(size_t)y0 * image.width];
+    const unsigned char* b = &image.heightmap[(size_t)y1 * image.width];
+    return ((a[x0] + (a[x1] - a[x0]) * fx) * (1.0f - fy) +
+            (b[x0] + (b[x1] - b[x0]) * fx) * fy) / 255.0f;
+}
+
+static void DisplacePoly(PolyMesh& mesh, Modifier& mod) {
+    const DisplaceOptions& o = mod.displace;
+    const bool uv = mesh.hasUV && o.coordinates == DisplaceOptions::UV;
+    if (mesh.P.empty() || o.strength == 0.0f) return;
+    const PolyMesh::WeightChannels::const_iterator channel = mesh.weights.find(o.group);
+    if (!o.group.empty() && channel == mesh.weights.end()) return;
+    const std::vector<float>* weights = channel == mesh.weights.end() ? NULL : &channel->second;
+    DisplaceImage& image = mod.displaceImage;
+    LoadDisplaceImage(image, W3dDisplaceTexturePath(mod));
+    if (image.heightmap.empty()) return;
+
+    std::vector<float> heights(mesh.P.size(), o.midlevel);
+    std::vector<Vector3> normals;
+    const bool alongNormal = o.direction == DisplaceOptions::Normal;
+    if (alongNormal) normals.resize(mesh.P.size());
+    if (uv || alongNormal) {
+        std::vector<char> sampled;
+        if (uv) sampled.resize(mesh.P.size(), 0);
+        for (size_t f = 0; f < mesh.F.size(); ++f) {
+            const std::vector<int>& ring = mesh.F[f];
+            const Vector3 faceNormal = alongNormal ? PolyFaceAreaNormal(mesh, ring) : Vector3();
+            for (size_t c = 0; c < ring.size(); ++c) {
+                const int vertex = ring[c];
+                if (alongNormal) normals[vertex] += faceNormal;
+                // A welded vertex gets one UV sample. Averaging across mirrored
+                // islands can cancel the relief of a cube at every corner.
+                if (uv && !sampled[vertex]) {
+                    const float u = mesh.Fuv[f][c*2], v = mesh.Fuv[f][c*2+1];
+                    heights[vertex] = DisplaceSample(image, u, v);
+                    sampled[vertex] = 1;
+                }
+            }
+        }
+    }
+    if (!uv) {
+        Vector3 low = mesh.P[0], high = mesh.P[0];
+        for (size_t v = 1; v < mesh.P.size(); ++v)
+            for (int axis = 0; axis < 3; ++axis) {
+                low[axis] = (std::min)(low[axis], mesh.P[v][axis]);
+                high[axis] = (std::max)(high[axis], mesh.P[v][axis]);
+            }
+        const Vector3 span = high - low;
+        // Pick the widest local plane. Prefer the horizontal XY plane on ties.
+        int u = 0, v = 2;
+        if (span[1] > span[0] || span[1] > span[2]) {
+            if (span[0] >= span[2]) v = 1;
+            else u = 1;
+        }
+        for (size_t i = 0; i < mesh.P.size(); ++i) {
+            const float x = span[u] > 0.0f ? (mesh.P[i][u] - low[u]) / span[u] : 0.5f;
+            const float y = span[v] > 0.0f ? (mesh.P[i][v] - low[v]) / span[v] : 0.5f;
+            heights[i] = DisplaceSample(image, x, y);
+        }
+    }
+    Vector3 axis;
+    if (!alongNormal) axis[o.direction == DisplaceOptions::X ? 0 : o.direction == DisplaceOptions::Y ? 2 : 1] = 1.0f;
+    for (size_t i = 0; i < mesh.P.size(); ++i) {
+        const float weight = weights ? (o.invertGroup ? 1.0f - (*weights)[i] : (*weights)[i]) : 1.0f;
+        const Vector3 direction = alongNormal ? normals[i].Normalized() : axis;
+        mesh.P[i] += direction * ((heights[i] - o.midlevel) * o.strength * weight);
+    }
+}
+
+static void BuildDisplaceWeights(const Mesh& mesh, PolyMesh& poly, const std::vector<int>& sourceVertices) {
+    for (PolyMesh::WeightChannels::iterator channel = poly.weights.begin(); channel != poly.weights.end(); ++channel) {
+        std::map<int, float> controls;
+        for (size_t g = 0; g < mesh.vertexGroups.size(); ++g) {
+            const VertexGroup* group = mesh.vertexGroups[g];
+            if (!group || group->name != channel->first) continue;
+            for (size_t i = 0; i < group->verts.size() && i < group->weights.size(); ++i)
+                controls[group->verts[i]] = group->weights[i];
+            break;
+        }
+        std::vector<float>& weights = channel->second;
+        weights.resize(sourceVertices.size(), 0.0f);
+        for (size_t v = 0; v < sourceVertices.size(); ++v) {
+            const int source = sourceVertices[v];
+            const int cp = mesh.vertCtrlPoint.size() == (size_t)mesh.vertexSize ? mesh.vertCtrlPoint[source] : source;
+            const std::map<int, float>::const_iterator weight = controls.find(cp);
+            if (weight != controls.end()) weights[v] = (std::max)(0.0f, (std::min)(1.0f, weight->second));
+        }
+    }
+}
+
 // el modificador CORRE en el stack (arma poligonos y genera malla)? inEdit = la malla esta en Edit Mode.
 static bool ModifierGeneratesMesh(const Modifier* md, bool inEdit) {
     if (!md) return false;
     if (md->type == ModifierType::Armature) return false;   // skinning: deform por-frame en el render, no gen
     if (md->type == ModifierType::CullingTri) return false; // PVS: override de INDICES en el render, no gen (W3dPVSSync)
+    if (md->type == ModifierType::Displace && (W3dDisplaceTexturePath(*md).empty() || md->displace.strength == 0.0f)) return false;
     if (!md->showViewport) return false;                    // OFF -> NUNCA se calcula
     if (inEdit && !md->showEdit) return false;              // OFF -> se saltea SOLO en Edit Mode
     return true;
@@ -4309,25 +4772,33 @@ bool W3dStackNeedsRender(const Mesh* m) {
 
 // aplica el STACK de modificadores sobre poligonos. render=true usa los niveles/steps de RENDER (sino los de
 // viewport). Devuelve false si nada corrio. outSmooth -> normales smooth. (free function: miembros publicos del Mesh)
-static bool Mesh_ApplyStack(Mesh* m, bool render, PolyMesh& W, bool& outSmooth,
-                            int end = -1, std::vector<Modifier*>* baked = NULL) {
+static bool Mesh_ApplyStack(Mesh* m, bool render, PolyMesh& W, bool& outSmooth, int only = -1,
+                            std::vector<UVMap>* bakedSubdivisionUVs = NULL) {
     // outSmooth = "este stack fuerza shading suave en TODA la malla". Hoy no lo prende nadie: cada
     // modificador marca las caras que genera (W.Fsmooth) y las que ya estaban conservan su flag.
     outSmooth = false;
     const bool inEdit = ((Object*)m == g_editMesh); // en Edit Mode se saltean los mods con showEdit=false
     // ni el Armature (deforma por frame en el render) ni el PVS (elige INDICES) generan malla: un stack
     // que solo tiene esos, o todo apagado, no arma poligonos (W3dStackGeneratesMesh, la MISMA regla)
-    const int count = end < 0 ? (int)m->modifiers.size() : end;
-    int first = 0;
-    while (first < count && !(baked && first == count-1) &&
-           !ModifierGeneratesMesh(m->modifiers[first], inEdit)) first++;
+    const int count = only < 0 ? (int)m->modifiers.size() : only + 1;
+    int first = only < 0 ? 0 : only;
+    while (first < count && only < 0 && !ModifierGeneratesMesh(m->modifiers[first], inEdit)) first++;
     if (first == count) return false;
-    BuildPolyMesh(m, W, m->modifiers[first]->type == ModifierType::Decimate);
+    for (int i = first; i < count; ++i) {
+        const Modifier* mod = m->modifiers[i];
+        if (mod && mod->type == ModifierType::Displace && !mod->displace.group.empty() &&
+            (only == i || ModifierGeneratesMesh(mod, inEdit)))
+            W.weights[mod->displace.group];
+    }
+    std::vector<int> sourceVertices;
+    BuildPolyMesh(m, W, bakedSubdivisionUVs || m->modifiers[first]->type == ModifierType::Decimate,
+                  W.weights.empty() ? NULL : &sourceVertices);
+    BuildDisplaceWeights(*m, W, sourceVertices);
     if (W.F.empty() && W.E.empty()) return false; // sin caras ni aristas -> nada que modificar
+    if (bakedSubdivisionUVs) CaptureSubdivisionUVs(*m, W, *bakedSubdivisionUVs);
     int applied = 0;
     for (int i = first; i < count; i++){ Modifier* mod = m->modifiers[i];
-        if (!(baked && i == count-1) && !ModifierGeneratesMesh(mod, inEdit)) continue;
-        if (baked) baked->push_back(mod);
+        if (only != i && !ModifierGeneratesMesh(mod, inEdit)) continue;
         if (mod->type != ModifierType::Decimate) W.Fcorner.clear();
         applied++;
         if (mod->type == ModifierType::SubdivisionSurface){
@@ -4336,16 +4807,27 @@ static bool Mesh_ApplyStack(Mesh* m, bool render, PolyMesh& W, bool& outSmooth,
             // (en una GPU chica el VISOR subdivide hasta 1: cada nivel son 4 veces los triangulos -una esfera con 3
             //  eran 25 mil, que en su pantalla ocupan 40 pixeles- y era lo mas lento del cuadro. El render final, entero)
             if (!render && lvl > 1 && W3dSmallGPU()) lvl = 1;
-            for (int L=0; L<lvl; L++) SubdivideLevel(W, mod->subSimple);
+            for (int L=0; L<lvl; L++) {
+                if (bakedSubdivisionUVs) SubdivideUVLayers(W, *bakedSubdivisionUVs);
+                SubdivideLevel(W, mod->subSimple);
+            }
             // NO se toca el shading: subdividir no es suavizar. Cada cara hija hereda el flag de su madre
             // (SubdivideLevel), asi que una malla plana sigue facetada y una suave sigue suave.
+        } else if (mod->type == ModifierType::Displace) {
+            DisplacePoly(W, *mod);
+        } else if (mod->type == ModifierType::Wireframe) {
+            W.weights.clear();
+            WireframePoly(W, mod->wireframe);
         } else if (mod->type == ModifierType::Decimate) {
+            W.weights.clear();
             DecimatePoly(W, *m, mod->decimate);
             if (!render) mod->decimateFaces = (int)W.F.size();
         } else if (mod->type == ModifierType::Screw){
+            W.weights.clear();
             int st = (int)((render ? mod->screwRenderSteps : mod->screwSteps) + 0.5f);
             if (st < 2) st = 2; if (st > 512) st = 512;
             ScrewPoly(W, mod->screwAxis, mod->screwAngle, mod->screwHeight, st, mod->screwStretchU, mod->screwStretchV, mod->screwFlip, mod->screwMerge, mod->screwSmooth);
+            if (!W.F.empty() && (mod->screwStretchU || mod->screwStretchV)) W.hasUV = true;
         } else if (mod->type == ModifierType::Mirror){
             Vector3 c(0,0,0), axX(1,0,0), axY(0,1,0), axZ(0,0,1);
             // BASE (igual que ClipMirrorVerts): esto GENERA la malla del modificador
@@ -4377,6 +4859,7 @@ static bool Mesh_ApplyStack(Mesh* m, bool render, PolyMesh& W, bool& outSmooth,
             // SCATTER (edit/ScatterMod.h): las copias sobre la malla de hasta aca. En modo unida su geometria se suma a W
             // (sus materiales, en W.extraMats); en instancias solo quedan las colocaciones (las dibuja W3dScatterRender)
             W3dScatterRun(mod, m, W, render);
+            if (mod->scatMode == 0) W.weights.clear();
         } else if (mod->type == ModifierType::Boolean){
             // BOOLEAN: la otra malla (target) se trae al espacio LOCAL de esta (base, sin constraints ni
             // anim: misma regla que el Mirror) y se opera sobre poligonos. Sin target valido, no hace nada.
@@ -4399,6 +4882,7 @@ static bool Mesh_ApplyStack(Mesh* m, bool render, PolyMesh& W, bool& outSmooth,
                             std::vector<unsigned char>& fcol = B.Fcol[f]; std::vector<unsigned char> rc;
                             for (int k = (int)fcol.size()/4 - 1; k >= 0; k--) for (int q = 0; q < 4; q++) rc.push_back(fcol[k*4+q]); fcol.swap(rc);
                         }
+                    W.weights.clear();
                     BooleanPoly(W, B, mod->boolOp, 0);   // las caras que vienen de B: mesh part 0 de esta malla
                     mod->boolTargetGeoVer = tm->geoVersion; // con ESTA geometria del target se genero
                 }
@@ -5250,6 +5734,39 @@ void Mesh::ApplyActiveModifier() {
     Modifier* mod = modifiers[activeModifier];
     if (mod->type == ModifierType::CullingTri) return; // el PVS no hornea nada: la malla ya esta intacta (el panel oculta el Apply)
     if (mod->type == ModifierType::Scatter && W3dScatterCircularCollection(mod->scatSource, mod->target, this)) return;
+    if (mod->type == ModifierType::Displace) {
+        if (mod->displace.strength == 0.0f) return;
+        LoadDisplaceImage(mod->displaceImage, W3dDisplaceTexturePath(*mod));
+        if (mod->displaceImage.heightmap.empty()) return;
+        {
+            // With the same topology the apply operation can keep every corner layer
+            // and re-anchor sharp edges and UV seams to the new positions.
+            PolyMesh poly;
+            std::vector<int> sourceVertices;
+            BuildPolyMesh(this, poly, false, &sourceVertices);
+            if (!mod->displace.group.empty()) poly.weights[mod->displace.group];
+            BuildDisplaceWeights(*this, poly, sourceVertices);
+            DisplacePoly(poly, *mod);
+            UndoCaptureMeshGeo(this);
+            {
+                W3dMoveVerts move(this);
+                std::vector<int> topo(vertexSize, -1);
+                for (size_t v = 0; v < sourceVertices.size(); ++v) topo[sourceVertices[v]] = (int)v;
+                const bool hasReps = posRep.size() == (size_t)vertexSize;
+                for (int v = 0; v < vertexSize; ++v) {
+                    const int rep = hasReps && posRep[v] >= 0 && posRep[v] < vertexSize ? posRep[v] : v;
+                    const Vector3& p = poly.P[topo[rep]];
+                    vertex[v * 3] = p.x;
+                    vertex[v * 3 + 1] = p.y;
+                    vertex[v * 3 + 2] = p.z;
+                }
+            }
+            UndoModRemove(this);
+            UndoMergeLast(2);
+            GenerateRender();
+            return;
+        }
+    }
     if (mod->type == ModifierType::Armature) {
         // APPLY ARMATURE: hornea la POSE deformada del frame actual en la malla editable (mueve vertices + normales a
         // la posicion actual) y saca el modificador. El skinning deja de deformar (queda congelado).
@@ -5289,18 +5806,17 @@ void Mesh::ApplyActiveModifier() {
         GenerateRender();        // re-mergea (suelda la costura) + recalcula normales continuas; sin stack -> genValid=false
         return;
     }
-    // OTROS tipos (Subdivision, Screw): hornear MANTENIENDO LOS QUADS (no triangulado). Usa el mismo pipeline de
-    // poligonos y baja los POLIGONOS a faces3d -> quedas con topologia de quads limpia para seguir editando.
-    UndoCaptureMeshGeo(this); // Ctrl+Z: snapshot pre-apply
+    // Apply the selected operation to the editable mesh; the remaining stack
+    // evaluates over that result. Keep polygons instead of baking render triangles.
     const bool decimate = mod->type == ModifierType::Decimate;
-    std::vector<Modifier*> baked;
+    const bool subdivide = mod->type == ModifierType::SubdivisionSurface;
+    std::vector<UVMap> bakedUV;
     PolyMesh W; bool outSmooth=false;
-    if (!Mesh_ApplyStack(this, false, W, outSmooth, decimate ? activeModifier+1 : -1, decimate ? &baked : NULL)){
-        UndoModRemove(this); UndoMergeLast(2); return;
-    }
+    if (!Mesh_ApplyStack(this, false, W, outSmooth, activeModifier, subdivide ? &bakedUV : NULL)) return;
     if (decimate && W.Fcorner.size() == W.F.size()) {
+        UndoCaptureMeshGeo(this);
         ApplyDecimateCorners(this, W);
-        UndoModRemoveBaked(this, baked);
+        UndoModRemove(this);
         UndoMergeLast(2);
         GenerateRender();
         return;
@@ -5309,7 +5825,8 @@ void Mesh::ApplyActiveModifier() {
     std::vector<GLfloat> gvp; std::vector<GLbyte> gvn; std::vector<GLfloat> gvu; std::vector<GLubyte> gvc;
     std::vector<std::vector<int> > poly; std::vector<int> polyMat, polySmooth;
     PolyARenderVerts(W, smooth, gvp,gvn,gvu,gvc, poly, polyMat, &polySmooth);
-    if (gvp.empty() || poly.empty()){ UndoModRemove(this); UndoMergeLast(2); return; }
+    if (gvp.empty() || poly.empty()) return;
+    UndoCaptureMeshGeo(this);
     // los materiales de las copias de un Scatter (modo unida) pasan a ser mesh parts de la malla, en el orden de
     // W.extraMats: la cara con Fmat = (partes de antes) + k queda en la parte nueva k
     for (size_t k = 0; k < W.extraMats.size(); k++) {
@@ -5326,7 +5843,10 @@ void Mesh::ApplyActiveModifier() {
     faces3d.clear(); looseEdges.clear();
     for (size_t f=0; f<poly.size(); f++){ MeshFace mf; mf.mat=polyMat[f]; mf.smooth = (f < polySmooth.size()) ? polySmooth[f] : -1; // <- POLIGONO (quad), no triangulos; conserva el shading por cara
         for (size_t c=0;c<poly[f].size();c++) mf.idx.push_back(poly[f][c]); faces3d.push_back(mf); }
+    const int previousUV = uvActiveMap;
     FreeLayers(false);         // capas de otro tamano; false = PRESERVAR los vertex groups (el skinning), como el Join
+    for (size_t k = 0; k < bakedUV.size(); ++k) uvMaps.push_back(new UVMap(bakedUV[k]));
+    if (!uvMaps.empty()) uvActiveMap = previousUV >= 0 && previousUV < (int)uvMaps.size() ? previousUV : 0;
     vertCtrlPoint.clear();     // la numeracion vieja no aplica a la malla rebuildeada: GenerateRender la re-deriva por posicion
     // UV GROUPS: sus indices son RENDER-VERTS y la malla es OTRA (subdivision/screw horneados) ->
     // los pesos no tienen a que apuntar. Se vacian PERO el grupo QUEDA (su nombre es el binding
@@ -5334,12 +5854,7 @@ void Mesh::ApplyActiveModifier() {
     // SI sobreviven: se re-derivan por posicion.
     for (size_t g = 0; g < uvGroups.size(); g++)
         if (uvGroups[g]) { uvGroups[g]->verts.clear(); uvGroups[g]->weights.clear(); }
-    // horneamos TODO el stack -> vaciarlo entero (materialsGroup se conserva; GenerateRender rearma los rangos).
-    // Por la puerta del undo: los modificadores NO se liberan (los adopta el paso), asi el Ctrl+Z los
-    // devuelve y ademas ninguna de sus direcciones queda libre para reciclarse mientras un DeleteUndo
-    // todavia se guarda uno de esos punteros (ver UndoModRemove / ModStackUndo en undo/Undo.h).
-    if (decimate) UndoModRemoveBaked(this, baked);
-    else UndoModEmpty(this);
+    UndoModRemove(this);
     UndoMergeLast(2);
     GenerateRender();           // rebuild desde faces3d (mergea + capas + normales); sin stack -> genValid queda false
 }
@@ -5912,7 +6427,12 @@ void Mesh::GenerateRender(bool recomputeNormals) {
     // un borde sharp corta el grupo). Sin bordes sharp = todo suave; con sharp = cilindro.
     // Path rapido PorCara SOLO si es flat global y NINGUNA cara tiene override per-cara (Face>Shade sobre seleccion);
     // si hay override o es smooth -> ConSharp (respeta el flag smooth POR CARA de cada faces3d).
-    if (!recomputeNormals){
+    std::vector<int> sculptGroups;
+    if (recomputeNormals && InteractionMode == SculptMode && this == ActiveObj) {
+        W3dBuildSculptNormalGroups(*this, sculptGroups);
+        std::vector<Vector3> sums;
+        WriteCornerGroupNormals(*this, sculptGroups, sums);
+    } else if (!recomputeNormals){
         // CONSERVAR las normales actuales (JOIN): cornerNormal se llena DESDE normals[] -> el merge de abajo usa la
         // normal real de cada vertice (la del archivo, con sus splits) y NO se redondean los bordes filosos.
         SyncCornerNormal();
@@ -5943,12 +6463,22 @@ void Mesh::GenerateRender(bool recomputeNormals) {
     UVMap* um = (uvActiveMap>=0 && uvActiveMap<(int)uvMaps.size()) ? uvMaps[uvActiveMap] : NULL;
     ColorLayer* cl = (activeColor>=0 && activeColor<(int)colorLayers.size()) ? colorLayers[activeColor] : NULL;
     bool tUV  = um && (int)um->uv.size()==nC*2;
-    // CAPAS UV EXTRA (las no activas con tamano valido): entran en la CLAVE del merge (un seam de la capa 2 tambien
-    // parte el render-vert) y salen por render-vert en uvExtra (Mesh.h)
-    std::vector<const UVMap*> umX;
-    for (size_t k=0;k<uvMaps.size();k++) umX.push_back(((int)k!=uvActiveMap && (int)uvMaps[k]->uv.size()==nC*2) ? uvMaps[k] : (const UVMap*)NULL);
-    std::vector< std::vector<GLfloat> > vux(uvMaps.size());
-    const int oldN = vertexSize;
+    // Several meshes have UVs in the render arrays before the editor creates
+    // corner layers. Both sources must take part in the split key.
+    const size_t uvLayerCount = (std::max)(uvMaps.size(), uvExtra.size());
+    std::vector<size_t> extraUV;
+    std::vector<const GLfloat*> cornerUV(uvLayerCount, NULL), renderUV(uvLayerCount, NULL);
+    std::vector<std::vector<GLfloat> > vux(uvLayerCount);
+    for (size_t k = 0; k < uvLayerCount; ++k) {
+        if ((int)k == uvActiveMap) continue;
+        if (k < uvMaps.size() && uvMaps[k] && uvMaps[k]->uv.size() == (size_t)nC * 2 && nC > 0)
+            cornerUV[k] = &uvMaps[k]->uv[0];
+        if (k < uvExtra.size() && uvExtra[k].size() == (size_t)vertexSize * 2 && vertexSize > 0)
+            renderUV[k] = &uvExtra[k][0];
+        if (cornerUV[k] || renderUV[k]) extraUV.push_back(k);
+    }
+    std::vector<char> keyBuffer(44 + 8 * extraUV.size());
+    char* buf = &keyBuffer[0];
     bool tCol = cl && !cl->perVertex && (int)cl->color.size()==nC*4;
     bool tNor = (normals != NULL);
     bool tCN  = ((int)cornerNormal.size() == nC*3); // normal AUTORITATIVA por corner
@@ -5969,15 +6499,23 @@ void Mesh::GenerateRender(bool recomputeNormals) {
             GLbyte nbx=0,nby=127,nbz=0; // normal del corner: autoritativa si esta, sino el render viejo
             if (tCN){ nbx=cornerNormal[L*3]; nby=cornerNormal[L*3+1]; nbz=cornerNormal[L*3+2]; }
             else if (tNor){ nbx=normals[gv*3]; nby=normals[gv*3+1]; nbz=normals[gv*3+2]; }
-            float u0 = tUV ? um->uv[L*2] : 0.0f, v0 = tUV ? um->uv[L*2+1] : 0.0f;
+            const GLfloat* sourceUV = tUV ? &um->uv[L*2] : uv ? &uv[gv*2] : NULL;
+            float u0 = sourceUV ? sourceUV[0] : 0.0f, v0 = sourceUV ? sourceUV[1] : 0.0f;
             GLubyte r=255,g=255,b=255,a=255; if (tCol){ r=cl->color[L*4];g=cl->color[L*4+1];b=cl->color[L*4+2];a=cl->color[L*4+3]; }
-            char buf[40 + 8*16]; int p=0;
+            int p=0;
             memcpy(buf+p,&px,4);p+=4; memcpy(buf+p,&py,4);p+=4; memcpy(buf+p,&pz,4);p+=4;
             memcpy(buf+p,&u0,4);p+=4; memcpy(buf+p,&v0,4);p+=4;
-            for (size_t k=0;k<umX.size() && k<16;k++) if (umX[k]) { memcpy(buf+p,&umX[k]->uv[L*2],4);p+=4; memcpy(buf+p,&umX[k]->uv[L*2+1],4);p+=4; }
+            for (size_t i = 0; i < extraUV.size(); ++i) {
+                const size_t k = extraUV[i];
+                const GLfloat* value = cornerUV[k] ? cornerUV[k] + L*2 : renderUV[k] + gv*2;
+                memcpy(buf + p, value, 8); p += 8;
+            }
             buf[p++]=(char)nbx;buf[p++]=(char)nby;buf[p++]=(char)nbz;
             buf[p++]=(char)r;buf[p++]=(char)g;buf[p++]=(char)b;buf[p++]=(char)a;
             if (g_cornersSeparated) { memcpy(buf+p,&L,4); p+=4; }   // Vertex Paint: un render-vert POR CORNER (ver W3dRenderCornersSeparated)
+            // Two sharp or flat groups can have equal normals on a flat surface.
+            // Keep their render vertices separate so they can diverge on the next dab.
+            if (!sculptGroups.empty()) { memcpy(buf+p,&sculptGroups[L],4); p+=4; }
             std::string key(buf,p);
             std::map<std::string,int>::iterator it=map.find(key);
             int gi;
@@ -5986,7 +6524,11 @@ void Mesh::GenerateRender(bool recomputeNormals) {
                 vp.push_back(px);vp.push_back(py);vp.push_back(pz);
                 vn.push_back(nbx);vn.push_back(nby);vn.push_back(nbz);
                 vu.push_back(u0);vu.push_back(v0);
-                for (size_t k=0;k<umX.size();k++) if (umX[k]) { vux[k].push_back(umX[k]->uv[L*2]); vux[k].push_back(umX[k]->uv[L*2+1]); }
+                for (size_t i = 0; i < extraUV.size(); ++i) {
+                    const size_t k = extraUV[i];
+                    const GLfloat* value = cornerUV[k] ? cornerUV[k] + L*2 : renderUV[k] + gv*2;
+                    vux[k].push_back(value[0]); vux[k].push_back(value[1]);
+                }
                 vc.push_back(r);vc.push_back(g);vc.push_back(b);vc.push_back(a);
                 // origen para la vertex anim: normalmente el vert VIEJO gv (splits incluidos).
                 // RECETA onlyUV (duplicar/extrude): gv es el vert appendeado y su receta apunta
@@ -6030,8 +6572,12 @@ void Mesh::GenerateRender(bool recomputeNormals) {
             else if (o>=0 && o<vertexSize){ int gi=(int)(vp.size()/3);
                 vp.push_back(vertex[o*3]);vp.push_back(vertex[o*3+1]);vp.push_back(vertex[o*3+2]);
                 vn.push_back(0);vn.push_back(127);vn.push_back(0);
-                vu.push_back(0);vu.push_back(0);
-                for (size_t k=0;k<umX.size();k++) if (umX[k]) { vux[k].push_back(0);vux[k].push_back(0); }
+                vu.push_back(uv ? uv[o*2] : 0.0f); vu.push_back(uv ? uv[o*2+1] : 0.0f);
+                for (size_t j = 0; j < extraUV.size(); ++j) {
+                    const size_t k = extraUV[j];
+                    vux[k].push_back(renderUV[k] ? renderUV[k][o*2] : 0.0f);
+                    vux[k].push_back(renderUV[k] ? renderUV[k][o*2+1] : 0.0f);
+                }
                 vc.push_back(255);vc.push_back(255);vc.push_back(255);vc.push_back(255);
                 newToOld.push_back(o);
                 oldToNew[o]=gi; nn[s]=gi;
@@ -6046,8 +6592,13 @@ void Mesh::GenerateRender(bool recomputeNormals) {
         if (oldToNew[o]>=0) continue; // ya lo referencia una cara/arista (o un looseVert previo) -> NO es suelto, se descarta
         int gi=(int)(vp.size()/3);
         vp.push_back(vertex[o*3]);vp.push_back(vertex[o*3+1]);vp.push_back(vertex[o*3+2]);
-        vn.push_back(0);vn.push_back(127);vn.push_back(0); vu.push_back(0);vu.push_back(0);
-        for (size_t k=0;k<umX.size();k++) if (umX[k]) { vux[k].push_back(0);vux[k].push_back(0); }
+        vn.push_back(0);vn.push_back(127);vn.push_back(0);
+        vu.push_back(uv ? uv[o*2] : 0.0f); vu.push_back(uv ? uv[o*2+1] : 0.0f);
+        for (size_t j = 0; j < extraUV.size(); ++j) {
+            const size_t k = extraUV[j];
+            vux[k].push_back(renderUV[k] ? renderUV[k][o*2] : 0.0f);
+            vux[k].push_back(renderUV[k] ? renderUV[k][o*2+1] : 0.0f);
+        }
         vc.push_back(255);vc.push_back(255);vc.push_back(255);vc.push_back(255);
         newToOld.push_back(o);
         oldToNew[o]=gi; nLooseV.push_back(gi);
@@ -6058,17 +6609,7 @@ void Mesh::GenerateRender(bool recomputeNormals) {
     delete[] uv;          uv=new GLfloat[newN*2];      for(int i=0;i<newN*2;i++) uv[i]=vu[i];
     delete[] vertexColor; vertexColor=new GLubyte[newN*4]; for(int i=0;i<newN*4;i++) vertexColor[i]=vc[i];
     vertexSize=newN;
-    // capas UV extra al render nuevo: de las capas del editor (vux) o, sin capas, remapeando las viejas por newToOld
-    if (!uvMaps.empty()) uvExtra = vux;
-    else if (!uvExtra.empty()) {
-        for (size_t k=0;k<uvExtra.size();k++){
-            if ((int)uvExtra[k].size() != oldN*2) { uvExtra[k].clear(); continue; }
-            std::vector<GLfloat> nx((size_t)newN*2, 0.0f);
-            for (int gi=0; gi<newN && gi<(int)newToOld.size(); gi++){ const int o=newToOld[gi];
-                if (o>=0 && o<oldN){ nx[(size_t)gi*2]=uvExtra[k][(size_t)o*2]; nx[(size_t)gi*2+1]=uvExtra[k][(size_t)o*2+1]; } }
-            uvExtra[k].swap(nx);
-        }
-    }
+    uvExtra.swap(vux);
     // SKINNING: remapear vertCtrlPoint (render-vert -> control-point) al render NUEVO. El merge de arriba re-dedupea
     // los render verts, asi que el mapeo viejo queda invalido: sin esto, editar/joinear una malla skinneada rompia el
     // skin (los verts sin CP -> peso 0 -> la malla colapsaba). oldToNew mapea old->newValue; verts nuevos (loose) = -1.
@@ -6554,102 +7095,133 @@ static void UFUnion(std::vector<int>& uf, int a, int b){ int ra=UFFind(uf,a), rb
 // comparten un borde NO sharp; un borde sharp (o toda la malla flat) CORTA el grupo ->
 // esa cara queda con su propia normal (plana). Asi un cilindro shade-smooth con el aro
 // de las tapas marcado sharp: lados suaves + tapas planas + arista filosa.
-void Mesh::CornerNormalWithSharp(){
+namespace {
+
+struct NormalEdge {
+    int low, high;
+    bool blocked;
+};
+
+void BuildCornerNormalGroups(Mesh& mesh, std::vector<int>& groups, bool appendedVertices) {
+    const int count = mesh.CountCorners();
+    groups.resize(count);
+    for (int i = 0; i < count; ++i) groups[i] = i;
+    if (!mesh.vertex || count == 0) return;
+
+    const GLfloat* rest = mesh.RestPositions();
+    if (!rest) rest = mesh.vertex;
+    std::vector<int> exact;
+    if (mesh.posRep.size() != (size_t)mesh.vertexSize && (!appendedVertices || mesh.posRep.empty())) {
+        // Topology is being rebuilt. Coincident corners still need the same key.
+        std::map<std::string, int> positions;
+        exact.resize(mesh.vertexSize);
+        for (int v = 0; v < mesh.vertexSize; ++v) {
+            const std::pair<std::map<std::string, int>::iterator, bool> item =
+                positions.insert(std::make_pair(PosKey12(rest + v * 3), v));
+            exact[v] = item.first->second;
+        }
+    }
+    const bool hasSharp = !mesh.sharpEdges.empty();
+    std::map<std::pair<int, int>, NormalEdge> edges;
+    int base = 0;
+    for (size_t f = 0; f < mesh.faces3d.size(); ++f) {
+        const MeshFace& face = mesh.faces3d[f];
+        const std::vector<int>& ring = face.idx;
+        const bool flat = face.smooth == 0 || (face.smooth < 0 && !mesh.meshSmooth);
+        for (size_t k = 0; k < ring.size(); ++k) {
+            const size_t next = (k + 1) % ring.size();
+            const int a = ring[k], b = ring[next];
+            if (a < 0 || b < 0 || a >= mesh.vertexSize || b >= mesh.vertexSize) continue;
+            const int ra = exact.empty() ? ((size_t)a < mesh.posRep.size() ? mesh.posRep[a] : a) : exact[a];
+            const int rb = exact.empty() ? ((size_t)b < mesh.posRep.size() ? mesh.posRep[b] : b) : exact[b];
+            int lo = base + (int)k, hi = base + (int)next;
+            if (ra == rb) { UFUnion(groups, lo, hi); continue; }
+            if (ra > rb) std::swap(lo, hi);
+            bool blocked = flat;
+            if (!blocked && hasSharp) {
+                const std::string p = PosKey12(rest + a * 3), q = PosKey12(rest + b * 3);
+                blocked = mesh.sharpEdges.count(p < q ? p + q : q + p) != 0;
+            }
+            const NormalEdge edge = {lo, hi, blocked};
+            const std::pair<int, int> key((std::min)(ra, rb), (std::max)(ra, rb));
+            const std::pair<std::map<std::pair<int, int>, NormalEdge>::iterator, bool> item =
+                edges.insert(std::make_pair(key, edge));
+            if (!item.second && !blocked && !item.first->second.blocked) {
+                UFUnion(groups, lo, item.first->second.low);
+                UFUnion(groups, hi, item.first->second.high);
+            }
+        }
+        base += (int)ring.size();
+    }
+    for (int i = 0; i < count; ++i) groups[i] = UFFind(groups, i);
+}
+}
+
+void W3dBuildSculptNormalGroups(Mesh& mesh, std::vector<int>& groups) {
+    BuildCornerNormalGroups(mesh, groups, true);
+}
+
+static void WriteCornerGroupNormals(Mesh& mesh, const std::vector<int>& groups, std::vector<Vector3>& sums) {
+    sums.assign(groups.size(), Vector3());
+    size_t corner = 0;
+    for (size_t f = 0; f < mesh.faces3d.size(); ++f) {
+        const std::vector<int>& ring = mesh.faces3d[f].idx;
+        Vector3 normal;
+        for (size_t k = 0; k < ring.size(); ++k) {
+            const int a = ring[k], b = ring[(k + 1) % ring.size()];
+            if (a < 0 || b < 0 || a >= mesh.vertexSize || b >= mesh.vertexSize) continue;
+            const GLfloat* p = mesh.vertex + a * 3;
+            const GLfloat* q = mesh.vertex + b * 3;
+            normal.x += (p[1] - q[1]) * (p[2] + q[2]);
+            normal.y += (p[2] - q[2]) * (p[0] + q[0]);
+            normal.z += (p[0] - q[0]) * (p[1] + q[1]);
+        }
+        const float length = normal.Length();
+        normal = length > 1e-6f ? normal * (1.0f / length) : Vector3(0, 1, 0);
+        for (size_t k = 0; k < ring.size(); ++k, ++corner) sums[groups[corner]] += normal;
+    }
+    for (size_t i = 0; i < groups.size(); ++i) {
+        if ((int)i != groups[i]) continue;
+        const float length = sums[i].Length();
+        sums[i] = length > 1e-6f ? sums[i] * (127.0f / length) : Vector3(0, 127, 0);
+    }
+    mesh.cornerNormal.resize(groups.size() * 3);
+    for (size_t i = 0; i < groups.size(); ++i) {
+        const Vector3& n = sums[groups[i]];
+        for (int k = 0; k < 3; ++k) mesh.cornerNormal[i * 3 + k] = (GLbyte)n[k];
+    }
+}
+
+void Mesh::CornerNormalWithSharp() {
     if (!vertex || faces3d.empty()) return;
-    int nC = CountCorners();
-    if (nC <= 0) return;
-    cornerNormal.resize((size_t)nC * 3);
+    std::vector<int> groups;
+    std::vector<Vector3> sums;
+    BuildCornerNormalGroups(*this, groups, false);
+    WriteCornerGroupNormals(*this, groups, sums);
+}
 
-    // 1) normal Newell por cara + de que cara es cada corner + si la cara es FLAT (per-cara: -1 hereda meshSmooth)
-    std::vector<float> fn(faces3d.size() * 3, 0.0f);
-    std::vector<int> cornerFace(nC, -1);
-    std::vector<char> faceFlat(faces3d.size(), 0);
-    for (size_t f=0; f<faces3d.size(); f++){ int sm=faces3d[f].smooth; faceFlat[f] = (sm==0) || (sm<0 && !meshSmooth) ? 1 : 0; }
-    std::vector<int> uf(nC); for (int i = 0; i < nC; i++) uf[i] = i;
-    int L = 0;
-    for (size_t f = 0; f < faces3d.size(); f++) {
-        const std::vector<int>& ring = faces3d[f].idx;
-        int m = (int)ring.size();
-        float nx=0, ny=0, nz=0;
-        for (int k = 0; k < m; k++) {
-            int ia = ring[k], ib = ring[(k+1)%m];
-            if (ia<0||ia>=vertexSize||ib<0||ib>=vertexSize) continue;
-            GLfloat* a=&vertex[ia*3]; GLfloat* b=&vertex[ib*3];
-            nx += (a[1]-b[1])*(a[2]+b[2]); ny += (a[2]-b[2])*(a[0]+b[0]); nz += (a[0]-b[0])*(a[1]+b[1]);
+bool W3dUpdateSculptNormals(Mesh& mesh, const std::vector<int>& groups,
+                            std::vector<Vector3>& sums, std::vector<int>& written) {
+    if (!mesh.normals) return false;
+    WriteCornerGroupNormals(mesh, groups, sums);
+    mesh.UninstantiateData(W3DMD_NOR);
+    written.assign(mesh.vertexSize, -1);
+    size_t corner = 0;
+    for (size_t f = 0; f < mesh.faces3d.size(); ++f) {
+        const std::vector<int>& ring = mesh.faces3d[f].idx;
+        for (size_t k = 0; k < ring.size(); ++k, ++corner) {
+            const int v = ring[k];
+            if (v < 0 || v >= mesh.vertexSize) continue;
+            GLbyte* dst = mesh.normals + v * 3;
+            const GLbyte* src = &mesh.cornerNormal[corner * 3];
+            if (written[v] >= 0 && written[v] != groups[corner] && std::memcmp(dst, src, 3) != 0)
+                return false; // This mesh still shares a render vertex across a hard edge.
+            if (written[v] >= 0) continue;
+            std::memcpy(dst, src, 3);
+            written[v] = groups[corner];
         }
-        float ln = sqrtf(nx*nx+ny*ny+nz*nz); if (ln>1e-6f){ nx/=ln; ny/=ln; nz/=ln; } else { nx=0; ny=1; nz=0; }
-        fn[f*3]=nx; fn[f*3+1]=ny; fn[f*3+2]=nz;
-        for (int k = 0; k < m; k++){ if (L < nC) cornerFace[L]=(int)f; L++; }
     }
-
-    // 2) por cada borde compartido (key por posicion) unir los corners de las 2 caras en
-    //    cada extremo, SALVO que sea sharp (o la malla flat = todo sharp -> nunca une)
-    std::map<std::string, std::pair<int,int> > seen; // key -> (cornerEnBajo, cornerEnAlto) de la 1er cara
-    // EL BORDE COMPARTIDO se reconoce por la TOPOLOGIA (posRep: la posicion cuantizada a 1e-4), no por los bits exactos:
-    // la costura de una esfera UV tiene los dos lados en "el mismo lugar" pero con floats distintos (sin(2 pi) no es 0) y
-    // quedaba cortada (un salto en el sombreado al orbitar). La clave EXACTA sigue para los bordes sharp (asi se guardan)
-    const bool hasRep = ((int)posRep.size() == vertexSize);
-    std::map<std::pair<int,int>, std::pair<int,int> > seenT;   // (rep bajo, rep alto) -> corners de la 1er cara
-    std::map<std::pair<int,int>, std::string> ekFirst;         // (y la clave exacta de su borde, por si es sharp)
-    L = 0;
-    // las CLAVES salen de RestPositions (donde viven sharpEdges), NO de vertex[]: con la
-    // malla POSADA por una vertex anim ninguna clave matcheaba y los bordes filosos se
-    // ablandaban justo mientras se anima. Las NORMALES de arriba si van con vertex[]: esas
-    // son la geometria real que hay que sombrear.
-    const GLfloat* PK = RestPositions();
-    if (!PK) PK = vertex;
-    for (size_t f = 0; f < faces3d.size(); f++) {
-        const std::vector<int>& ring = faces3d[f].idx;
-        int m = (int)ring.size();
-        for (int k = 0; k < m; k++) {
-            int ia = ring[k], ib = ring[(k+1)%m];
-            int ca = L + k, cb = L + ((k+1)%m);     // corners en ia, ib
-            if (ia<0||ia>=vertexSize||ib<0||ib>=vertexSize) continue;
-            std::string pkA = PosKey12(&PK[ia*3]);
-            std::string pkB = PosKey12(&PK[ib*3]);
-            const int ta = hasRep ? posRep[ia] : ia, tb = hasRep ? posRep[ib] : ib;
-            // ARISTA DEGENERADA (las dos puntas en el mismo lugar: el polo de una esfera UV, un quad con un lado
-            // colapsado): sus dos corners son el MISMO vertice -> mismo grupo. Antes se salteaba y cada corner del polo
-            // quedaba con solo dos caras: el polo salia en punta (una estrella)
-            if (hasRep ? (ta == tb) : (pkA == pkB)) { UFUnion(uf, ca, cb); continue; }
-            int loC, hiC; std::string ek;
-            if (pkA < pkB){ ek = pkA + pkB; } else { ek = pkB + pkA; }
-            if (hasRep) { if (ta < tb) { loC=ca; hiC=cb; } else { loC=cb; hiC=ca; } }
-            else if (pkA < pkB){ loC=ca; hiC=cb; } else { loC=cb; hiC=ca; }
-            if (hasRep) {
-                const std::pair<int,int> kt(ta < tb ? ta : tb, ta < tb ? tb : ta);
-                std::map<std::pair<int,int>, std::pair<int,int> >::iterator it = seenT.find(kt);
-                if (it == seenT.end()) { seenT[kt] = std::make_pair(loC, hiC); ekFirst[kt] = ek; }
-                else {
-                    int fOther = cornerFace[it->second.first];
-                    bool sharp = (sharpEdges.find(ek) != sharpEdges.end()) || (sharpEdges.find(ekFirst[kt]) != sharpEdges.end()) ||
-                                 faceFlat[f] || (fOther>=0 && faceFlat[fOther]);
-                    if (!sharp) { UFUnion(uf, it->second.first, loC); UFUnion(uf, it->second.second, hiC); }
-                }
-                continue;
-            }
-            std::map<std::string, std::pair<int,int> >::iterator it = seen.find(ek);
-            if (it == seen.end()) { seen[ek] = std::make_pair(loC, hiC); }
-            else {
-                // borde sharp si esta marcado, o si CUALQUIERA de las 2 caras del borde es flat (per-cara) -> corta el grupo
-                int fOther = cornerFace[it->second.first];
-                bool sharp = (sharpEdges.find(ek) != sharpEdges.end()) || faceFlat[f] || (fOther>=0 && faceFlat[fOther]);
-                if (!sharp) { UFUnion(uf, it->second.first, loC); UFUnion(uf, it->second.second, hiC); }
-            }
-        }
-        L += m;
-    }
-
-    // 3) acumular la normal de cada grupo (raiz) y escribirla en sus corners
-    std::vector<float> acc(nC * 3, 0.0f);
-    for (int c = 0; c < nC; c++){ int r = UFFind(uf, c); int f = cornerFace[c]; if (f < 0) continue;
-        acc[r*3]+=fn[f*3]; acc[r*3+1]+=fn[f*3+1]; acc[r*3+2]+=fn[f*3+2]; }
-    for (int c = 0; c < nC; c++){ int r = UFFind(uf, c);
-        float nx=acc[r*3], ny=acc[r*3+1], nz=acc[r*3+2];
-        float ln=sqrtf(nx*nx+ny*ny+nz*nz);
-        GLbyte bx=0, by=127, bz=0;
-        if (ln>1e-6f){ nx/=ln; ny/=ln; nz/=ln; bx=(GLbyte)(nx*127.0f); by=(GLbyte)(ny*127.0f); bz=(GLbyte)(nz*127.0f); }
-        cornerNormal[c*3]=bx; cornerNormal[c*3+1]=by; cornerNormal[c*3+2]=bz; }
+    return true;
 }
 
 // ============================================================================
@@ -6735,7 +7307,7 @@ void Mesh::PopulateLayers() {
 // (por corner) a uv[]/vertexColor[] (por GPU vert). Lo llama el editor al cambiar de capa
 // activa o al editar una capa. (Sin re-split de verts: las capas de PopulateLayers/duplicadas
 // comparten el seam del render; cambiar seams es FASE 4 con GenerateRender.)
-void Mesh::ApplyLayersToRender() {
+void Mesh::ApplyLayersToRender(bool updateModifiers) {
     EnsureEditMesh(this);
     int nC = CountCorners();
     if (nC <= 0) return;
@@ -6780,13 +7352,22 @@ void Mesh::ApplyLayersToRender() {
     // los arrays de render cambiaron (uv/color/normales por corner): el VBO de Object Mode los tiene
     // subidos de ANTES y hay que re-subirlos, sino se sigue viendo el color viejo (el cubo "blanco"
     // con vertex color pintado, o la capa que no cambiaba al elegirla). Solo se invalida el VBO:
-    // no se toca skinGeomVersion porque la geometria no cambio (eso rehace el skinning al pedo).
+    // no se toca skinGeomVersion porque la geometria no cambio (eso rehace el skinning sin necesidad).
     vboGeomVer = 0xFFFFFFFFu;   // ninguna version real es esta -> el proximo draw re-sube todo
     // En Vertex Paint la malla que se DIBUJA es la generada (ver el pase de vertexPaintOn en Mesh.cpp),
     // y su color sale del stack: sin rehacerla, genColor queda con el color viejo y pintar no se ve.
     // Solo en ese modo: rehacer el stack en cada ApplyLayersToRender seria carisimo. Lo demuestra
     // "genColor sigue al pincel" de la prueba boolpaint.
-    if (vertexPaintOn && genValid) GenerateMeshModified();
+    if (!updateModifiers) return;
+    if (vertexPaintOn && genValid) { GenerateMeshModified(); return; }
+    for (size_t i = 0; um && i < modifiers.size(); ++i) {
+        const Modifier* mod = modifiers[i];
+        if (mod && mod->type == ModifierType::Displace && mod->displace.coordinates == DisplaceOptions::UV &&
+            ModifierGeneratesMesh(mod, (Object*)this == g_editMesh)) {
+            GenerateMeshModified();
+            break;
+        }
+    }
 }
 
 // ===== Las DOS unicas puertas al render (abstraccion: las ops NO tocan vertex[]/faces3d a
@@ -7123,9 +7704,7 @@ bool ConnectVerticesEdit(Mesh* m, W3dProj2D proj, void* ctx, std::string& msg) {
 }
 
 // ============================================================================
-//  INSET FACES (I en Edit Mode / menu Face). Codigo propio; el comportamiento es el de Blender:
-//
-//  - REGION (por defecto): las caras seleccionadas son UNA region. Su CONTORNO (aristas de una sola cara
+//  INSET FACES (I en Edit Mode / menu Face). - REGION (por defecto): las caras seleccionadas son UNA region. Su CONTORNO (aristas de una sola cara
 //    seleccionada) se corre hacia adentro 'grosor', sobre el plano de cada cara: por cada vertice del contorno
 //    nace uno nuevo, las caras de la region pasan a usar los nuevos y entre la arista vieja y la nueva queda
 //    un QUAD (el anillo). Lo de adentro de la region no se toca (salvo 'profundidad').
@@ -7282,7 +7861,7 @@ bool Mesh::InsetEdit(const InsetOptions& o, const std::vector<char>& selFace) {
             V3 dir = mean; float scale = 1.0f;
             // las dos aristas del contorno en caras de PLANOS distintos (3 caras de un cubo: el vertice sobre la
             // arista entre arriba y adelante): sumar sus "hacia adentro" apunta al interior del solido y el anillo
-            // hacia una V. Ahi el vertice corre por la arista que comparten esas caras, como en Blender
+            // hacia una V. Ahi el vertice corre por la arista que comparten esas caras
             bool breakAt = false;
             for (size_t k = 1; k < iv.normalsBorder.size(); k++)
                 if (Point(iv.normalsBorder[0], iv.normalsBorder[k]) < 0.999f) breakAt = true;
@@ -7504,7 +8083,7 @@ bool Mesh::BevelSelection(std::vector<char>& selRep, std::vector<std::pair<int,i
     EditMesh* e = edit;
     const int nV = vertexSize;
     const int nEV = (int)e->editVerts.size();
-    // las aristas de las CARAS elegidas (modo cara: se biselan todos sus bordes, como en Blender)
+    // las aristas de las CARAS elegidas (modo cara: se biselan todos sus bordes)
     std::vector<char> faceEdge(e->lineIdx.size() / 2, 0);
     if (EditSelectMode == SelFace) {
         for (size_t f = 0; f < e->faces.size(); f++) { if (f >= e->faceSel.size() || !e->faceSel[f]) continue;

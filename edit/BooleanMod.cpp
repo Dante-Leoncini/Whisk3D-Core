@@ -5,8 +5,7 @@
 //  los PLANOS del otro objeto (BSP a la csg.js) y eso fragmentaba de mas: el
 //  plano de una cara es infinito, asi que partia caras que ni tocaba, y dejaba
 //  vertices sobre los bordes de las caras vecinas (T-junctions) que al mover un
-//  vertice se abrian como grietas. El dueno lo vio enseguida en el cubo con el
-//  agujero: las paredes tenian que quedar quads intactos y la tapa un solo ngon.
+//  vertice se abrian como grietas. En una perforacion, las paredes conservan sus quads y la tapa queda como un solo ngon.
 //
 //  Ahora cada cara se corta SOLO por la CURVA DE INTERSECCION real con la otra
 //  malla: se intersecan cara contra cara (segmento comun de dos poligonos), los
@@ -488,8 +487,7 @@ static bool BridgeFree(float px, float py, float qx, float qy,
 // vecinos del agujero. Salen dos poligonos simples (sin vertices repetidos): un "cuadrado"
 // (esquina, esquina, vertice, vertice) y una "U" con TODO el resto (todas las esquinas + todos
 // los vertices del agujero: 4 + 8 = 12 en el cubo con el cilindro). Mas la "tapa" del agujero
-// aparte, para que la clasificacion decida si se queda. Lo propuso el dueno en vez del ojo de
-// cerradura (una "O" con una linea): un vertice repetido en la misma cara rompia la
+// aparte, para que la clasificacion decida si se queda. La representacion con un puente que repite vertices tenia un problema: un vertice repetido en la misma cara rompia la
 // triangulacion y las aristas al editar.
 static bool CutClosed(const Poly& P, const Chain& c, Poly& U, Poly& quad, Poly& cap) {
     if (c.pts.size() < 3) return false;

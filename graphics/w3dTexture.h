@@ -18,6 +18,8 @@
 
 #include "w3dBackend.h"   // (W3D_BACKEND_OPEN / CLOSE: varios backends en un ejecutable)
 namespace w3dEngine {
+    // Optional editor filter. A zero result lets the ordinary loader handle the file.
+    extern unsigned (*TextureDerivedLoader)(const char*, int*, int*);
 
     // Carga 'path' del disco y la sube como textura. Devuelve true y deja en
     // 'outId' el id de textura (!=0) si funciono. 'outW'/'outH' (opcionales)
@@ -98,6 +100,9 @@ namespace w3dEngine {
     void RegenerateMips(unsigned int id, int x, int y, const unsigned char* px1);
     // dimensiones con que se subio una textura (para el aspect ratio). false si no se conoce.
     bool TextureSize(unsigned int id, int& w, int& h);
+    // Texture-level sampling override for derived pixel art.
+    void TexSetNearest(unsigned int id, bool nearest);
+    bool TexUsesNearest(unsigned int id);
 
     // CAPTURA DE PANTALLA (un cuadro dibujado, copiado a una textura). ReserveScreen deja en 'id' (0 = crea una) una
     // textura RGB de w x h sin datos, sin mipmaps, LINEAR y sin repetir (w y h potencias de dos: el N95 no acepta

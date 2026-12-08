@@ -179,7 +179,7 @@ int W3dRootTypeDeduced(Object* root) { return HasScripts(root) ? W3D_ROOT_GAME :
 // DEDUCIR UNA SOLA VEZ: las escenas sin tipo guardado (un proyecto nuevo, o un .w3d viejo sin registro) toman el de su
 // contenido AL ABRIRSE (o al crearse la de fabrica) y desde ahi queda FIJO. Antes se recalculaba en cada consulta, y una
 // escena a la que se le agregaba un script pasaba sola a ser un juego (y en el menu dejaba de estar "Convertir en
-// juego"). Una escena PUEDE tener scripts (pedido del dueno, 2026-11-11): para animar o simular. El .w3d viejo con
+// juego"). Una escena PUEDE tener scripts: para animar o simular. El .w3d viejo con
 // scripts sigue abriendo como juego, como siempre. Lo llaman OpenProjectNow y W3dCreateDefaultScene.
 void W3dRootsSetTypesDeduced() {
     Ensure();
@@ -416,7 +416,7 @@ int W3dNewRoot(int type, const std::string& name) {
     Ensure();
     W3dRootRow f;
     f.type = (type == W3D_ROOT_PREFAB || type == W3D_ROOT_GAME) ? type : W3D_ROOT_SCENE;
-    f.typeExplicit = true;   // nacio con "New Scene" / "New Game" / "New Prefab": es lo que el usuario pidio
+    f.typeExplicit = true;   // nacio con "New Scene" / "New Game" / "New Prefab"
     f.name   = W3dRootFreeName(f.type, name, -1);
     Scene* r = W3dSceneNewRoot();
     W3dRootRegister(r);

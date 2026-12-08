@@ -125,17 +125,17 @@ extern bool g_objectsMoved;    // lo prenden los transforms de OBJETO (mover/rot
 
 // render EVENT-DRIVEN: el loop (PC/Symbian) solo redibuja si g_redraw esta en true
 // (lo prende cualquier input / resize) o si hay una animacion en play. Sino no hace
-// nada -> CPU casi 0 en reposo (como Blender). Cada plataforma lo prende en su input.
+// nada -> CPU casi 0 en reposo. Cada plataforma lo prende en su input.
 extern bool g_redraw;
 
 // === EDITOR: ajustes de transformacion (NO son del core/motor) ===
 // punto de pivote de la transformacion (rotar/escalar): desde donde y como giran
-// los objetos y sub-elementos de malla. Estilo Blender. Default = MedianPoint.
+// los objetos y sub-elementos de malla.. Default = MedianPoint.
 enum TransformPivot { PivotCursor3D, PivotIndividual, PivotMedian, PivotActive };
 extern int g_transformPivot;
 // editar la malla 3D SIN tocar las normales (checkbox). Si esta en false (default),
 // las normales se recalculan al CONFIRMAR el move/rotate/scale (no frame a frame).
-// distancia del Merge > By Distance (suelda verts a <= esta distancia). Default 0.0001 m (como Blender).
+// distancia del Merge > By Distance (suelda verts a <= esta distancia). Default 0.0001 m.
 extern float g_mergeDist;
 // modificadores: true durante el RENDER final -> Subdivision usa subRenderLevel en vez de subLevel (viewport).
 extern bool g_modRenderMode;

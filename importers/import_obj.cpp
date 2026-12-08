@@ -347,7 +347,7 @@ void LoadPendingTextures() {
 }
 
 // cuantas quedan en la cola sin decodificar. Lo mira el PLAY: no se puede
-// arrancar el juego con la mitad de las texturas en gris (reporte del dueno).
+// arrancar el juego con la mitad de las texturas en gris.
 // Las DORMIDAS no cuentan: son de materiales que nadie dibuja.
 int PendingTextures() {
     return (g_texPendIdx < g_pendingTex.size())
@@ -954,7 +954,7 @@ bool ReadOBJ(const std::vector<const char*>& lines,
 
     mesh->ComputeBorders(); // bordes unicos para contorno de seleccion / wireframe
 
-    // El OBJ no traia normales (vn) -> CALCULARLAS smooth (como Blender), sino la malla sale NEGRA/sin luz.
+    // El OBJ no traia normales (vn) -> CALCULARLAS smooth, sino la malla sale NEGRA/sin luz.
     // posRep ya esta listo de ComputeBorders; RecalculateNormals promedia por posicion (smooth).
     if (!mesh->normals && mesh->vertexSize > 0) {
         mesh->normals = new GLbyte[mesh->vertexSize * 3];

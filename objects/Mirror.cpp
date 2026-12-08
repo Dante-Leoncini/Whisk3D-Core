@@ -195,11 +195,9 @@ static void PlaneToSpaceLocal(const Matrix4& W, const float* world, float* out) 
 // ---------------------------------------------------------------------------
 //  EL GATE: cuando SE VE el reflejo de un target
 //
-//  Reporte del dueno: "el reflejo del personaje y del enemigo en el agua tiene que estar
-//  no solo al tocar el agua. si salta tambien y si esta al borde del agua
-//  tambien. solo cuando ya no se llega a reflejar deja de verse realmente".
 //
-//  El gate viejo preguntaba por PointFocus()/FocusRadius(), que para todo lo que no
+//
+//  El gate viejo preguntaba por PointFocus/FocusRadius, que para todo lo que no
 //  es una Mesh (un Empty que agrupa al personaje, por ejemplo) valen "el origen" y
 //  "cero": o sea que en la practica era "el ORIGEN del objeto esta adentro del
 //  rectangulo". Con el personaje parado en la orilla el origen caia afuera y el reflejo
@@ -209,8 +207,8 @@ static void PlaneToSpaceLocal(const Matrix4& W, const float* world, float* out) 
 //  el plano del agua (su AABB de MUNDO aplastado en X/Z, que la reflexion en Y no
 //  mueve) INTERSECTA el rectangulo del cuerpo de agua. Con eso:
 //    - saltando alto: sigue intersectando en X/Z -> se ve (mas chico y mas hondo);
-//    - en la orilla:  intersecta parcialmente    -> se ve RECORTADO por los planos;
-//    - ya afuera:     no intersecta              -> recien ahi se apaga.
+//    - en la orilla: intersecta parcialmente    -> se ve RECORTADO por los planos;
+//    - ya afuera: no intersecta              -> recien ahi se apaga.
 //  El unico caso vertical que apaga es "todo el cuerpo hundido": su reflejo cae
 //  ARRIBA del agua y el plano de recorte lo borraria igual.
 //
@@ -249,8 +247,7 @@ bool Mirror::TargetReflects(Object* tg) const {
 }
 
 // ---------------------------------------------------------------------------
-//  ORDEN DE PASADAS DEL ESPEJO (reporte del dueno: "algo me dice que estas
-//  ignorando el test de profundidad [...] el zbuffer lo tenes que hacer si o si")
+//  ORDEN DE PASADAS DEL ESPEJO
 //
 //  Antes el reflejo se dibujaba con `noDepth`, que es LITERALMENTE apagar
 //  el z-test: por eso se veia mal (el reflejo no se auto-ocultaba, y cualquier
@@ -261,10 +258,10 @@ bool Mirror::TargetReflects(Object* tg) const {
 //  La solucion correcta es la clasica de espejo con ESTENCIL, en cuatro pases.
 //  Todo lo demas de la escena sigue con el z-buffer prendido de punta a punta:
 //
-//    A) MARCAR  la lamina de agua en el estencil, CON z-test y sin escribir color
+//    A) MARCAR la lamina de agua en el estencil, CON z-test y sin escribir color
 //       ni profundidad. Lo que este DELANTE del agua (el puente que cruza el
 //       estanque) no la marca -> ahi no va a haber reflejo. [prueba (b)]
-//    B) BORRAR  la profundidad SOLO adentro de la marca. Aca muere el motivo por
+//    B) BORRAR la profundidad SOLO adentro de la marca. Aca muere el motivo por
 //       el que existia `noDepth`: el fondo opaco del estanque deja de
 //       ganarle al reflejo, sin tener que apagar el z-test. [prueba (c)]
 //    C) REFLEJO dibujado adentro de la marca, CON z-test Y escritura de z (asi el
@@ -282,11 +279,11 @@ bool Mirror::TargetReflects(Object* tg) const {
 //       el z-test y para que lo que venga detras no se cuele por el agujero.
 //
 //  Y el ORDEN GENERAL de la escena, que es orden de ARBOL (Object::Render), queda
-//  como pidio el dueno y como lo declara la escena que lo motivo:
+//  y como lo declara la escena que lo motivo:
 //       cielo -> escenario SOLIDO -> ESPEJOS (A,B,C,D) -> agua/alpha -> personaje,
 //       enemigos y demas entidades -> particulas -> HUD.
 //
-//  Sin buffer de estencil en el contexto (StencilBits() == 0) se cae al camino
+//  Sin buffer de estencil en el contexto (StencilBits == 0) se cae al camino
 //  viejo: recorte por planos + `noDepth`. Peor, pero nunca peor que antes.
 // ---------------------------------------------------------------------------
 
@@ -337,11 +334,7 @@ void Mirror::RenderObject() {
     //     como fallback para un contexto sin estencil.
     //
     //   * EN EL MUNDO lo recorta UN PLANO DE USUARIO sobre la superficie: el
-    //     semiespacio de ABAJO. Reporte del dueno: "el recorte del reflejo esta
-    //     mal y sale a traves del agua. cuando [el personaje] queda acostado en
-    //     el agua, la espalda del reflejo se ve por encima del [personaje]
-    //     original en vez de ser recortado."
-    //     LA CAUSA: un cuerpo MEDIO SUMERGIDO. La reflexion manda p -> p', y lo
+    //     semiespacio de ABAJO. LA CAUSA: un cuerpo MEDIO SUMERGIDO. La reflexion manda p -> p', y lo
     //     que esta BAJO el plano se refleja HACIA ARRIBA: sale al aire, por
     //     encima del cuerpo real. El estencil no puede verlo (esa imagen cae
     //     justo adentro de la silueta del agua en pantalla) y el gate
@@ -349,7 +342,7 @@ void Mirror::RenderObject() {
     //     El arreglo barato y de GL 1.1 / GL ES 1.1 puro es el plano de recorte
     //     de usuario (glClipPlane / GL_CLIP_PLANE0): UN plano, prendido SOLO
     //     durante el pase del reflejo, que descarta todo lo que quede del lado
-    //     de arriba. Sin planos disponibles (PlanesClipMax() == 0, el minimo
+    //     de arriba. Sin planos disponibles (PlanesClipMax == 0, el minimo
     //     que el estandar permite en GLES 1.1) PlanesClip es un no-op y el
     //     espejo sigue funcionando con el estencil solo, como antes.
     const bool withMask = crops && usesLimits && hasInv && gfx::StencilBits() > 0;
@@ -451,7 +444,7 @@ void Mirror::RenderObject() {
         // OPACO del estanque escribio z apenas debajo de la superficie y el
         // reflejo cae mas hondo todavia: con el z-test normal no pasaba UN SOLO
         // PIXEL, y por eso el motor terminaba apagando el z-test entero (que es
-        // justo lo que el dueno vio como "ignoras el test de profundidad").
+        // el test de profundidad quedaba sin aplicar).
         // Dejando la z en el plano LEJANO solo adentro de la silueta del agua, el
         // reflejo compite contra un buffer limpio y usa el z-buffer NORMAL.
         //

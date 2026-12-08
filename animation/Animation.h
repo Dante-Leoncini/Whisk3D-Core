@@ -331,17 +331,17 @@ void W3dKeysGetStats(W3dKeysStats& st);
 enum { KfCycleNo = 0, KfCycleRepeats = 1, KfCycleOffset = 2 };
 
 // ============================================================================
-// MODIFICADORES DE CURVA (la pila de cada curva, como los de Blender): cambian lo que la curva DEVUELVE sin tocar
+// MODIFICADORES DE CURVA (la pila de cada curva): cambian lo que la curva DEVUELVE sin tocar
 // sus keyframes. Se evaluan igual en el editor y en el juego (AnimProperty::EvalF).
-//   KfModCycles   repite la curva antes y/o despues de sus keyframes: Repeat Motion / with Offset / Mirrored, con
+//   KfModCycles repite la curva antes y/o despues de sus keyframes: Repeat Motion / with Offset / Mirrored, con
 //                 cuantas veces (0 = para siempre). Es el Repetir de siempre pero con mas modos y en la pila.
-//   KfModNoise    le suma ruido (turbulencia): Replace / Add / Subtract / Multiply; escala, fuerza, offset, fase,
+//   KfModNoise le suma ruido (turbulencia): Replace / Add / Subtract / Multiply; escala, fuerza, offset, fase,
 //                 profundidad (octavas), lacunaridad y rugosidad. "Legacy" = el de Blender viejo (2 y 0.5 fijos)
-//   KfModStep  la curva salta de a 'paso' frames (animacion "a dos", stop motion), desde 'offset'
-//   KfModSmooth    la suaviza con un filtro gaussiano de 'ancho' frames (sigma relativa al ancho)
+//   KfModStep la curva salta de a 'paso' frames (animacion "a dos", stop motion), desde 'offset'
+//   KfModSmooth la suaviza con un filtro gaussiano de 'ancho' frames (sigma relativa al ancho)
 // Cada uno tiene: prendido, influencia (opcional) y un rango de frames donde actua (opcional, con rampas).
 // Los TIEMPOS (Ciclos, Escalon) se aplican del ultimo al primero y los VALORES (Ruido, Suave, el offset de los
-// ciclos) del primero al ultimo, como en Blender. POD + floats: se guarda como una lista fija de numeros.
+// ciclos) del primero al ultimo. POD + floats: se guarda como una lista fija de numeros.
 // ============================================================================
 enum { KfModCycles = 0, KfModNoise = 1, KfModStep = 2, KfModSmooth = 3, KfModTypes = 4 };
 enum { KfCyclesNo = 0, KfCyclesRepeats = 1, KfCyclesOffset = 2, KfCyclesMirror = 3 };
@@ -523,11 +523,10 @@ public:
     // LAS TIRAS DE ESQUELETO de la escena (una cinematica o una pelicula, no un juego): el armature 'armature' toca
     // su clip 'clip' desde 'frame' (el frame 'frame' de la escena es el primero del clip) mientras se reproduce el
     // timeline, y se acomoda solo al mover la linea de tiempo; fuera del clip queda en su primera / ultima pose.
-    // COMO UNA TIRA NLA de Blender (2026-11-28: los marcianos de Marte tocan sus acciones a 0.77 y repetidas 5 veces):
+    // (2026-11-28: los marcianos de Marte tocan sus acciones a 0.77 y repetidas 5 veces):
     // 'scale' = cuantos cuadros de escena dura cada cuadro del clip (0.77 = mas rapido, 2 = a media velocidad) y
     // 'repeat' = cuantas veces se toca seguido (1.5 = una vez y media). La tira dura (fin - inicio del clip) x scale x
-    // repeat cuadros; ver W3dSkeletonTrackClipFrame. 'clipStart'..'clipEnd' = el pedazo del clip que toca (el "Action
-    // Clip" de la tira de Blender); clipEnd < clipStart (lo de siempre) = el clip entero
+    // repeat cuadros; ver W3dSkeletonTrackClipFrame. 'clipStart'..'clipEnd' = el pedazo del clip que toca ; clipEnd < clipStart (lo de siempre) = el clip entero
     // (El AUDIO de una escena es un objeto Sonido: main/objects/Sound.h)
     struct SkeletonTrack { std::string armature, clip; int frame; float scale, repeat; int clipStart, clipEnd;
                            SkeletonTrack() : frame(1), scale(1.0f), repeat(1.0f), clipStart(0), clipEnd(-1) {} };

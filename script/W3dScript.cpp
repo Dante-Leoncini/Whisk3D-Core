@@ -1706,10 +1706,9 @@ static int LSetRotation(lua_State* L) {
     return 0;
 }
 // ---- UN EJE SOLO ------------------------------------------------------------------------------------------------------
-// getRotationX/Y/Z(o) -> grados; setRotationX/Y/Z(o, grados): lo mismo que getRotation()/setRotation(), pero de UN eje (los
+// getRotationX/Y/Z(o) -> grados; setRotationX/Y/Z(o, grados): lo mismo que getRotation/setRotation, pero de UN eje (los
 // otros dos quedan como estaban). Ejes de Lua: getRotationZ es el giro sobre la VERTICAL, la Z del panel. Para lo de todos
-// los dias, sin armar los tres numeros: setRotationZ(o, getRotationZ(o) + 90 * dt) (pedido del dueno, 2026-11-11: "mas
-// directo y menos codigo"). En el motor la Y y la Z van cruzadas (W3dLuaAxes): la Z de Lua es rotEuler.y.
+// los dias, sin armar los tres numeros: setRotationZ(o, getRotationZ(o) + 90 * dt). En el motor la Y y la Z van cruzadas (W3dLuaAxes): la Z de Lua es rotEuler.y.
 static float* AxisRotMotor(Vector3& r, int axisLua) { return axisLua == 0 ? &r.x : (axisLua == 1 ? &r.z : &r.y); }
 static int AxisRotation(lua_State* L, int axisLua) {
     Object* o = W3dScriptParamObject(L, 1);

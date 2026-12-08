@@ -119,6 +119,7 @@ static bool NpotWithMipmaps() {
 #endif
 
 namespace w3dEngine {
+unsigned (*TextureDerivedLoader)(const char*, int*, int*) = 0;
 // (las texturas GL creadas menos las borradas: LiveTextures)
 static int g_liveTextures = 0;
 
@@ -129,7 +130,7 @@ static bool g_pixelatedGlobal = false;
 bool PixelatedGlobal()          { return g_pixelatedGlobal; }
 void SetPixelatedGlobal(bool on){ g_pixelatedGlobal = on; }
 
-// MIPMAPPING GLOBAL (pedido del dueno: "este proyecto tiene que tener mipmapping").
+// MIPMAPPING GLOBAL.
 // Default true; el proyecto lo puede apagar con `mipmaps: false` en la cabecera del
 // .w3d. Con pixelado la piramide va NEAREST_MIPMAP_LINEAR: conserva el look pixel
 // perfect de cerca y de lejos usa los niveles chicos (menos ruido y menos ancho de
@@ -179,7 +180,8 @@ static void TexMipsRegister(unsigned int id, bool with) {
 // ---------------------------------------------------------------------------
 struct TexParamState {
     signed char filter, wrap;
-    TexParamState() : filter(-1), wrap(-1) {}
+    bool nearest;
+    TexParamState() : filter(-1), wrap(-1), nearest(false) {}
 };
 static std::vector<TexParamState> g_texParamsVec;           // (por id, como g_texWithMipsVec)
 static std::map<unsigned int, TexParamState> g_texParams;   // los ids enormes
@@ -189,6 +191,16 @@ static TexParamState& TexParams(unsigned int id) {
         return g_texParamsVec[id];
     }
     return g_texParams[id];
+}
+
+void TexSetNearest(unsigned int id, bool nearest) {
+    if (id) TexParams(id).nearest = nearest;
+}
+
+bool TexUsesNearest(unsigned int id) {
+    if (id < kDirectTexIds) return id < g_texParamsVec.size() && g_texParamsVec[id].nearest;
+    const std::map<unsigned int, TexParamState>::const_iterator it = g_texParams.find(id);
+    return it != g_texParams.end() && it->second.nearest;
 }
 
 bool TexFilterChanges(unsigned int id, int signature) {
@@ -892,6 +904,7 @@ bool DecodeThumbnail(const char* path, int maxSize, unsigned char** outRGBA, int
 // ----------------------------------------------------------------------------
 #ifndef W3D_SYMBIAN
 bool LoadTexture(const char* path, unsigned int& outId, int* outW, int* outH) {
+    if (TextureDerivedLoader && (outId = TextureDerivedLoader(path, outW, outH))) return true;
     if (IsW3dt(path)) return LoadTextureW3dt(path, outId, outW, outH);   // (lista para la GPU: nada que decodificar)
     int w = 0, h = 0, channels = 0;
     // SIEMPRE a RGBA: con canales reales (req=0) una imagen en escala de grises entrega 1-2 bytes
@@ -938,8 +951,8 @@ bool LoadTexture(const char* path, unsigned int& outId, int* outW, int* outH) {
     if (id) g_liveTextures++;
     w3dEngine::BindTexture(id);   // por la abstraccion: el cache del backend queda al dia
 
-    // PIXELADO GLOBAL (pedido del dueno): NEAREST en min y mag. MIPMAPS: piramide
-    // segun MipmapsGlobal() (default ON; el .w3d lo apaga con `mipmaps: false`).
+    // PIXELADO GLOBAL: NEAREST en min y mag. MIPMAPS: piramide
+    // segun MipmapsGlobal (default ON; el .w3d lo apaga con `mipmaps: false`).
     // Con pixelado + mips el min-filter va NEAREST_MIPMAP_LINEAR: pixel perfect de
     // cerca, niveles chicos de lejos (TexFilter respeta esto en cada material).
     const bool pix = w3dEngine::PixelatedGlobal();

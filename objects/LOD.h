@@ -42,7 +42,7 @@ public:
     bool onlyCameraActive; // medir desde la Camera activa (mismo flag que Culling). Default false.
     // EL RENDER CON EL PRIMERO: en el render final (Render Image / Animation, el trazado de rayos, las sondas) se dibuja
     // SIEMPRE el primer hijo -el mas detallado- y en el viewport el que toque por distancia (sin umbrales: el ULTIMO).
-    // Es el "Simplificar" de Blender: un personaje o un escenario completo para la foto y uno liviano (decimado, la luz
+    // un personaje o un escenario completo para la foto y uno liviano (decimado, la luz
     // horneada) para animar en un telefono en tiempo real. Default false (el LOD de siempre)
     bool renderFirst;
 

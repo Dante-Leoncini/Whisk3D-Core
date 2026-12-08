@@ -436,7 +436,7 @@ void Camera::RenderObject() {
     w3dEngine::TexCoordPointer2f(12, lineV); // dummy valido
     w3dEngine::DrawLines(CameraEdgesSize);
     if (CameraActive == this) {
-        // triangulo SOLIDO arriba = camara activa (como Blender); PC
+        // triangulo SOLIDO arriba = camara activa; PC
         // tambien apaga el culling porque la cara se ve de ambos lados
         w3dEngine::Disable(w3dEngine::CullFace);
         w3dEngine::VertexPointer3f(0, faceV);

@@ -8,6 +8,7 @@
 // ============================================================================
 
 #include "w3dGraphics.h"
+#include "graphics/w3dTexture.h"
 #include "w3dBackend.h"   // el namespace propio del backend (varios en un ejecutable)
 
 #if defined(W3D_SYMBIAN)
@@ -237,7 +238,7 @@ static void MixUnit1Array(bool on);        // el array de UV de la unidad 1 (sig
 // ---- cache de MATERIAL y COLOR actual (por VALOR) ----
 // ApplyMaterial re-manda los 4 glMaterialfv + shininess + glColor4f por CADA
 // malla: con N mallas del mismo material eran ~6N llamadas identicas por frame
-// (el reporte del dueno: Claude, 16 mallas, UN material). El valor ES la clave:
+// (16 mallas con un material compartido). El valor ES la clave:
 // mandar lo que ya esta puesto no llama al driver.
 // OJO GL: con COLOR_MATERIAL prendido, ambient/diffuse del material TRACKEAN el
 // color actual -> ahi el cache de esos dos canales se invalida (Enable/Disable
@@ -1356,7 +1357,7 @@ void BlendMode(int mode) { // capa multi-pass sobre lo de abajo (W3dLayerMix, ob
 // ---- parametros de la textura activa ----
 // glTexParameter es estado DEL OBJETO textura: persiste con ella. La firma de lo
 // puesto se cachea POR TEXTURA (w3dTexture.cpp): re-mandar lo mismo por cada
-// malla que la usa era churn puro (Claude: 16 mallas x 4 glTexParameter = 64
+// malla que la usa era churn puro (16 mallas x 4 glTexParameter = 64
 // llamadas identicas por frame). Si se invalido el bind, consultar el ID real
 // antes de cambiar la textura: su firma tambien debe quedar actualizada.
 static unsigned int BoundTextureForParams() {
@@ -1367,6 +1368,7 @@ static unsigned int BoundTextureForParams() {
 }
 void TexFilter(bool linear) {
     const unsigned int id = BoundTextureForParams();
+    linear = linear && !TexUsesNearest(id);
     GLint f = linear ? GL_LINEAR : GL_NEAREST;
     // min-filter con MIPMAPS si esta textura subio piramide (TexHasMips) y el
     // mipmapping global esta prendido; pedirselo a una sin piramide = incompleta.
@@ -1581,6 +1583,7 @@ void MixTextures(unsigned int idB, float k, bool filtered, bool repeat, int mode
     const bool env     = envMode || (mode == 0 && gMixTexK != k);
     // los parametros son DEL OBJETO textura (la misma firma por textura que TexFilter / TexWrap de la unidad 0, asi las dos
     // unidades no se pisan); el min-filter con la piramide si la textura la subio (un lightmap lejos, sin moire)
+    filtered = filtered && !TexUsesNearest(idB);
     const bool withMips = MipmapsGlobal() && TexHasMips(idB);
     const bool filter   = TexFilterChanges(idB, (filtered ? 1 : 0) | (withMips ? 2 : 0));
     const bool wrap     = TexWrapChanges(idB, repeat ? 1 : 0);

@@ -81,7 +81,7 @@ struct Rigid {
     int  stillness;
     bool asleep;
     bool active;     // false = el cuerpo no colisiona ni se integra
-                     // (physicsActive(obj,false): Claude adentro del auto)
+                     // (physicsActive(obj, false): cuerpo temporalmente inactivo)
     bool meshList; // tipo MALLA: su caja (pos/half) ya se leyo de los triangulos
 };
 
@@ -1136,8 +1136,7 @@ static int LAwakePhysics(lua_State* L) {
     return 1;
 }
 
-// physicsActive(obj, true/false): prende o apaga el cuerpo (Claude adentro
-// del auto se apaga: sino su caja pelearia con la del auto todo el tiempo)
+// physicsActive(obj, true/false): prende o apaga el cuerpo (un personaje dentro de un vehiculo se apaga: sino su caja pelearia con la del auto todo el tiempo)
 static int LActivePhysics(lua_State* L) {
     Object* o = ObjArg(L, 1);
     if (!o) return 0;

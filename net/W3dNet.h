@@ -17,12 +17,12 @@
 //  instalado ya tiene el permiso (el de la plataforma).
 //
 //  Uso (cada cuadro Actualizar: lo llama W3dScriptEndFrame; Cerrar al terminar la partida):
-//      w3dNet::Host("mi_juego", "La partida de Dante", 2);      // o
-//      w3dNet::Find("mi_juego"); ... w3dNet::Matches() ... w3dNet::Join(p.direction);
+//      w3dNet::Host("mi_juego", "Partida de ejemplo", 2);      // o
+//      w3dNet::Find("mi_juego"); ... w3dNet::Matches ... w3dNet::Join(p.direction);
 //      w3dNet::Send(-1, datos, n, true); while (w3dNet::Receive(sender, data)) ...
 //
 //  C++03 (Symbian). Plataformas: POSIX (Linux, mac, Android, Symbian por Open C) y Windows. El resto compila sin
-//  red (Supported() = false) hasta que tenga la suya (web: WebRTC; Dreamcast: el adaptador de banda ancha o el modem).
+//  red (Supported = false) hasta que tenga la suya (web: WebRTC; Dreamcast: el adaptador de banda ancha o el modem).
 // ============================================================================
 #ifndef W3D_NET_H
 #define W3D_NET_H

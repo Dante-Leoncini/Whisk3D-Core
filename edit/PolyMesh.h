@@ -3,6 +3,8 @@
 
 #include <vector>
 #include <utility>
+#include <map>
+#include <string>
 #include "math/Vector3.h"
 
 class Mesh;
@@ -36,12 +38,16 @@ struct PolyMesh {
     // MATERIALES QUE NO SON DE LA MALLA: los de las copias del Scatter (modo unida, edit/ScatterMod.h). Una cara con
     // Fmat = (mesh parts de la malla) + k usa extraMats[k]: la malla generada y el Apply le agregan esas partes
     std::vector<Material*>                  extraMats;
-    PolyMesh() : Emat(0) {}
+    // Only groups used by displacement in this modifier stack.
+    typedef std::map<std::string, std::vector<float> > WeightChannels;
+    WeightChannels weights;
+    bool hasUV;
+    PolyMesh() : Emat(0), hasUV(false) {}
 };
 
 // arma la PolyMesh desde faces3d de la malla (dedupe de verts de render por posicion).
 // Def en MeshEdit.cpp.
-void BuildPolyMesh(Mesh* m, PolyMesh& W, bool trackCorners = false);
+void BuildPolyMesh(Mesh* m, PolyMesh& W, bool trackCorners = false, std::vector<int>* sourceVertices = NULL);
 // shading de la cara f (tolera un PolyMesh sin Fsmooth: -1 = hereda)
 inline int PolySmoothOf(const PolyMesh& W, size_t f) { return (f < W.Fsmooth.size()) ? W.Fsmooth[f] : -1; }
 // la cara de origen de la cara f (-1 = ninguna / desconocida)

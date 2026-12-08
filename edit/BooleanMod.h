@@ -18,12 +18,10 @@
 //      (2 esquinas + 2 del agujero) y una "U" con todo el resto (todas las esquinas
 //      + todos los vertices del agujero: 4 + 8 = 12 en el cubo con el cilindro).
 //      Sin vertices nuevos ni repetidos: las conexiones van de los vertices del
-//      agujero a los preexistentes. (Lo propuso el dueno en lugar de una "O" con
-//      una linea: un vertice repetido en la cara rompia triangulacion y aristas.)
+//      agujero a los preexistentes. Repetir un vertice en la misma cara invalida su triangulacion y sus aristas.
 //  Un BSP por los planos de cada malla queda SOLO para clasificar un punto
 //  adentro/afuera. Una cara que la otra malla no toca sale INTACTA (un quad
-//  sigue quad, un ngon sigue ngon); nada se triangula. Es lo que pidio el dueno
-//  y lo que deja una malla editable al hacer Apply. Los ngons concavos que salen
+//  sigue quad, un ngon sigue ngon); nada se triangula. Es y lo que deja una malla editable al hacer Apply. Los ngons concavos que salen
 //  los triangula W3dTriangulateFace (ear clipping) al armar el index buffer.
 //  LIMITE conocido: pedazos coplanares vecinos no se fusionan (la union de dos
 //  cajas deja la tapa en 3 quads); es un pase aparte (pendiente).

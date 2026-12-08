@@ -2,7 +2,7 @@
 #define W3DHITBOX_H
 
 // ============================================================================
-//  W3dHitbox — CAJAS DE DETECCION (triggers estilo Unity) del Core, y el
+//  W3dHitbox — CAJAS DE DETECCION (triggers) del Core, y el
 //  despacho de los EVENTOS de contacto de los cuerpos rigidos a los scripts.
 //
 //  QUE ES: un objeto Hitbox es una caja orientada (tamano + centro en espacio
@@ -10,11 +10,11 @@
 //  avisa. Cada tick el motor calcula que pares de hitbox se SOLAPAN (y, si el
 //  hitbox lo pide, que cuerpos rigidos le entraron) y le avisa a los scripts:
 //
-//    onEnter(otro, miHitbox, suHitbox)    el tick en que el par empieza a solaparse
-//    onStay(otro, miHitbox, suHitbox)  cada tick SIGUIENTE en que sigue solapado
-//    onExit(otro, miHitbox, suHitbox)     el primer tick en que ya no se solapa
+//    onEnter(otro, miHitbox, suHitbox) el tick en que el par empieza a solaparse
+//    onStay(otro, miHitbox, suHitbox) cada tick SIGUIENTE en que sigue solapado
+//    onExit(otro, miHitbox, suHitbox) el primer tick en que ya no se solapa
 //                                          (tambien si uno se apaga o se oculta)
-//    onTouch(otro, impulso, x,y,z, nx,ny,nz)   un par de CUERPOS RIGIDOS empieza a
+//    onTouch(otro, impulso, x,y,z, nx,ny,nz) un par de CUERPOS RIGIDOS empieza a
 //                                          tocarse (los contactos de W3dRigido); la
 //                                          normal va de este objeto hacia 'otro'. Un par
 //                                          que se DUERME apoyado o que la fisica deja de
@@ -44,7 +44,7 @@
 //    * orden de un tick: alTocar, alSalir, alEntrar, alQuedarse. Cada grupo en el
 //      orden del ARBOL (preorden del outliner, como SimPlay corre los scripts): la
 //      misma escena da el mismo orden en el Play del editor, reabierta y en el
-//      juego compilado. hitboxInside() lista en ese mismo orden.
+//      juego compilado. hitboxInside lista en ese mismo orden.
 //
 //  DISENO (las reglas de la casa, como W3dRigido):
 //    * C++03 puro, sin motor externo.
@@ -61,17 +61,17 @@
 //      3000 hitbox al azar: unos pocos ms por paso en un PC.
 //
 //  QUIEN LO LLAMA (editor TickReal y runtime W3dGameUpdate, mismo orden):
-//      W3dPhysicsStep -> W3dRigidStep -> W3dHitboxStep(dt) -> update() de scripts
-//    * Stop / rewind / descarga:  W3dHitboxClear() (sin eventos)
+//      W3dPhysicsStep -> W3dRigidStep -> W3dHitboxStep(dt) -> update de scripts
+//    * Stop / rewind / descarga: W3dHitboxClear (sin eventos)
 //
 //  BINDS LUA (W3dHitboxRegisterBinds, los registra RegisterAPI del Core). 'o'
 //  es un hitbox, o un objeto con hitboxes HIJOS directos (se usan todos):
 //    hitboxActive(o) -> bool
 //    setHitboxActive(o, bool)
-//    setHitboxSize(o, x, y, z)          ancho X, alto Y, largo Z (locales)
-//    hitboxInside(o) -> { otro, ... }  lo que esta adentro AHORA (duenos / cuerpos)
+//    setHitboxSize(o, x, y, z) ancho X, alto Y, largo Z (locales)
+//    hitboxInside(o) -> { otro... } lo que esta adentro AHORA (duenos / cuerpos)
 //    hitboxTouching(o, otro) -> bool    'otro' = el dueno, el hitbox o el cuerpo
-//    showHitboxes(bool)                 overlay de DEBUG: dibuja las cajas en el
+//    showHitboxes(bool) overlay de DEBUG: dibuja las cajas en el
 //                                      juego compilado (el editor siempre las dibuja)
 //                                      hasta el fin de la partida (Stop)
 //

@@ -80,6 +80,7 @@ bool W3dStackNeedsRender(const Mesh* m);
 // La usa el Scatter (modo unida) para sumar las copias de una fuente que tiene su propia Subdivision
 struct PolyMesh;
 void W3dMeshPolyEvaluated(Mesh* m, PolyMesh& W);
+bool W3dDisplaceSetTexture(Modifier& mod, const std::string& path);
 
 // LO OCULTO en Edit Mode (H / Shift+H / Alt+H: EditMesh::Hide / Reveal) se olvida: al salir de Edit Mode todo se ve
 void W3dEditHiddenForget(Mesh* m);
@@ -114,7 +115,7 @@ bool W3dRenderSeparatedCornersActive();
 void W3dTriangulateFace(const float* pos, const std::vector<int>& idx, std::vector<MeshIndex>& tris);
 bool W3dJoinSelectedFaces(Mesh* mesh, void (*beforeEdit)(Mesh*));
 
-// las opciones de INSET FACES (Mesh::InsetEdit), las del panel "Inset Faces". Por defecto, las de Blender
+// las opciones de INSET FACES (Mesh::InsetEdit), las del panel "Inset Faces". Los valores iniciales se definen en este struct
 struct InsetOptions {
     float thickness;    // Thickness: cuanto se corre el contorno hacia adentro
     float depth;        // Depth: cuanto sube (o baja) lo de adentro por la normal
@@ -130,7 +131,7 @@ struct InsetOptions {
                       outside(false), selOutside(false), individual(false), interpolate(true) {}
 };
 
-// las opciones del BEVEL (Mesh::BevelEdit), las del panel "Bevel". Por defecto, las de Blender
+// las opciones del BEVEL (Mesh::BevelEdit), las del panel "Bevel". Los valores iniciales se definen en este struct
 struct BevelOptions {
     int affects;        // Affect: 0 = vertices, 1 = aristas
     int widthType;      // Width Type: 0 Offset, 1 Width, 2 Depth, 3 Percent, 4 Absolute

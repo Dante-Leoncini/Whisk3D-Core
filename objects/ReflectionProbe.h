@@ -9,7 +9,7 @@
 struct JVal;   // io/JsonW3d.h
 
 // ============================================================================
-//  ReflectionProbe — LA SONDA DE REFLEJO (como el "Reflection Probe" de Unity): una camara de 360 grados puesta en un lugar.
+//  ReflectionProbe — LA SONDA DE REFLEJO: una camara de 360 grados puesta en un lugar.
 //  Al HORNEAR, el trazado de rayos mira desde su centro en todas las direcciones -con la misma logica que la luz
 //  precalculada y la sonda de luz: solo lo ESTATICO, si proyecta o no sombras, las lamparas, el fondo- y guarda lo que ve
 //  en una IMAGEN 360 (equirectangular, el doble de ancho que de alto: la misma que usa el reflejo "Equirectangular 360"
@@ -24,18 +24,18 @@ struct JVal;   // io/JsonW3d.h
 //
 //  Funciona en todos lados: el reflejo 360 se calcula por vertice en la CPU (tambien en GL ES 1.1, el N95).
 //
-//    tipo         HORNEADA (la hornea el editor con rayos), PERSONALIZADA (una imagen 360 que elige el usuario) o TIEMPO
+//    tipo HORNEADA (la hornea el editor con rayos), PERSONALIZADA (una imagen 360 que elige el usuario) o TIEMPO
 //                 REAL (la dibuja la GPU cada tanto, con lo que se mueve tambien, en el editor y en el juego)
-//    importancia  entre dos sondas que contienen el mismo punto, manda la de mas importancia
-//    intensidad   multiplica lo que se ve en el reflejo (al hornear)
-//    caja         la proyeccion en caja; tam[3] el tamanio de la caja (espacio LOCAL) y origen[3] el centro de la captura
+//    importancia entre dos sondas que contienen el mismo punto, manda la de mas importancia
+//    intensidad multiplica lo que se ve en el reflejo (al hornear)
+//    caja la proyeccion en caja; tam[3] el tamanio de la caja (espacio LOCAL) y origen[3] el centro de la captura
 //                 (corrido del centro de la caja)
-//    resolucion   el ancho de la imagen 360 (el alto es la mitad)
+//    resolucion el ancho de la imagen 360 (el alto es la mitad)
 //    fondo        (sin uso: se hornea siempre el fondo de la escena, el color o el 360)
-//    cerca        lo que esta mas cerca que esto del centro no se ve (la sonda adentro de algo)
+//    cerca lo que esta mas cerca que esto del centro no se ve (la sonda adentro de algo)
 //    muestras     (horneada) los rayos por pixel; rebotes: las veces que rebota la luz
 //    eachSeg      (tiempo real) cada cuantos segundos se vuelve a dibujar (0 = en cada cuadro)
-//    textura      la ruta de la imagen 360 (la horneada o la elegida)
+//    textura la ruta de la imagen 360 (la horneada o la elegida)
 // ============================================================================
 enum { W3D_REFLECTION_BAKED = 0, W3D_REFLECTION_CUSTOMIZED = 1, W3D_REFLECTION_TIME_REAL = 2 };
 
@@ -88,7 +88,7 @@ bool ReflectionProbeBakeFinish(ReflectionProbe* s, std::string* reason);
 // las 12 aristas de la caja (el dibujo y el pick)
 void ReflectionProbeEdges(const ReflectionProbe* s, float out[72]);
 // la sonda que le toca a un punto del MUNDO: la de mas importancia que lo contiene; si ninguna, la mas cercana (con
-// onlyInside, ninguna: el PBR usa el fondo afuera de las sondas, como Unity). NULL = no hay ninguna con imagen
+// onlyInside, ninguna: el PBR usa el fondo afuera de las sondas). NULL = no hay ninguna con imagen
 ReflectionProbe* ReflectionProbeFor(const float pos[3], bool onlyInside = false);
 // las de la escena (para el submenu del material)
 void ReflectionProbeList(std::vector<ReflectionProbe*>& out);   // (solo las de la escena)

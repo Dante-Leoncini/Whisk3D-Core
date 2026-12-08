@@ -158,7 +158,7 @@ bool Curve::RotationInNode(float index, Vector3* pitchYawRoll, float* fovOut) co
     return true;
 }
 
-// MANIJAS en Edit Mode: una linea del punto a cada manija con el color de su TIPO, los de Blender
+// MANIJAS en Edit Mode: una linea del punto a cada manija con el color de su TIPO
 // (Free negro, Aligned violeta, Vector verde, Auto amarillo), mas claro si la manija esta elegida.
 // Van ENCIMA de todo (sin z): un tubo grueso las taparia justo cuando hay que agarrarlas.
 static void CurveDrawHandles(const Curve* c) {
@@ -400,7 +400,7 @@ static void CurveCalcHandlePoint(CurvePoint& b, const CurvePoint* prev, const Cu
     if (lb == 0.0f) lb = 1.0f;
     if (b.typeL == W3dHandleAuto || b.typeR == W3dHandleAuto) {
         const Vector3 tv = db * (1.0f / lb) + da * (1.0f / la);
-        const float len = tv.Length() * 2.5614f;   // (la constante de Blender: ~0.39 del tramo)
+        const float len = tv.Length() * 2.5614f;   // (~0.39 del tramo)
         if (len != 0.0f) {
             if (b.typeL == W3dHandleAuto) b.left  = p2 - tv * (la / len);
             if (b.typeR == W3dHandleAuto) b.right = p2 + tv * (lb / len);
@@ -756,7 +756,7 @@ bool Curve::BuildShapeMesh(Mesh* out, int renderSteps) const {
             T[(size_t)i] = d.Normalized();
         }
         // la NORMAL de arranque: el "arriba" del motor (+Y) proyectado. Una curva acostada (un circulo
-        // en el piso) queda con la cinta parada, como el Extrude de una curva 2D de Blender
+        // en el piso) queda con la cinta parada,
         Vector3 n0 = Vector3(0, 1, 0) - T[0] * T[0].y;
         if (n0.LengthSq() < 1e-8f) n0 = Vector3(0, 0, 1) - T[0] * T[0].z;
         Nn[0] = n0.Normalized();

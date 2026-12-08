@@ -7,6 +7,7 @@
 #endif
 #ifndef W3D_NO_EDITOR   // (del editor)
 #include "io/EditedTexture.h"   // TexEditClearAll al reiniciar la escena
+#include "io/TextureModifiers.h"
 #endif
 #ifndef W3D_NO_EDITOR   // (del editor)
 #include "objects/ObjectMode.h"   // W3dNamesRepairScene (duplicados de archivos ya guardados)
@@ -470,6 +471,9 @@ ViewportBase* BuildLayout(Node* n){
         uv->unfilteredTexture = B("unfilteredTexture", false);
         uv->uvSnapEnabled = B("snapEnabled", false);
         uv->uvSnapClosest = B("snapClosest", true);
+        std::map<std::string,std::string>::const_iterator rotation = n->props.find("canvasRotation");
+        if (rotation != n->props.end())
+            uv->canvasRotation = (std::max)(-180.0f, (std::min)(180.0f, (float)atof(rotation->second.c_str())));
         std::map<std::string,std::string>::const_iterator snap = n->props.find("snapTarget");
         if (snap != n->props.end()) {
             const int target = atoi(snap->second.c_str());
@@ -650,7 +654,7 @@ static int g_sessionRootType = W3D_ROOT_SCENE;
 static int g_sessionAnimType = 0;
 static std::string g_sessionAnimObject;
 static int g_sessionAnimClip = -1;
-// LA FUSION AUTOMATICA que el proyecto recuerda (pedido del duenio, 2026-11-27: "el auto fusionar que tambien se guarde"):
+// LA FUSION AUTOMATICA que el proyecto recuerda:
 // es una opcion de la herramienta (menu Mesh), del proyecto y no de una vista: va en la sesion. -1 = el archivo no la
 // trae: vuelve la de fabrica. (El GIZMO va en la vista 3D del layout: g_layoutGizmo; "gizmo" en la sesion, que se
 // escribio un rato el 2026-11-27, se sigue leyendo)
@@ -1523,14 +1527,14 @@ Object* CreateObjectFromNode(Node* n, Object* parent){
 }
 
 // ===========================================================================
-//  SCRIPTS estilo Unity en el formato de TEXTO, para CUALQUIER objeto:
-//      script: "fruta.lua"      el .lua colgado (uno por nodo en este formato)
-//      ref_pelota: "Pelota"     referencia a un objeto (propiedades tipo 0)
-//      opt_modo: "facil"        opcion de un desplegable (tipo 1)
-//      val_id: "3"              valor por instancia (tipo 2: numero/bool/texto)
+//  SCRIPTS en el formato de TEXTO, para CUALQUIER objeto:
+//      script: "fruta.lua" el .lua colgado (uno por nodo en este formato)
+//      ref_pelota: "Pelota" referencia a un objeto (propiedades tipo 0)
+//      opt_modo: "facil" opcion de un desplegable (tipo 1)
+//      val_id: "3" valor por instancia (tipo 2: numero/bool/texto)
 //  Los tres prefijos viajan por el MISMO canal (W3dScriptEntry.refs, par
 //  nombre -> texto): quien decide que es cada par es el .lua al leerlo con
-//  object()/option()/property(). Antes esto vivia solo en la rama Gamepad; la
+//  object/option/property. Antes esto vivia solo en la rama Gamepad; la
 //  convencion <proyecto>.lua (sin `script:`) SI sigue siendo solo del Gamepad.
 // ===========================================================================
 static void ReadPropScripts(Object* obj, const std::map<std::string,std::string>& p){
@@ -1619,8 +1623,7 @@ void BuildScene(Node* root){
     }
 #endif
 
-    // PIXELADO GLOBAL de la escena (ver w3dGraphics.h). Reporte del dueno:
-    // "pixela todas las texturas y no uses filtros de textura". Es DEL PROYECTO,
+    // PIXELADO GLOBAL de la escena (ver w3dGraphics.h). Es DEL PROYECTO,
     // no de cada material: se declara una vez en la cabecera del .w3d con
     //     pixelado: true
     // y a partir de ahi todo el 3D va NEAREST y sin mipmaps. Default false: los
@@ -2115,6 +2118,8 @@ static int ModTypeInt(const std::string& t) {
     if (t == "array")   return ModifierType::Array;
     if (t == "subsurf") return ModifierType::SubdivisionSurface;
     if (t == "decimate") return ModifierType::Decimate;
+    if (t == "wireframe") return ModifierType::Wireframe;
+    if (t == "displace") return ModifierType::Displace;
     if (t == "boolean") return ModifierType::Boolean;
     if (t == "cullingtri") return ModifierType::CullingTri;
     if (t == "scatter") return ModifierType::Scatter;
@@ -2130,7 +2135,7 @@ static void JBools3(JVal* j, const char* k, bool* a, bool* b, bool* c) {
     if (v->list.size() > 2 && v->list[2]->type == 3) *c = v->list[2]->b;
 }
 
-static void LoadModifiers(JVal* j, Mesh* mesh) {
+static void LoadModifiers(JVal* j, Mesh* mesh, const std::string& base) {
     JVal* jm = JChild(j, "modifiers", 5);
     if (!jm || !mesh) return;
     for (size_t i = 0; i < jm->list.size(); i++) {
@@ -2168,6 +2173,25 @@ static void LoadModifiers(JVal* j, Mesh* mesh) {
             md->subLevel       = JF(e, "level", md->subLevel);
             md->subRenderLevel = JF(e, "renderLevel", md->subRenderLevel);
             md->subSimple      = JB(e, "simple", md->subSimple);
+        } else if (type == ModifierType::Displace) {
+            DisplaceOptions& d = md->displace;
+            d.texture = JsonPath(JS(e, "texture", ""), base);
+            md->displaceImage.source = TextureTake(d.texture);
+            d.coordinates = JS(e, "coordinates", "local") == "uv" ? DisplaceOptions::UV : DisplaceOptions::Local;
+            int direction = JI(e, "direction", d.direction);
+            if (direction >= DisplaceOptions::Normal && direction <= DisplaceOptions::Z) d.direction = direction;
+            d.strength = JF(e, "strength", d.strength);
+            d.midlevel = (std::max)(0.0f, (std::min)(1.0f, JF(e, "midlevel", d.midlevel)));
+            d.group = JS(e, "vertexGroup", "");
+            d.invertGroup = JB(e, "invertGroup", d.invertGroup);
+        } else if (type == ModifierType::Wireframe) {
+            WireframeOptions& w = md->wireframe;
+            w.thickness = (std::max)(0.0f, JF(e, "thickness", w.thickness));
+            w.offset = (std::max)(-1.0f, (std::min)(1.0f, JF(e, "offset", w.offset)));
+            w.boundary = JB(e, "boundary", w.boundary);
+            w.replace = JB(e, "replace", w.replace);
+            w.even = JB(e, "even", w.even);
+            w.relative = JB(e, "relative", w.relative);
         } else if (type == ModifierType::Decimate) {
             DecimateOptions& d = md->decimate;
             const std::string mode = JS(e, "mode", "collapse");
@@ -2604,7 +2628,7 @@ static void JsonArm2DLoad(JVal* j, Mesh* mesh) {
     mesh->Armature2DApply();       // la pose guardada se ve al abrir (editor y runtime)
     // .w3d ANTERIOR a los pesos por corner: el rig 2D existe pero no hay UV groups (los
     // pesos viejos eran vertex groups por control-point, que el hueso 2D ya no mira). No se
-    // hornea nada en silencio (eso es justo el bake que el dueno rechazo): se avisa y el
+    // hornea nada en silencio (eso es justo el bake): se avisa y el
     // usuario re-pinta los UV groups en el editor UV.
     bool hasBones = false;
     for (size_t a = 0; a < mesh->armatures2d.size() && !hasBones; a++)
@@ -3189,8 +3213,7 @@ static Object* JsonObjectCreate(JVal* j, Object* parent, const std::string& base
         // ---- EL .w3dm ESTABA Y NO SE PUDO LEER: NI SILENCIO NI HORNEAR ----------
         //  El lector se NIEGA (no es W3DMESH / lexico de una version mas nueva / falta V o F)
         //  y aca ya hay un Mesh NUEVO y VACIO en la escena, con el nombre y el transform del
-        //  proyecto pero sin geometria. Antes esto salia SOLO por el log: el usuario veia el
-        //  objeto vacio, guardaba, y el primer guardado HORNEABA la nada (el .w3dm quedaba con
+        //  proyecto pero sin geometria. Sin el aviso de error, un guardado posterior sobrescribiria la malla con datos vacios (el .w3dm quedaba con
         //  0 puntos / 0 caras). Exactamente el degradado silencioso que el formato existe para
         //  impedir, y en el caso estrella: un .w3d escrito por un Whisk3D MAS NUEVO.
         //  Se marca la malla como "no cargo" (WriteMeshW3dm se niega a guardarla encima,
@@ -3274,7 +3297,7 @@ static Object* JsonObjectCreate(JVal* j, Object* parent, const std::string& base
         }
         LoadAnimsVertex(j, mesh, base);   // vertex anims (blob binario + curvas + rango)
         LoadRigMesh(j, mesh);             // modArmature + armatures 2D (los grupos vienen del .w3dm)
-        LoadModifiers(j, mesh);           // el resto del stack (Mirror/Screw/SubSurf/...)
+        LoadModifiers(j, mesh, base);     // el resto del stack (Mirror/Screw/SubSurf/...)
         // EL JUEGO: una malla cuyo stack GENERA malla (Mirror, SubSurf, Screw, Boolean... encendido)
         // arma sus poligonos apenas se resuelvan los modificadores (gPendModGen): su edicion se
         // materializa YA, de los bytes que estan en memoria (sin releer la entrada). Un stack que
@@ -3298,7 +3321,7 @@ static Object* JsonObjectCreate(JVal* j, Object* parent, const std::string& base
         CommonJson(j, mesh);
         LoadAnimsVertex(j, mesh, base);   // vertex anims (blob binario + curvas + rango)
         LoadRigMesh(j, mesh);             // vgroups por posicion + referencia modArmature (Fase 3)
-        LoadModifiers(j, mesh);           // el resto del stack (Mirror/Screw/SubSurf/...)
+        LoadModifiers(j, mesh, base);     // el resto del stack (Mirror/Screw/SubSurf/...)
         LoadAnimUV(j, mesh);              // animacion UV "tira de atlas" (autoplay, propia de la malla)
         { std::string fbn = ResourceNameJson(JS(j, "flipbook", ""));   // o un flipbook CON NOMBRE compartido (SceneFlipbooks)
           if (!fbn.empty()) { Flipbook* fb = FlipbookByName(fbn);
@@ -3335,7 +3358,7 @@ static Object* JsonObjectCreate(JVal* j, Object* parent, const std::string& base
                 RetopologizeFromTopology(j, (Mesh*)newValue);
                 LoadAnimsVertex(j, (Mesh*)newValue, base);   // vertex anims de la malla modelada
                 LoadRigMesh(j, (Mesh*)newValue);             // vgroups por posicion + modArmature (Fase 3)
-                LoadModifiers(j, (Mesh*)newValue);           // el resto del stack (Mirror/Screw/SubSurf/...)
+                LoadModifiers(j, (Mesh*)newValue, base);     // el resto del stack (Mirror/Screw/SubSurf/...)
             }
             created = newValue;
         }
@@ -4403,7 +4426,7 @@ bool W3dLibRegisterResources(const std::string& lib, JVal* root) {
 //  La contraparte de WriteAnimationsScene (io/SaveW3D.cpp), donde esta
 //  el comentario largo de por que existe y por que vive en el project.json.
 //  RETROCOMPAT: un .w3d SIN el bloque (o sea todos los guardados hasta hoy, que
-//  es el bug que reporto el dueno) abre igual, con la escena "Scene" default.
+//  Caso de regresion:) abre igual, con la escena "Scene" default.
 //
 //  TODA CANTIDAD LEIDA DEL ARCHIVO VA ACOTADA. El parser ya limito el tamano al
 //  del archivo, pero las cotas de aca son las que evitan que un .w3d hecho a
@@ -4922,6 +4945,9 @@ static bool OpenSceneJson(const char* data, size_t n, const std::string& base) {
     // MATERIALES del proyecto, ANTES de los objetos: cada .w3dm los referencia por nombre.
     // Un .w3d viejo (mallas en GLB) no trae el bloque y sus materiales siguen viniendo de
     // adentro del .glb, como siempre.
+#ifndef W3D_NO_EDITOR
+    TexModsReadJson(root, base, JsonPath);
+#endif
     LoadMaterials(root, base);
     LoadRegistryMeshes(root);   // las mallas con nombre (despues de los materiales: sus partes los nombran)
     LoadFlipbooksScene(root);   // ANTES de los objetos: un objeto puede referenciar un flipbook por nombre
@@ -5169,7 +5195,7 @@ static bool OpenSceneJson(const char* data, size_t n, const std::string& base) {
 // ============================================================================
 //  ANEXAR UN .w3d EN RUNTIME (el streaming del modo juego)
 //
-//  Pedido del demo GTA: importarW3D("assets/claude/claude.w3d") desde Lua trae
+//  importarW3D("assets/personaje/personaje.w3d") desde Lua carga
 //  un personaje/vehiculo ADENTRO de la escena que ya esta corriendo: objetos
 //  (con jerarquia), materiales y SUS animaciones de escena. A diferencia de
 //  OpenSceneJson NO limpia nada ni toca el estado del proyecto (fps, layout,
@@ -5179,7 +5205,7 @@ static bool OpenSceneJson(const char* data, size_t n, const std::string& base) {
 //   - SOLO acepta JSON v3 plano (el contenedor v4/zip habria que montarlo
 //     ademas del proyecto ya montado: pendiente).
 //   - los nombres del archivo se conservan TAL CUAL (W3dNamesLoading):
-//     importar dos veces el mismo archivo duplica nombres y `find()` de lua
+//     importar dos veces el mismo archivo duplica nombres y `find` de lua
 //     devuelve el primero. Evitarlo es responsabilidad del que importa.
 //   - no corre los post-pasos de targets/constraints del abrir completo (los
 //     assets de juego tipo personaje/vehiculo no los usan).
@@ -6005,8 +6031,8 @@ void RestartScene() {
     // el FONDO del render (color, textura 360, rotacion): es del proyecto. Suelta sus texturas ANTES de liberar las de
     // la escena (sus referencias las retenian)
     W3dBackgroundClear();
-    // ---- TEXTURAS: liberar de verdad (reporte del dueno) ----------------------
-    // Hasta hoy RestartScene() no tocaba `Textures` ni una vez: abrir un
+    // ---- TEXTURAS: liberar de verdad ----------------------
+    // Hasta hoy RestartScene no tocaba `Textures` ni una vez: abrir un
     // proyecto tras otro dejaba TODAS las texturas del anterior en la GPU y en
     // el heap para el resto de la vida del proceso. Va DESPUES de destruir el
     // arbol (ninguna malla puede seguir bindeando lo que se libera) y en este
@@ -6521,8 +6547,7 @@ void OpenW3D(const std::string& path) {
     // PRECARGA de texturas 2D (emisores de particulas + imagenes del HUD): sin
     // esto cada PNG se decodificaba en su PRIMER uso, EN PLENO GAMEPLAY (la
     // primera salpicadura, el primer pickup). Ahora el decode va aca, a la
-    // carga del proyecto (queja del dueno: "horrible que se ponga a decodificar
-    // imagenes durante el gameplay").
+    // carga del proyecto.
     if (SceneCollection) {
         extern void W3dParticlesPreloadTextures(Object*);
         extern void UI2D_PreloadTextures(Object*);

@@ -601,7 +601,7 @@ int W3dArmatureClipByName(const Armature* a, const std::string& name){
 //
 //  EL ESPACIO COMUN de un hueso es el del objeto ARMATURE (el de poseWorld: Y arriba, con NodeToYup en un
 //  rig FBX), y su matriz es la del MARCO DEL HUESO: P = Ny * world * marco, con el +Y del marco a lo
-//  largo del hueso (cabeza -> punta). Asi "Track To con el eje Y" apunta el hueso como en Blender sin
+//  largo del hueso (cabeza -> punta). Asi "Track To con el eje Y" apunta el hueso  sin
 //  importar como vino orientado su reposo. Ny es una permutacion con signos: pasar de un espacio al otro
 //  es exacto.
 //
@@ -874,7 +874,7 @@ static void BCApply(int i){
 //  da vuelta nunca); mas tramos van por FABRIK partiendo de la pose del FK. El POLE fija el plano de la
 //  dobladura (+ poleAngle alrededor del eje raiz->target); sin pole se conserva la dobladura que ya traia
 //  el FK, y una cadena RECTA (sin dobladura que conservar) se dobla hacia 'perp' (el +Z del marco de la
-//  raiz). Como en Blender, conviene que la cadena tenga una leve dobladura en reposo o un pole.
+//  raiz)., conviene que la cadena tenga una leve dobladura en reposo o un pole.
 static std::vector<Vector3> gIKJ;
 static std::vector<float>   gIKL;
 static Vector3 IKRotateAround(const Vector3& p, const Vector3& root, const Quaternion& q){ return root + q * (p - root); }
@@ -1593,7 +1593,7 @@ double g_skinTotalMs = 0, g_skinPoseMs = 0;
 namespace { struct MeasureSkin { double t0; MeasureSkin() : t0(g_skinClockHeight ? g_skinClockHeight() : 0) {}
     ~MeasureSkin() { if (g_skinClockHeight) g_skinTotalMs += g_skinClockHeight() - t0; } }; }
 
-// PIEL RIGIDA (pedido del dueno: "poder animar algo en estos telefonos sin que sea una tortura"). Una malla con
+// PIEL RIGIDA. Una malla con
 // esqueleto que sigue ENTERA a un solo hueso -lo comun en un personaje: casco, mochila, ojos, armas; en un robot, cada
 // pieza- no necesita skinning: su pose es el bind por la matriz de ese hueso. RenderObject la dibuja asi (la matriz del
 // hueso sobre la del objeto, el VBO estatico del bind) en vez de deformar vertice por vertice en la CPU y re-subirlos
@@ -1791,8 +1791,7 @@ void SkinMesh(Mesh* m){
     }
 
     // ================= SKINNING INCREMENTAL =================
-    // Pedido del dueno, textual: "hay que mover/recalcular los vertices minimos y necesarios. nada mas.
-    // si el motor recalcula vertices de mas, esta mal". Con una referencia valida (un pase completo
+    // Con una referencia valida (un pase completo
     // previo con este layout), cada frame se recalculan SOLO los CPs cuyos huesos se movieron MAS que
     // el umbral sub-visible (contra la matriz con la que se APLICARON por ultima vez: el arrastre
     // lento acumula contra la referencia y entra solo -> sin deriva) y los CPs de las shape keys cuyo
@@ -2151,7 +2150,7 @@ void MoveActiveAnimation(Armature* a, int dir){
 // ============================================================================
 //  BAKE DE LOS CONSTRAINTS DE HUESO A KEYFRAMES (contrato en Armature.h)
 //
-//  Es el "Bake Action" con "Visual Keying" de Blender: lo que se ve (la pose CON constraints) pasa a ser
+//  lo que se ve (la pose CON constraints) pasa a ser
 //  curvas del clip. Sirve para los exportadores (el glTF exporta curvas, no constraints) y para el N95
 //  (resolver un IK por frame cuesta; leer una curva no).
 //  Se evalua TODO el rango antes de escribir una sola key: las curvas son la ENTRADA del FK, y escribir

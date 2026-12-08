@@ -14,16 +14,16 @@
 //  Cada fuente va con su giro y su escala, pero NO con su lugar: la copia nace en el punto de la malla (por eso la
 //  coleccion de piedras puede estar escondida en un rincon, o apagada).
 //
-//  LA SEMILLA MANDA: las copias salen de un generador propio (xorshift), no de rand(): la misma semilla da las mismas
+//  LA SEMILLA MANDA: las copias salen de un generador propio (xorshift), no de rand: la misma semilla da las mismas
 //  copias en el editor, en el juego compilado y en cualquier maquina. Los lugares salen de un flujo de numeros y lo de
 //  cada copia (cual fuente, escala, giro, inclinacion) de otro, siempre 5 numeros por copia: subir el azar de la escala
 //  no mueve las piedras de lugar.
 //
 //  LOS DOS MODOS (Modifier::scatMode):
-//    0 UNIDA       la geometria de las copias se SUMA a la malla generada (con sus materiales: PolyMesh::extraMats).
+//    0 UNIDA la geometria de las copias se SUMA a la malla generada (con sus materiales: PolyMesh::extraMats).
 //                  Un dibujo por material, cada copia gasta su memoria. Sombras, lightmaps, trazador y Apply (UNA
 //                  malla con quads) como cualquier malla generada.
-//    1 INSTANCIAS  cada copia dibuja la malla de su fuente con otra matriz: no gasta memoria por copia, si una
+//    1 INSTANCIAS cada copia dibuja la malla de su fuente con otra matriz: no gasta memoria por copia, si una
 //                  llamada GL. Las sombras en tiempo real las ven (W3dScatterPieces). Apply (en el editor) = un objeto
 //                  por copia, que comparten la malla de su fuente.
 //

@@ -348,8 +348,7 @@ W3D_BACKEND_CLOSE
     // (viewport y scissor). ShadowMapBox: el rectangulo del mapa de cada CASCADA (como un viewport). Despues,
     // ShadowReceptors (ShadowDataN floats; NULL = sin sombras en este pase) y ShadowReceive(modo) por material: 0 no las
     // recibe; 1 con la luz de tiempo real (la luz que da sombra no llega donde algo la tapa); 2 sobre la luz HORNEADA (el
-    // color se oscurece solo donde lo tapa algo que SE MUEVE: la sombra de lo estatico ya esta en la textura horneada, como
-    // el "Shadowmask" de Unity). El mapa guarda DOS profundidades: la MASCARA DE COLOR elige cual se escribe (RG: todo lo que
+    // color se oscurece solo donde lo tapa algo que SE MUEVE: la sombra de lo estatico ya esta en la textura horneada). El mapa guarda DOS profundidades: la MASCARA DE COLOR elige cual se escribe (RG: todo lo que
     // proyecta; BA: solo lo que se mueve, en una pasada aparte con el z-buffer limpio). false / nada en los backends sin shaders (el GL fijo y GL ES 1.1, la PSP, la
     // 3DS): ahi las sombras las arma RealTimeShadows.cpp con la CPU. Los datos:
     //   [0..63]  4 matrices (por columnas) OJO -> (u, v, profundidad) del mapa, una por cascada
@@ -359,7 +358,7 @@ W3D_BACKEND_CLOSE
     //   [88..91] el corrimiento por la normal de cada cascada (unidades del ojo: contra el "acne")
     //   [92..95] ancho y alto del mapa, donde empieza a desvanecerse y la distancia maxima
     //   [96..99] intensidad (0..1), cantidad de cascadas, sesgo de la profundidad, suaves (1) o duras (0)
-    //   [100]    la luz que da sombra (su numero de GL: 0..7)
+    //   [100] la luz que da sombra (su numero de GL: 0..7)
     enum { ShadowDataN = 104 };
 W3D_BACKEND_OPEN
     bool ShadowsSupported();
@@ -511,7 +510,7 @@ W3D_BACKEND_OPEN
 W3D_BACKEND_CLOSE
 
     // --- PIXELADO GLOBAL (opcion de ESCENA, no de material) ---
-    // Reporte del dueno: "pixela todas las texturas y no uses filtros de textura".
+    //
     // Hasta hoy eso era un flag POR MATERIAL (`filtrado`), y encima la palabra
     // PIXELATED del .mtl escribia `Material::interpolacion`, que NADIE leia al
     // dibujar: el flag no hacia absolutamente nada.

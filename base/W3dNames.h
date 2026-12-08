@@ -1,10 +1,7 @@
 // ============================================================================
 //  W3dNames.h — LA regla de NOMBRES UNICOS de Whisk3D (una sola, compartida).
 //
-//  PEDIDO DEL DUENO: "no tienen que poder haber objetos con el mismo nombre.
-//  vertex group. uv. materiales. nada con el mismo nombre. ponele el .001 si
-//  queres repetirlo. y si esta el xxx.001 pones el 002. y asi hasta que el
-//  nombre no se repita".
+//
 //
 //  Antes esta regla estaba escrita SIETE veces (Object::SetName, BoneUniqueName,
 //  UniqueName, Bone2DUniqueName, Arm2DUniqueName, CreateVertexGroup,

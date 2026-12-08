@@ -787,22 +787,48 @@ void EditMesh::SelectLoopFace(int edgeK, bool onlyThis) {
     Recolor();
 }
 
-// EDGE LOOP: el anillo que SIGUE la linea del borde (ej. todo el contorno/rim de un cilindro).
-// Metodo GEOMETRICO: en cada vertice continua al borde mas "derecho" (el que mejor mantiene la
-// direccion de avance, max alineacion). Asi funciona con cualquier valencia: el grid (cruza al
-// opuesto), el rim del cilindro (sigue la curva tangente, aunque el cap sea un ngon de valencia 3).
-// Corta si el mejor giro es > ~60 grados (polo). Camina en las 2 direcciones desde edgeK.
+// Si el borde pertenece a un solo n-gon visible, su contorno define el loop.
+// En la cuadrícula el loop sigue por la arista opuesta y se detiene en una bifurcación.
 void EditMesh::SelectLoopEdge(int edgeK, bool onlyThis) {
     const int nE = (int)(lineIdx.size() / 2);
-    if (edgeK < 0 || edgeK >= nE) return;
+    if (edgeK < 0 || edgeK >= nE || Hidden(SelEdge, edgeK)) return;
+
+    int rimFace = -1, rimIndex = 0, rims = 0;
+    for (size_t f = 0; f < faceEdges.size() && rims < 2; ++f) {
+        const IntRows::Row rim = faceEdges[f];
+        if (rim.size() <= 4 || Hidden(SelFace, (int)f)) continue;
+        for (size_t i = 0; i < rim.size(); ++i) {
+            if (rim[i] != edgeK) continue;
+            ++rims;
+            rimFace = (int)f;
+            rimIndex = (int)i;
+            break;
+        }
+    }
+
+    const unsigned char select = onlyThis || !edgeSel[edgeK];
+    if (rims == 1) {
+        const IntRows::Row rim = faceEdges[rimFace];
+        const int count = (int)rim.size();
+        if (onlyThis) edgeSel.assign(nE, 0);
+        edgeSel[edgeK] = select;
+        for (int dir = -1; dir <= 1; dir += 2) {
+            for (int step = 1; step < count; ++step) {
+                const int edge = rim[(rimIndex + dir * step + count) % count];
+                if (edge < 0 || edge >= nE || Hidden(SelEdge, edge)) break;
+                edgeSel[edge] = select;
+            }
+        }
+        activeIdx = -1;
+        Recolor();
+        return;
+    }
+
     const int nV = (int)(pos.size() / 3);
     std::vector<std::vector<int> > vertEdges(nV);                    // vertice -> bordes
     for (int e=0;e<nE;e++){ int a=lineIdx[e*2], b=lineIdx[e*2+1];
         if (a>=0&&a<nV) vertEdges[a].push_back(e); if (b>=0&&b<nV) vertEdges[b].push_back(e); }
-    // borde -> caras (desde faceEdges): para el loop TOPOLOGICO. En un vertice VALENCIA-4 (cuadricula, ej. el cubo
-    // dividido o el lateral de un cilindro) el loop sigue por el borde OPUESTO = el unico que NO comparte NINGUNA
-    // cara con el borde de entrada (el "del medio" del quad). Esto es lo correcto a la Blender; el geometrico solo
-    // es fallback cuando eso es ambiguo (rim de cilindro = valencia 3, polos, bordes de malla abierta).
+    // En una cuadrícula, la arista opuesta es la única que no comparte cara con la actual.
     std::vector<std::vector<int> > edgeFaces(nE);
     for (size_t f=0; f<faceEdges.size(); f++)
         for (size_t c=0; c<faceEdges[f].size(); c++){ int e=faceEdges[f][c]; if (e>=0&&e<nE) edgeFaces[e].push_back((int)f); }
@@ -823,21 +849,14 @@ void EditMesh::SelectLoopEdge(int edgeK, bool onlyThis) {
                     for (size_t b=0; b<edgeFaces[e2].size(); b++) if (edgeFaces[cur][a]==edgeFaces[e2][b]){ shares=true; break; }
                 if (!shares){ next=e2; nOpposite++; }
             }
-            // 2) FALLBACK GEOMETRICO (topologico ambiguo: 0 opuestos = rim/borde abierto, o >1 = polo/non-manifold):
-            //    seguir el borde mas DERECHO (max alineacion con la entrada). Umbral permisivo (~120 grados) para que
-            //    NO corte en el rim de un cilindro low-poly (donde cada borde gira 90 grados o mas).
-            // en una "T" (valencia 3: no hay arista opuesta) o en un polo (mas de una opuesta) el loop
-            // NO sabe si seguir a la izquierda o a la derecha: termina ahi. Antes seguia por la arista mas
-            // alineada y se llevaba varios loops por delante.
             if (nOpposite != 1) break;
-            if (next<0 || inLoop[next]) break;                       // sin continuacion / cerro el anillo
+            if (next<0 || inLoop[next] || Hidden(SelEdge, next)) break;
             inLoop[next] = 1;
             int na=lineIdx[next*2], nb=lineIdx[next*2+1];
             V = (na==V) ? nb : na;                                    // el otro vertice de 'next'
             cur = next;
         }
     }
-    const unsigned char select = onlyThis || !edgeSel[edgeK];
     if (onlyThis) edgeSel.assign(nE, 0);
     for (int e=0;e<nE;e++) if (inLoop[e]) edgeSel[e]=select;
     activeIdx = -1;
@@ -946,9 +965,9 @@ void EditMesh::SelectShortestPath(int toIdx, bool fillRegion) {
     }
     if (!sel || N<=0 || toIdx>=N) return;
 
-    // DESDE EL ACTIVO; si no hay (o no esta seleccionado), desde el SELECCIONADO MAS CERCANO por la malla (pedido del
-    // duenio, 2026-11-27: "aunque no sea el activo, dejame hacer Ctrl+Click para el camino mas corto"). Sin nada
-    // seleccionado (o sin camino), solo el clickeado
+    // El camino minimo parte del elemento activo si esta seleccionado.
+    // En su ausencia, parte del elemento seleccionado mas cercano por la topologia.
+    // Si no existe un camino desde la seleccion, se selecciona solo el elemento pulsado.
     std::vector<int> dA, dB;
     BFSDist(adj, toIdx, dB);
     int from = activeIdx;

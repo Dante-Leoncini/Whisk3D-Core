@@ -96,11 +96,10 @@ class TexLayer {
                         // prendida el material se dibuja SIN la luz de tiempo real (se sumaria dos veces); sacarla o
                         // apagarla devuelve la luz sola (Material::LightRealTime)
         bool maskSun;   // (horneada) el ALFA de la textura es CUANTO de la luz de cada texel es la luz directa del SOL
-                           // (como el "Shadowmask" de Unity): la sombra en tiempo real de lo que se mueve le saca solo eso
+                           // : la sombra en tiempo real de lo que se mueve le saca solo eso
                            // y deja la del ambiente y los rebotes, igual que la sombra horneada (se juntan sin costura).
                            // Sin la mascara (un horneado de antes) la sombra baja hasta el ambiente, sin pasarse
-        // (horneada) SOMBRAS DEL SOL + LUZ INDIRECTA, con la luz de tiempo real (como el modo "Shadowmask" de Unity con la
-        // indirecta horneada): el material SIGUE con su luz de tiempo real (el normal map, el brillo, el metal, los
+        // (horneada) SOMBRAS DEL SOL + LUZ INDIRECTA, con la luz de tiempo real : el material SIGUE con su luz de tiempo real (el normal map, el brillo, el metal, los
         // reflejos) y la textura le da dos cosas: el ALFA es cuanto VE AL SOL cada texel (0 = a la sombra de algo quieto:
         // multiplica la luz de las lamparas direccionales) y el RGB es la luz INDIRECTA que le llega (x 2, como Multiply 2x:
         // reemplaza al ambiente). La sombra de lo que se mueve sigue en tiempo real encima. Solo con shaders (la luz por
@@ -271,7 +270,7 @@ class Material {
         float emission[4];
         float ambient[4]; // reflectancia de la luz ambiente del material
         float shininess;  // brillo especular (exponente)
-        // LA FUERZA DE LA EMISION: lo que emite es emission.rgb x emissionStrength (como el Strength de Blender). Tambien
+        // LA FUERZA DE LA EMISION: lo que emite es emission.rgb x emissionStrength. Tambien
         // multiplica el MAPA de emision en modo textura. Default 1 (lo de siempre). Clave del .w3d: "emissionStrength"
         float emissionStrength;
         // IDENTIDAD ESTABLE (como Object::serial): un numero que no se recicla ni al renombrar ni al borrar. Lo usa el dope
@@ -328,7 +327,7 @@ void W3dMaterialApplyDecal(Material* m, bool on, float units = 0.0f);
 //  Nunca puede OCULTAR lo que tiene detras -- y por lo tanto NO TIENE NADA QUE
 //  ESCRIBIR EN EL Z-BUFFER.
 //
-//  El bug que motivo esta regla (reporte del dueno, con captura): las chispas
+//  El bug que motivo esta regla: las chispas
 //  del juego demo son una malla de quads con material ADITIVO que vive ARRIBA
 //  en el arbol; el personaje al que envuelven se dibuja MILES de lineas mas
 //  abajo y un poco mas lejos. Como la chispa escribia z, el personaje perdia el
