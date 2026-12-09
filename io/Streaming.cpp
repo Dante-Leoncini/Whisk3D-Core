@@ -83,14 +83,29 @@ static void CollectList(Object* o, std::vector<Token>& out) {
 static void Rebuild() {
     const unsigned spawned = W3dObjectsSpawned();
     if (!gListDirty && spawned == gSpawnedList && gRootList == SceneCollection) return;
+
+    // El cursor apunta a la próxima instancia. Guardar su serial mantiene el turno
+    // cuando las instancias agregadas o borradas desplazan los índices.
+    const bool hasNext = gRootList == SceneCollection && !gList.empty();
+    const size_t previousCursor = hasNext ? gCursor % gList.size() : 0;
+    const unsigned nextSerial = hasNext ? gList[previousCursor].serial : 0;
+
     gList.clear();
     CollectList(SceneCollection, gList);
     gSpawnedList = spawned;
     gRootList = SceneCollection;
     gListDirty = false;
-    // (el cursor de la tajada SIGUE donde estaba: la lista sale en el orden del arbol, el mismo de antes. Volverlo a 0
-    //  en cada rearmado -y se rearma con cada generacion- dejaba sin mirar las de indice alto mientras se generaba: una
-    //  instancia que la camara pasaba de largo no se pedia nunca. El tick lo acota si la lista se achico)
+
+    gCursor = gList.empty() ? 0 : previousCursor % gList.size();
+    if (hasNext) {
+        for (size_t i = 0; i < gList.size(); i++) {
+            if (gList[i].serial == nextSerial) {
+                gCursor = i;
+                break;
+            }
+        }
+    }
+
     gRequesting.clear();
     for (size_t i = 0; i < gList.size(); i++)
         if (gList[i].ip->streamState == W3D_STREAM_REQUESTING) gRequesting.push_back(i);
