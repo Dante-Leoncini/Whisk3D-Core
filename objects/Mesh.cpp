@@ -984,6 +984,8 @@ void Mesh::ApplyMaterial(Material* mat, bool withLight, bool solid, bool offsetE
         // OJO: TexGenSphere y TexMatrixMatcap tocan los DOS la matriz de textura -> nunca los dos a la vez.
         if (matcap) { gfx::TexGenSphere(false); gfx::TexMatrixMatcap(true); }   // matcap: matriz de textura (HW)
         else        { gfx::TexMatrixMatcap(false); gfx::TexGenSphere(sphereHW); } // sphere HW (flip-V) o reset
+        if (!mat->UsesReflection() && (mat->textureOffset[0] != 0.0f || mat->textureOffset[1] != 0.0f))
+            gfx::TexMatrixUV(mat->textureOffset[0], mat->textureOffset[1], 1.0f, 1.0f);
         gfx::TexEnvReplace(mat->UsesReflection());        // reflejo (cualquier modo) = espejo: textura directa, sin luz
         if (matcap) { gfx::EnableArray(gfx::TexCoordArray); gfx::TexCoordPointer3b(normals, vertexSize); } // normales -> texcoords
         else if (sw) { UpdateChromeUV(eq); // build los arrays por-corner (equirect o sphere); bind/draw en el loop
@@ -2603,20 +2605,31 @@ void Mesh::RenderObject() {
             const MaterialGroup& grp = useGen ? genMaterialsGroup[g] : materialsGroup[g];
             Material* mat = grp.material ? grp.material : MaterialDefault;
         if (!mat) continue;
-            bool trans = mat->transparent && mat->texture && mat->textureOn && (useGen ? (genUV != 0) : (uv != 0));
-            if (trans) {
+            const bool matte = w3dRenderAlpha;
+            const bool useTextureAlpha = (mat->transparent || (matte && mat->alphaTest > 0.0f)) &&
+                mat->texture && mat->textureOn && (useGen ? genUV != 0 : uv != 0);
+            if (matte) {
+                // The white matte uses the same opacity and alpha cutoff as the beauty pass.
+                gfx::Color4f(1.0f, 1.0f, 1.0f, mat->transparent ? mat->diffuse[3] : 1.0f);
+                gfx::AlphaTest(mat->alphaTest);
+                gfx::DepthMask(mat->depth_write);
+            }
+            if (useTextureAlpha) {
                 gfx::Enable(gfx::Texture2D);
                 gfx::BindTexture(mat->texture->iID);
                 gfx::TexFilter(!gfx::PixelatedGlobal() && mat->filtered); gfx::TexWrap(mat->repeat);
                 gfx::EnableArray(gfx::TexCoordArray);
                 gfx::TexCoordPointer2f(0, useGen ? genUV : uv);
                 gfx::TexEnvAlphaOnly(true);          // RGB = color plano, ALPHA = alpha de la textura
-                gfx::Enable(gfx::Blend); gfx::BlendAlpha();
             } else {
                 gfx::Disable(gfx::Texture2D);
                 gfx::TexEnvAlphaOnly(false);
                 gfx::DisableArray(gfx::TexCoordArray);
-                gfx::Disable(gfx::Blend);            // opaco: color plano solido (rapido)
+            }
+            if (matte ? mat->transparent : useTextureAlpha) {
+                gfx::Enable(gfx::Blend); gfx::BlendAlpha();
+            } else {
+                gfx::Disable(gfx::Blend);
             }
             if (mat->culling) gfx::Enable(gfx::CullFace); else gfx::Disable(gfx::CullFace);
             if (useGen) gfx::DrawTriangles(grp.indicesDrawnCount, &genFaces[grp.startDrawn]);
@@ -2626,6 +2639,10 @@ void Mesh::RenderObject() {
         // limpieza: que el estado del pase plano no leakee al proximo objeto / overlay
         if (normalShader) { gfx::SpecialPass(gfx::PassNone, NULL); gfx::DisableArray(gfx::NormalArray); }
         gfx::TexEnvAlphaOnly(false);
+        if (w3dRenderAlpha) {
+            gfx::AlphaTest(0.0f);
+            gfx::DepthMask(true);
+        }
         gfx::Disable(gfx::Texture2D);
         gfx::Disable(gfx::Blend);
         gfx::DisableArray(gfx::ColorArray);
@@ -3067,6 +3084,7 @@ void Mesh::RenderObject() {
                 gfx::Color4f(1.0f, 1.0f, 1.0f, 1.0f);
                 gfx::TexEnvReplace(false);
                 gfx::MixTexturesOff();   // (las capas van con una unidad: la mezcla de texturas es de la base)
+                if (mat->textureOffset[0] != 0.0f || mat->textureOffset[1] != 0.0f) gfx::TexMatrixMatcap(false);
                 bool uvForeign = false;
                 for (size_t c = 0; c < mat->layers.size(); c++) {
                     const TexLayer& cap = mat->layers[c];
@@ -3092,6 +3110,8 @@ void Mesh::RenderObject() {
                         gfx::Color4f(mat->diffuse[0] * f, mat->diffuse[1] * f, mat->diffuse[2] * f, 1.0f);
                         const bool withBase = mat->texture && mat->textureOn && mat->texture->iID && gfx::MixTexturesSupported();
                         if (withBase) {
+                            if (mat->textureOffset[0] != 0.0f || mat->textureOffset[1] != 0.0f)
+                                gfx::TexMatrixUV(mat->textureOffset[0], mat->textureOffset[1], 1.0f, 1.0f);
                             gfx::BindTexture(mat->texture->iID);
                             gfx::TexFilter(!gfx::PixelatedGlobal() && mat->filtered); gfx::TexWrap(mat->repeat);
                             const GLfloat* buv = UVOfMap(mat, W3D_MAP_BASE);
@@ -3129,6 +3149,8 @@ void Mesh::RenderObject() {
                         gfx::BlendMode(bl);
                     }
                     gfx::DrawTriangles(dgrp.indicesDrawnCount, &idxDraw[dgrp.startDrawn]);
+                    if (cap.baked && (mat->textureOffset[0] != 0.0f || mat->textureOffset[1] != 0.0f))
+                        gfx::TexMatrixMatcap(false);
                     if (bake) gfx::ShadowReceive(0);
                     if (second) {
                         gfx::Disable(gfx::Texture2D);

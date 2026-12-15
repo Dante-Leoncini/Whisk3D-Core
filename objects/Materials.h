@@ -273,6 +273,7 @@ class Material {
         // LA FUERZA DE LA EMISION: lo que emite es emission.rgb x emissionStrength. Tambien
         // multiplica el MAPA de emision en modo textura. Default 1 (lo de siempre). Clave del .w3d: "emissionStrength"
         float emissionStrength;
+        float textureOffset[2];   // desplazamiento de las UV principales; las capas conservan su propio mapa
         // IDENTIDAD ESTABLE (como Object::serial): un numero que no se recicla ni al renombrar ni al borrar. Lo usa el dope
         // sheet para nombrar la pista de un material en sus claves de seleccion (el nombre se libera al renombrar)
         unsigned serial;

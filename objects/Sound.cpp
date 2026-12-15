@@ -2,6 +2,8 @@
 //  Sound.cpp — ver Sound.h
 // ============================================================================
 #include "objects/Sound.h"
+#include "objects/W3dStrip.h"
+#include "WhiskUI/objects/Video2D.h"
 #include "objects/Camera.h"            // CameraActive: quien escucha en el juego
 #include "objects/RenderColors.h"      // el color de seleccion (como el resto de los objetos)
 #include "animation/Animation.h"       // PlayAnimation / CurrentFrame / AnimSound (g_animSoundHook)
@@ -22,29 +24,8 @@ extern "C" {
 }
 #include "script/W3dScript.h"          // W3dScriptParamObject
 
-// (audio/W3dAudio.h, declarado a mano como en Properties.cpp: no mete el dir de audio en el include path de todas
-//  las plataformas)
-namespace w3dEngine {
-    class W3dSound;
-    struct W3dEnvelope;
-    W3dSound* W3dSoundLoadMemory(const void* bytes, size_t len);
-    int   W3dSoundPlayEnv(W3dSound* s, float volume, bool loop, float pitch, float pan, double inSeg,
-                          const W3dEnvelope* env, float sendReverb);
-    void  W3dSoundStopFade(int voice, float fadeSeg);
-    int   W3dSoundPlayPitch(W3dSound* s, float volume, bool loop, float pitch);
-    void  W3dSoundStopFadeAt(int voice, float fadeSeg, double inSeg);   // (el audio scrubbing)
-    void  W3dSoundSetVolume(int voice, float volume);
-    void  W3dSoundSetPitch(int voice, float pitch);
-    void  W3dSoundSetPan(int voice, float pan);
-    void  W3dSoundSetSend(int voice, float sendReverb);
-    float W3dSoundPos(int voice);
-    void  W3dSoundSetPos(int voice, float seg);
-    float W3dSoundDuration(const W3dSound* s);
-    W3dSound* W3dSoundCrop(const W3dSound* s, float from, float until);
-    void  W3dSoundPeaks(const W3dSound* s, int n, float* peaks);
-    double W3dAudioClock();
-    void  W3dAudioReverb(float room, float damping, float level);
-}
+#include "../audio/W3dAudio.h"
+#include "../audio/W3dClipTiming.h"
 namespace gfx = w3dEngine;
 #ifdef W3D_NO_EDITOR
 static const bool g_showSounds = false;   // el overlay "Sounds" es del editor: en el juego no se dibuja
@@ -66,16 +47,58 @@ bool (*W3dSoundListenerHook)(Vector3& pos, Vector3& right, Vector3& forward) = 0
 float W3dSoundSecFromFrame(float frame) { return (frame - 1.0f) / (float)(AnimFPS > 0 ? AnimFPS : 30); }
 float W3dSoundFrameFromSec(float seg) { return 1.0f + seg * (float)(AnimFPS > 0 ? AnimFPS : 30); }
 
+void (*W3dStripPrepareAudio)() = NULL;
+static bool gAsyncEditorSound = false;
+static int (*gReadEditorSound)(const std::string&, std::vector<unsigned char>&) = NULL;
+
+void W3dSetEditorAudioReader(int (*reader)(const std::string&, std::vector<unsigned char>&)) { gReadEditorSound = reader; }
+bool W3dSetEditorAudioAsync(bool enable) {
+    const bool previous = gAsyncEditorSound;
+    gAsyncEditorSound = enable;
+    return previous;
+}
+bool W3dEditorAudioAsync() { return gAsyncEditorSound && gReadEditorSound; }
+
 w3dEngine::W3dSound* W3dSoundLoad(const std::string& file) {
     if (file.empty()) return NULL;
     std::map<std::string, w3dEngine::W3dSound*>::iterator it = gFiles.find(file);
     if (it != gFiles.end()) return it->second;
     w3dEngine::W3dSound* s = NULL;
     std::vector<unsigned char> b;
-    if (w3dFileSystem::ReadFileBytes(file, b) && !b.empty()) s = w3dEngine::W3dSoundLoadMemory(&b[0], b.size());
+    const bool async = W3dEditorAudioAsync();
+    if (async) {
+        const int status = gReadEditorSound(file, b);
+        if (status == 1) return NULL; // the worker will wake the editor when the first decode finishes
+        if (status == 2 && !b.empty()) s = w3dEngine::W3dSoundLoadMemory(&b[0], b.size());
+    }
+    if (!s && w3dFileSystem::ReadFileBytes(file, b) && !b.empty()) s = w3dEngine::W3dSoundLoadMemory(&b[0], b.size());
+    // The editor worker owns the FFmpeg attempt. Keep the native WAV/MP3 fallback on decode failure.
+    if (!s && !async && W3dStripReadAudio && W3dStripReadAudio(file, b) && !b.empty())
+        s = w3dEngine::W3dSoundLoadMemory(&b[0], b.size());
     if (!s) w3dLogfW("[sonido] no se pudo cargar '%s'", file.c_str());
     gFiles[file] = s;   // (tambien el NULL: no se reintenta en cada cuadro)
     return s;
+}
+
+void W3dSoundInvalidate(const std::string& file) {
+    for (std::set<Sound*>::iterator it = gLive.begin(); it != gLive.end(); ++it)
+        if ((*it)->file == file) (*it)->Silence();
+    std::map<std::string, w3dEngine::W3dSound*>::iterator sound = gFiles.find(file);
+    if (sound != gFiles.end()) {
+        w3dEngine::W3dSoundFree(sound->second);
+        gFiles.erase(sound);
+    }
+    const std::string prefix = file + "|";
+    std::map<std::string, w3dEngine::W3dSound*>::iterator segment = gSegments.lower_bound(prefix);
+    while (segment != gSegments.end() && segment->first.compare(0, prefix.size(), prefix) == 0) {
+        w3dEngine::W3dSoundFree(segment->second);
+        gSegments.erase(segment++);
+    }
+    std::map<std::string, unsigned>::iterator wave = gWaves.find(file);
+    if (wave != gWaves.end()) {
+        if (wave->second) gfx::DeleteTexture(wave->second);
+        gWaves.erase(wave);
+    }
 }
 // el TRAMO recortado como sonido propio (solo hace falta para el BUCLE: el mixer da la vuelta al final de lo que
 // tiene, exacto en la muestra). Sin recortes es el archivo
@@ -96,6 +119,7 @@ unsigned int W3dSoundWave(const std::string& file) {
     if (it != gWaves.end()) return it->second;
     unsigned int id = 0;
     w3dEngine::W3dSound* s = W3dSoundLoad(file);
+    if (!s && W3dEditorAudioAsync()) return 0;
     if (s) {
         const int W = 4096, H = 64;
         std::vector<float> p(W);
@@ -192,8 +216,104 @@ static void Collect(Object* o, std::vector<Sound*>& out) {
         Collect(h, out);
     }
 }
+
+static void CollectSceneSounds(std::vector<Sound*>& out) {
+    if (!gLive.empty()) Collect(SceneCollection, out);
+}
+
+static const W3dStrip* SoundStrip(const Sound* sound, const Video2D** movie = NULL) {
+    const W3dStrip* strip = W3dStripOf(sound);
+    if (AnimIsGame || !strip || !strip->movieAudio || strip->detachedAudio || !sound->Parent ||
+        sound->Parent->getType() != ObjectType::video2d) return strip;
+    const W3dStrip* parent = W3dStripOf(sound->Parent);
+    if (!parent || parent->detachedAudio) return strip;
+    if (movie) *movie = static_cast<const Video2D*>(sound->Parent);
+    return parent;
+}
+
+static bool SoundStripAudible(const Sound* sound) {
+    if (!sound->active || sound->file.empty()) return false;
+    if (AnimIsGame || !W3dStripAny()) return true;
+    const W3dStrip* own = W3dStripOf(sound);
+    if (own && own->movieAudio && !own->detachedAudio && !W3dStripOf(sound->Parent)) return false;
+    const W3dStrip* strip = SoundStrip(sound);
+    if ((own && own->hidden) || (strip && (strip->muted || strip->hidden))) return false;
+    Object* parent = sound->Parent;
+    if (own && own->detachedAudio && parent && parent->getType() == ObjectType::video2d)
+        parent = parent->Parent;
+    for (; parent; parent = parent->Parent) {
+        const W3dStrip* ancestor = W3dStripOf(parent);
+        if (ancestor && ancestor->hidden) return false;
+    }
+    return true;
+}
+
+static long long MixerSample(double origin, double frame) {
+    const double sec = origin + (frame - 1.0) / (AnimFPS > 0 ? AnimFPS : 30);
+    return (long long)floor(sec * w3dEngine::W3dAudioRate() + 0.5);
+}
+
+static w3dEngine::W3dClipFade MixerFade(double origin, const W3dStrip& left, const W3dStrip& right) {
+    w3dEngine::W3dClipFade fade;
+    fade.start = MixerSample(origin, right.start);
+    fade.middle = MixerSample(origin, right.start + (left.end - right.start) * (double)right.fade);
+    fade.end = MixerSample(origin, left.end);
+    return fade;
+}
+
+// The strip drives only the sequencer. Keep the object's settings for legacy sound editing and saving.
+class SoundStripScope {
+    Sound* sound;
+    float originalStart, originalTrimStart, originalTrimEnd, originalVolume;
+    bool originalLoop;
+public:
+    bool active;
+    SoundStripScope(Sound* s, float t, const std::vector<Sound*>& track,
+                    w3dEngine::W3dClipTiming* timing = NULL, double origin = 0.0)
+        : sound(s), originalStart(s->start), originalTrimStart(s->clipStart), originalTrimEnd(s->clipEnd),
+          originalVolume(s->volume), originalLoop(s->loop), active(true) {
+        const Video2D* movie = NULL;
+        if (!SoundStripAudible(s)) { active = false; return; }
+        const W3dStrip* strip = SoundStrip(s, &movie);
+        if (!strip) return;
+        const float frame = W3dSoundFrameFromSec(t) + 1e-4f;
+        active = strip->Contains(frame);
+        if (!active) return;
+        const float fps = (float)(AnimFPS > 0 ? AnimFPS : 30);
+        s->start = W3dSoundSecFromFrame((float)strip->start);
+        s->clipStart = strip->source / fps;
+        s->clipEnd = 0.0f;
+        if (movie) s->loop = movie->loop;
+        if (timing) timing->end = MixerSample(origin, strip->end);
+        for (size_t i = 0; i < track.size(); ++i) {
+            Sound* other = track[i];
+            if (other == s || !SoundStripAudible(other)) continue;
+            const W3dStrip* otherStrip = SoundStrip(other);
+            if (!otherStrip || (!timing && !otherStrip->Contains(frame))) continue;
+            if (W3dStripCrossfade(*otherStrip, *strip)) {
+                if (timing) timing->in = MixerFade(origin, *otherStrip, *strip);
+                else s->volume *= W3dStripFade(*otherStrip, *strip, frame);
+            } else if (W3dStripCrossfade(*strip, *otherStrip)) {
+                if (timing) timing->out = MixerFade(origin, *strip, *otherStrip);
+                else s->volume *= 1.0f - W3dStripFade(*strip, *otherStrip, frame);
+            }
+        }
+    }
+    ~SoundStripScope() {
+        sound->start = originalStart; sound->clipStart = originalTrimStart; sound->clipEnd = originalTrimEnd;
+        sound->volume = originalVolume; sound->loop = originalLoop;
+    }
+};
 // visible considerando los padres (ocultar la coleccion calla sus sonidos)
-static bool Visible(Object* o) { for (; o; o = o->Parent) if (!o->visible) return false; return true; }
+static bool Visible(Object* o) {
+    const W3dStrip* sound = W3dStripOf(o);
+    if (sound && sound->movieAudio && sound->detachedAudio && o->Parent) {
+        if (!o->visible) return false;
+        o = o->Parent->Parent;
+    }
+    for (; o; o = o->Parent) if (!o->visible) return false;
+    return true;
+}
 
 struct Listener { Vector3 pos, right, forward; bool has; };
 static Listener CurrentListener(bool game) {
@@ -230,7 +350,13 @@ static void Spatial(const Sound* s, const Listener& oy, float& gain, float& pan)
 
 // UNA pasada: 'local' = segundos desde que arranco (de la escena o del juego). sonar = deberia estar sonando
 static bool gJumpScene = false;
-static void Update(Sound* s, bool play, float local, const Listener& oy, bool scene, bool& hasReverb) {
+static bool audioMaster = false;
+bool W3dEditorAudioDrivesTimeline() {
+    return audioMaster && PlayAnimation && !AnimIsGame && AnimPlayDir > 0 && ActiveAnimKind == 0;
+}
+
+static void Update(Sound* s, bool play, float local, const Listener& oy, bool scene, bool& hasReverb,
+                   double scheduledStart = 0.0, const w3dEngine::W3dClipTiming* timing = NULL) {
     w3dEngine::W3dSound* t = NULL;
     float L = 0.0f;
     if (play && s->active && Visible(s) && local >= 0.0f) {
@@ -243,29 +369,32 @@ static void Update(Sound* s, bool play, float local, const Listener& oy, bool sc
     float pos = s->loop ? fmodf(seg, L) : seg;
     // con bucle suena el TRAMO (empieza en 0); sin bucle, el archivo entero desde el recorte
     const float posVoice = s->loop ? pos : s->clipStart + pos;
-    { char k[96]; snprintf(k, sizeof k, "|%.5f|%.5f|%d", s->clipStart, s->clipEnd, s->loop ? 1 : 0);
+    { char k[128]; snprintf(k, sizeof k, "|%.5f|%.5f|%d|%.5f", s->clipStart, s->clipEnd,
+                            s->loop ? 1 : 0, s->start);
       const std::string key = s->file + k;
       if (s->voice > 0 && key != s->voiceSource) s->Silence();   // (otro archivo, otro recorte o el bucle: otra fuente)
       s->voiceSource = key; }
     float g, pan; Spatial(s, oy, g, pan);
     const float vol = (s->volume < 0.0f ? 0.0f : s->volume) * g;
-    if (s->voice > 0 && w3dEngine::W3dSoundPos(s->voice) < 0.0f) s->voice = 0;   // (termino o la cortaron)
+    if (scene && gJumpScene && timing) s->Silence();
+    const float p = s->voice > 0 ? w3dEngine::W3dSoundPos(s->voice) : -1.0f;
+    if (p < 0.0f) s->voice = 0;   // (termino o la cortaron)
     if (s->voice <= 0) {
-        s->voice = w3dEngine::W3dSoundPlayEnv(t, vol, s->loop, tone, pan, 0.0, NULL, s->reverb);
-        if (s->voice > 0) w3dEngine::W3dSoundSetPos(s->voice, posVoice);
+        // Install the trim offset under the same mixer lock as the voice.
+        s->voice = w3dEngine::W3dSoundPlayEnv(t, vol, s->loop, tone, pan, scheduledStart, NULL, s->reverb, posVoice);
     } else {
-        // SINCRONIA: si la linea de tiempo salto (o la voz se corrio mas de 0.12 s) se la lleva a donde va
-        float p = w3dEngine::W3dSoundPos(s->voice);
+        // The editor follows the mixer. A late video frame must never rewind an audible voice.
         float dif = p - posVoice;
         if (s->loop && L > 0.0f) { if (dif > L * 0.5f) dif -= L; if (dif < -L * 0.5f) dif += L; }
-        if ((scene && gJumpScene) || fabsf(dif) > 0.12f) w3dEngine::W3dSoundSetPos(s->voice, posVoice);
-        w3dEngine::W3dSoundSetVolume(s->voice, vol);
+        if ((scene && gJumpScene) || ((!scene || !audioMaster) && fabsf(dif) > 0.12f)) w3dEngine::W3dSoundSetPos(s->voice, posVoice);
+        if (!timing) w3dEngine::W3dSoundSetVolume(s->voice, vol);
         w3dEngine::W3dSoundSetPitch(s->voice, tone);
         w3dEngine::W3dSoundSetPan(s->voice, pan);
         w3dEngine::W3dSoundSetSend(s->voice, s->reverb);
         // sin bucle: el recorte del FINAL corta la voz (el archivo seguiria)
         if (!s->loop && p >= s->clipStart + L) s->Silence();
     }
+    if (timing && s->voice > 0) w3dEngine::W3dSoundClipVolume(s->voice, vol, *timing);
     if (s->reverb > 0.0f && s->voice > 0) hasReverb = true;
 }
 
@@ -287,6 +416,8 @@ static void ScrubPlay(const std::vector<Sound*>& list, float t) {
     for (size_t i = 0; i < list.size(); i++) {
         Sound* s = list[i];
         if (!s->active || s->file.empty()) continue;
+        SoundStripScope strip(s, t, list);
+        if (!strip.active) continue;
         const float inEsc = s->DurationInScene();
         float local = t - s->start;
         if (local < 0.0f || inEsc <= 0.0f) continue;
@@ -303,56 +434,97 @@ static void ScrubPlay(const std::vector<Sound*>& list, float t) {
 }
 
 void W3dSoundsTickEditor() {
-    if (AnimIsGame) return;   // (el juego tiene su tick: W3dSoundsTickGame)
+    if (AnimIsGame) { audioMaster = false; return; }
     static int lastFrame = -1000000;
     const bool scene = PlayAnimation && AnimPlayDir > 0 && ActiveAnimKind == 0;
-    std::vector<Sound*> list; Collect(SceneCollection, list);
-    std::set<Sound*> inTree(list.begin(), list.end());
-    // los que el undo saco del arbol (o una escena descargada) se callan
+    if ((scene || g_soundScrub) && W3dStripPrepareAudio) W3dStripPrepareAudio();
+    // En pausa fija solo hay que callar las voces. El scrubbing consulta las tiras
+    // cuando el playhead cambia de cuadro.
+    const bool scrub = g_soundScrub && !PlayAnimation && CurrentFrame != lastFrame && lastFrame > -1000000;
+    std::vector<Sound*> list;
+    if (scene || scrub) CollectSceneSounds(list);
+    // Los sonidos separados por undo o por un cambio de escena también se callan.
     for (std::set<Sound*>::iterator it = gLive.begin(); it != gLive.end(); ++it) {
-        if (!inTree.count(*it)) (*it)->Silence();
+        if (!scene || !W3dAttachedTo(*it, SceneCollection)) (*it)->Silence();
         (*it)->tGame0 = -1.0;
     }
-    // EL RELOJ DE LA ESCENA CON SONIDOS = EL DEL AUDIO. El timeline avanza un frame por vuelta del editor: si el editor
-    // va a 15 fps (muchas muestras de trazado), la escena iba mas lenta que el sonido, el sonido se corria y se lo
-    // volvia a acomodar a cada rato (se escuchaba TRABADO). Ahora el audio no se toca: el timeline SALTEA frames para
-    // ir con el (como un video). Solo un salto de VERDAD (mover la linea de tiempo, el loop del rango) reacomoda.
-    static bool clockOn = false; static double r0 = 0.0; static float t0 = 0.0f; static int expected = 0;
+    // One master clock. main.cpp and Symbian leave CurrentFrame alone while
+    // the mixer runs, so a changed playhead really is a seek, even by one frame.
+    static double origin = 0.0;
+    static int fps = 0;
+    static unsigned owner = 0;
+    const unsigned current = SceneCollection ? SceneCollection->serial : 0;
     float t = W3dSoundSecFromFrame((float)CurrentFrame);
     bool hasActive = false;
-    for (size_t i = 0; i < list.size() && !hasActive; i++) hasActive = list[i]->active && !list[i]->file.empty();
-    if (scene && hasActive) {
-        const double clock = (w3dEngine::W3dAudioClock() > 0.0) ? w3dEngine::W3dAudioClock() : w3dGetTicks() / 1000.0;
-        // (lo que hizo AnimTick despues de la ultima vuelta: un frame mas, o la vuelta al Inicio del rango = no es salto)
-        const bool normal = clockOn && (CurrentFrame == expected || CurrentFrame == expected + 1);
-        if (!normal) { clockOn = true; r0 = clock; t0 = t; gJumpScene = true; }
-        else {
-            gJumpScene = false;
-            t = t0 + (float)(clock - r0);
-            int f = (int)floorf(W3dSoundFrameFromSec(t) + 1e-4f);
-            if (f > EndFrame) {   // (el loop del rango: se vuelve al Inicio y se reacomoda desde ahi)
-                f = StartFrame; t = W3dSoundSecFromFrame((float)f); r0 = clock; t0 = t; gJumpScene = true;
-            }
-            if (f != CurrentFrame) { CurrentFrame = f; extern bool g_redraw; g_redraw = true; }
+    for (size_t i = 0; i < list.size() && !hasActive; i++) hasActive = SoundStripAudible(list[i]);
+    const bool wasMaster = audioMaster;
+    audioMaster = scene && hasActive && w3dEngine::W3dAudioRate() > 0;
+    if (audioMaster) {
+        gJumpScene = !wasMaster || owner != current || fps != AnimFPS || CurrentFrame != lastFrame;
+        // Prime the first audible clips before starting the clock. Queue later cuts
+        // early on the independent decoder, without pausing an existing soundtrack.
+        bool waiting = false;
+        if (W3dEditorAudioAsync()) for (size_t i = 0; i < list.size(); ++i) {
+            Sound* sound = list[i];
+            if (!SoundStripAudible(sound) || !Visible(sound) || gFiles.count(sound->file)) continue;
+            const W3dStrip* strip = SoundStrip(sound);
+            const float start = strip ? W3dSoundSecFromFrame((float)strip->start) : sound->start;
+            if (start > t + 2.0f || (strip && CurrentFrame >= strip->end)) continue;
+            W3dSoundLoad(sound->file);
+            if (start <= t && !gFiles.count(sound->file)) waiting = true;
         }
-        expected = CurrentFrame;
+        if (waiting && (!wasMaster || fps == -1)) {
+            // Leave the playhead parked while the worker prepares the first buffer.
+            lastFrame = CurrentFrame;
+            fps = -1;
+            return;
+        }
+        const double clock = w3dEngine::W3dAudioClock();
+        if (gJumpScene) origin = clock - t;
+        fps = AnimFPS;
+        owner = current;
+        const int rate = fps > 0 ? fps : 30;
+        double frame = 1.0 + (clock - origin) * rate;
+        if (!gJumpScene && EndFrame >= StartFrame && frame >= (double)EndFrame + 1.0) {
+            const double range = (double)EndFrame - StartFrame + 1;
+            origin += floor((frame - StartFrame) / range) * range / rate;
+            frame = 1.0 + (clock - origin) * rate;
+            gJumpScene = true;
+        }
+        t = (float)(clock - origin);
+        const int f = (int)floor(frame + 1e-4);
+        if (f != CurrentFrame) { CurrentFrame = f; extern bool g_redraw; g_redraw = true; }
     } else {
-        clockOn = false;
         gJumpScene = (CurrentFrame - lastFrame) > 2 || CurrentFrame < lastFrame;
-        if (g_soundScrub && !PlayAnimation && CurrentFrame != lastFrame && lastFrame > -1000000) ScrubPlay(list, t);
+        if (scrub) ScrubPlay(list, t);
     }
     lastFrame = CurrentFrame;
     Listener oy = CurrentListener(false);
     bool hasReverb = false;
-    for (size_t i = 0; i < list.size(); i++) Update(list[i], scene, t - list[i]->start, oy, true, hasReverb);
+    for (size_t i = 0; i < list.size(); i++) {
+        Sound* sound = list[i];
+        const W3dStrip* row = audioMaster ? SoundStrip(sound) : NULL;
+        w3dEngine::W3dClipTiming timing;
+        double begin = 0.0;
+        float sampleTime = t;
+        if (row) {
+            const float start = W3dSoundSecFromFrame((float)row->start);
+            if (start > t && start <= t + 0.5f && row->start <= EndFrame) {
+                sampleTime = start;
+                begin = origin + start;
+            }
+        }
+        SoundStripScope strip(sound, sampleTime, list, row ? &timing : NULL, origin);
+        Update(sound, scene && strip.active, sampleTime - sound->start, oy, true, hasReverb, begin, row ? &timing : NULL);
+    }
     // la REVERB del mezclador es global: con algun sonido que le manda, una sala mediana; si no, apagada
     if (hasReverb != gReverbPlaced) { w3dEngine::W3dAudioReverb(0.6f, 0.45f, hasReverb ? 1.0f : 0.0f); gReverbPlaced = hasReverb; }
 }
 
 void W3dSoundsTickGame() {
-    std::vector<Sound*> list; Collect(SceneCollection, list);
-    std::set<Sound*> inTree(list.begin(), list.end());
-    for (std::set<Sound*>::iterator it = gLive.begin(); it != gLive.end(); ++it) if (!inTree.count(*it)) (*it)->Silence();
+    std::vector<Sound*> list; CollectSceneSounds(list);
+    for (std::set<Sound*>::iterator it = gLive.begin(); it != gLive.end(); ++it)
+        if (!W3dAttachedTo(*it, SceneCollection)) (*it)->Silence();
     const double clock = w3dEngine::W3dAudioClock();
     Listener oy = CurrentListener(true);
     bool hasReverb = false;
@@ -367,19 +539,23 @@ void W3dSoundsTickGame() {
 // si sonara la escena en el cuadro 'frame', con la CAMARA como oyente (la del render). 'primero' = las voces se ponen
 // en su lugar. Quien llama mezcla despues lo que dura el cuadro (W3dAudioRecord, con el mixer en pausa)
 void W3dSoundsRenderFrame(float frame, bool first) {
-    std::vector<Sound*> list; Collect(SceneCollection, list);
+    std::vector<Sound*> list; CollectSceneSounds(list);
     gJumpScene = first;
     const float t = W3dSoundSecFromFrame(frame);
     Listener oy = CurrentListener(true);
     bool hasReverb = false;
-    for (size_t i = 0; i < list.size(); i++) Update(list[i], true, t - list[i]->start, oy, true, hasReverb);
+    for (size_t i = 0; i < list.size(); i++) {
+        SoundStripScope strip(list[i], t, list);
+        Update(list[i], strip.active, t - list[i]->start, oy, true, hasReverb);
+    }
     if (hasReverb != gReverbPlaced) { w3dEngine::W3dAudioReverb(0.6f, 0.45f, hasReverb ? 1.0f : 0.0f); gReverbPlaced = hasReverb; }
 }
 // cuantos sonidos con archivo tiene la escena (sin ninguno, un video no lleva pista de audio)
 int W3dSoundsInScene() {
-    std::vector<Sound*> list; Collect(SceneCollection, list);
+    if (!AnimIsGame && W3dStripPrepareAudio) W3dStripPrepareAudio();
+    std::vector<Sound*> list; CollectSceneSounds(list);
     int n = 0;
-    for (size_t i = 0; i < list.size(); i++) if (list[i]->active && !list[i]->file.empty()) n++;
+    for (size_t i = 0; i < list.size(); i++) if (SoundStripAudible(list[i])) n++;
     return n;
 }
 

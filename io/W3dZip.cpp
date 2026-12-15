@@ -1,3 +1,4 @@
+#include <algorithm>
 // ============================================================================
 //  W3dZip.cpp — ver W3dZip.h. Dialecto C++03 (Symbian compila esto).
 //
@@ -96,9 +97,9 @@ static void CrcInit() {
     }
     gCrcReady = true;
 }
-static unsigned Crc32(const unsigned char* d, size_t n) {
+static unsigned Crc32(const unsigned char* d, size_t n, unsigned previous = 0) {
     CrcInit();
-    unsigned c = 0xFFFFFFFFu;
+    unsigned c = previous ^ 0xFFFFFFFFu;
     while (n >= 8) {
         const unsigned a = c ^ ((unsigned)d[0] | ((unsigned)d[1] << 8) |
                                 ((unsigned)d[2] << 16) | ((unsigned)d[3] << 24));
@@ -286,7 +287,52 @@ bool W3dZipWriter::WriteText(const std::string& name, const std::string& text) {
     return Write(name, text.c_str(), text.size());
 }
 
+// Stream large cached assets. Patch the local CRC after the last block so
+// saving a video proxy needs neither a second pass nor a full copy in RAM.
+bool W3dZipWriter::WriteStoredFile(const std::string& name, const std::string& path) {
+    FILE* input = fopen(path.c_str(), "rb");
+    if (!input) return false;
+    const long size = fseek(input, 0, SEEK_END) == 0 ? ftell(input) : -1;
+    bool ok = size >= 0 && size <= 0x7FFFFFF0L && fseek(input, 0, SEEK_SET) == 0 &&
+              DumpHeader(name, 0, (unsigned)size, (unsigned)size, 0);
+    std::vector<unsigned char> block(65536);
+    unsigned crc = 0;
+    FILE* out = (FILE*)wf;
+    for (long left = size; ok && left > 0;) {
+        const size_t n = left > (long)block.size() ? block.size() : (size_t)left;
+        ok = fread(&block[0], 1, n, input) == n && fwrite(&block[0], 1, n, out) == n;
+        if (ok) crc = Crc32(&block[0], n, crc);
+        left -= n;
+    }
+    fclose(input);
+    if (ok) {
+        const long end = ftell(out);
+        ok = end >= 0 && end <= 0x7FFFFFF0L && fseek(out, (long)wdir.back().off + 14, SEEK_SET) == 0;
+        if (ok) {
+            W32(out, crc);
+            wdir.back().crc = crc;
+            ok = !ferror(out) && fseek(out, end, SEEK_SET) == 0;
+        }
+    }
+    if (!ok) wfallo = true;
+    return ok;
+}
+
 bool W3dZipWriter::CopyFrom(W3dZipReader& origin, const std::string& name) {
+    unsigned offset, size, checksum;
+    if (origin.Size(name) > 1024u * 1024u && origin.StoredRange(name, offset, size)) {
+        if (!origin.Info(name, &checksum, NULL) || !DumpHeader(name, checksum, size, size, 0)) return false;
+        std::vector<unsigned char> block;
+        for (unsigned pos = 0; pos < size;) {
+            const unsigned n = (std::min)(size - pos, 65536u);
+            if (!origin.ReadRange(name, pos, n, block) || fwrite(&block[0], 1, n, (FILE*)wf) != n) {
+                wfallo = true;
+                return false;
+            }
+            pos += n;
+        }
+        return true;
+    }
     if (!wf || wfallo) return false;
     std::vector<unsigned char> raw;
     unsigned method = 0, crc = 0, origLen = 0;
@@ -721,6 +767,15 @@ bool W3dZipReader::ReadRaw(const std::string& name, std::vector<unsigned char>& 
     if (method)  *method  = e->method;
     if (crc)     *crc     = e->crc;
     if (origLen) *origLen = e->origLen;
+    return true;
+}
+
+bool W3dZipReader::StoredRange(const std::string& name, unsigned& offset, unsigned& length) {
+    const W3dZipIndex* e = Find(name);
+    unsigned long start = 0;
+    if (!fh || !e || e->method != 0 || e->compLen != e->origLen || !DataOf(e, start)) return false;
+    offset = (unsigned)start;
+    length = e->origLen;
     return true;
 }
 

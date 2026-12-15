@@ -1,3 +1,4 @@
+#include "objects/W3dStrip.h"
 // ============================================================================
 //  RealTimeShadows.cpp — ver RealTimeShadows.h
 // ============================================================================
@@ -9,6 +10,7 @@
 #include "objects/Mesh.h"
 #include "objects/Light.h"
 #include "objects/Materials.h"   // la luz horneada de los materiales (sobre ella solo hace sombra lo que se mueve)
+#include "animation/Animation.h"
 #include "edit/ScatterMod.h"     // las copias de un Scatter en modo instancias tambien hacen sombra
 #include "math/Matrix4.h"
 #ifndef W3D_NO_EDITOR
@@ -16,6 +18,9 @@
 #include "script/W3dScript.h"       // W3dScriptHasSession: jugando solo se ve la base
 #endif
 #include <math.h>
+#include <stdint.h>
+#include <set>
+#include <algorithm>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,7 +34,7 @@ extern bool g_w3dShadowsPass;                 // (objects/Mesh.cpp: el pase tien
 extern void (*g_w3dShadowMeshHook)(Mesh* m);  // (objects/Mesh.cpp: al terminar de dibujar una malla que las recibe)
 
 W3dShadowsOpt::W3dShadowsOpt()
-    : on(false), renderOnly(false), distance(50.0f), cascades(2), border(5.0f), blur(0.0f), resolution(1024), smooth(true),
+    : on(false), renderOnly(false), minDistance(0.0f), distance(50.0f), cascades(2), border(5.0f), blur(0.0f), resolution(1024), smooth(true),
       intensity(1.0f), bias(1.0f) {
     cuts[0] = 10.0f; cuts[1] = 25.0f; cuts[2] = 40.0f;
     color[0] = color[1] = color[2] = 0.0f; color[3] = 1.0f;
@@ -86,13 +91,15 @@ bool GeoOf(Mesh* m, Geo& g) {
 // horneada: su luz es la HORNEADA (un material con la capa al 100%): ahi solo hace sombra lo que se mueve
 struct Piece { Mesh* m; Matrix4 W; V3 c; float r; bool projects, receives, baked; };
 
-// EL SOL: la primera luz direccional de la escena (recorriendo el arbol: una borrada -viva para el Ctrl+Z- no esta)
-Light* FindSun(Object* o) {
-    if (!o) return NULL;
-    if (o != SceneCollection && (!o->visible || W3dViewLocalHidden(o))) return NULL;
-    if (o->getType() == ObjectType::light) { Light* l = (Light*)o; if (l->directional && l->intensity > 0.0f) return l; }
-    for (size_t i = 0; i < o->Childrens.size(); i++) { Light* l = FindSun(o->Childrens[i]); if (l) return l; }
-    return NULL;
+// Usar la última luz visible de cada canal, como el pase de iluminación.
+void CollectLights(Object* o, Light** slots) {
+    if (!o || (o != SceneCollection && (!o->visible || !W3dStripVisible(o) || W3dViewLocalHidden(o)))) return;
+    if (o->getType() == ObjectType::light) {
+        Light* light = static_cast<Light*>(o);
+        const int slot = (int)light->LightID - (int)GL_LIGHT0;
+        if (slot >= 0 && slot < MAX_LIGHTS) slots[slot] = light;
+    }
+    for (size_t i = 0; i < o->Childrens.size(); ++i) CollectLights(o->Childrens[i], slots);
 }
 // UNA MALLA con su matriz de mundo (la suya, o la de una copia de un Scatter en modo instancias: edit/ScatterMod.h)
 void PieceOf(Mesh* m, const Matrix4& Wm, std::vector<Piece>& out) {
@@ -156,7 +163,7 @@ void PieceOf(Mesh* m, const Matrix4& Wm, std::vector<Piece>& out) {
 }
 void Traverse(Object* o, std::vector<Piece>& out) {
     if (!o) return;
-    if (o != SceneCollection && (!o->visible || W3dViewLocalHidden(o))) return;
+    if (o != SceneCollection && (!o->visible || !W3dStripVisible(o) || W3dViewLocalHidden(o))) return;
     if (o->getType() == ObjectType::mesh && !W3dViewLocalOnlyStep(o)) {
         Mesh* m = (Mesh*)o;
         Matrix4 Wm; m->GetWorldMatrix(Wm);
@@ -248,7 +255,204 @@ void DrawProjector(const Piece& p) {
     m->RawFinish();
 }
 
-bool PassCascades(Light* sun, const std::vector<Piece>& pieces) {
+// RG conserva los casters fijos de cada cara. BA conserva los animados, que
+// suelen ser pocos. La profundidad de la cara se limpia entre ambas capas.
+struct LocalShadowTile {
+    uint64_t stamp[2];
+    bool valid[2];
+};
+static LocalShadowTile gLocalTiles[MAX_LIGHTS * 6 + 4];
+
+static uint64_t ShadowHash(uint64_t seed, const void* data, size_t size) {
+    const unsigned char* bytes = static_cast<const unsigned char*>(data);
+    for (size_t i = 0; i < size; ++i) seed = (seed ^ bytes[i]) * UINT64_C(1099511628211);
+    return seed;
+}
+static const uint64_t kShadowSeed = UINT64_C(14695981039346656037);
+
+struct LocalCaster {
+    V3 center, extent;
+    uint64_t stamp;
+    bool dynamic;
+};
+static void LocalCasters(const std::vector<Piece>& pieces, std::vector<LocalCaster>& casters) {
+    std::set<const Object*> animated;
+    for (size_t i = 0; i < AnimationObjects.size(); ++i) animated.insert(AnimationObjects[i].obj);
+    casters.resize(pieces.size());
+    for (size_t i = 0; i < pieces.size(); ++i) {
+        const Piece& p = pieces[i];
+        if (!p.projects) continue;
+        const Mesh* m = p.m;
+        LocalCaster& c = casters[i];
+        c.dynamic = !m->isStatic || m->skinArmature || !m->animations.empty() || !m->shapeKeys.empty();
+        for (const Object* o = m; o && !c.dynamic; o = o->Parent) c.dynamic = animated.count(o) != 0;
+        c.center = p.c;
+        c.extent = Mk(p.r,p.r,p.r);
+        const bool hasBounds = m->skinArmature ? m->skinAabbOk : m->aabbOk && m->animations.empty() && m->shapeKeys.empty();
+        if (!m->genValid && hasBounds) {
+            const Vector3& low = m->skinArmature ? m->skinAabbMin : m->aabbMin;
+            const Vector3& high = m->skinArmature ? m->skinAabbMax : m->aabbMax;
+            const Vector3 half = (high - low) * 0.5f;
+            const Vector3 mid = (high + low) * 0.5f;
+            c.center = Point(p.W, Mk(mid.x, mid.y, mid.z));
+            for (int axis = 0; axis < 3; ++axis) {
+                const float r = fabsf(p.W.m[axis]) * half.x + fabsf(p.W.m[axis + 4]) * half.y
+                              + fabsf(p.W.m[axis + 8]) * half.z + 1e-4f;
+                if (axis == 0) c.extent.x = r;
+                else if (axis == 1) c.extent.y = r;
+                else c.extent.z = r;
+            }
+        }
+        const unsigned versions[] = { m->serial, m->geoVersion, m->skinGeomVersion, m->skinPoseSerial,
+                                      (unsigned)m->lastSkinFrame, m->shapeSerial, m->genValid ? m->genVersion : 0 };
+        c.stamp = ShadowHash(kShadowSeed, versions, sizeof(versions));
+        c.stamp = ShadowHash(c.stamp, p.W.m, sizeof(p.W.m));
+        for (size_t g = 0; g < m->materialsGroup.size(); ++g) {
+            const MaterialGroup& group = m->materialsGroup[g];
+            const int part[] = { (int)group.startDrawn, (int)group.indicesDrawnCount, MaterialProjects(group.material) };
+            c.stamp = ShadowHash(c.stamp, part, sizeof(part));
+        }
+        if (!m->animations.empty() && !m->skinArmature && !m->genValid)
+            c.stamp = ShadowHash(c.stamp, m->vertex, (size_t)m->vertexSize * 3 * sizeof(float));
+    }
+}
+
+// At the maximum resolution, a telephoto view can magnify a local map texel
+// to several screen pixels. Reserve the lower-left 4x4 cells for the face of
+// the strongest local light illuminating the center of the close-up.
+const int kDetailCells = 4;
+struct AtlasTile { int x, y, cells; };
+AtlasTile ShadowTile(int tile, int cols, int detail) {
+    if (tile == detail) { AtlasTile result = { 0, 0, kDetailCells }; return result; }
+    if (detail >= 0) {
+        const int sideCols = cols - kDetailCells;
+        const int sideTiles = kDetailCells * sideCols;
+        if (tile < sideTiles) {
+            AtlasTile result = { tile % sideCols + kDetailCells, tile / sideCols, 1 };
+            return result;
+        }
+        tile += kDetailCells * kDetailCells;
+    }
+    AtlasTile result = { tile % cols, tile / cols, 1 };
+    return result;
+}
+int DetailShadowTile(Light** lights, int first, const Matrix4& eyeToWorld, float depth) {
+    const V3 center = Point(eyeToWorld, Mk(0, 0, -depth));
+    int detail = -1;
+    float best = 0.0f;
+    for (int slot = 0; slot < MAX_LIGHTS; ++slot) {
+        Light* light = lights[slot];
+        if (!light || light->directional || !light->projectsShadow || light->intensity <= 0.0f) continue;
+        const int base = first; first += 6;
+        Matrix4 world; light->GetWorldMatrix(world);
+        const V3 origin = Point(world, Mk(light->position[0], light->position[1], light->position[2]));
+        const V3 delta = Mk(center.x - origin.x, center.y - origin.y, center.z - origin.z);
+        const float dist2 = Dot(delta, delta), dist = sqrtf(dist2);
+        const V3 aim = Norm(Mk(-world.m[8], -world.m[9], -world.m[10]));
+        float energy = light->intensity;
+        if (light->area || light->spotCutoff < 90.0f) {
+            const float cosAngle = Dot(aim, Norm(delta));
+            if (cosAngle <= (light->area ? 0.0f : cosf(light->spotCutoff * 0.01745329252f))) continue;
+            energy *= cosAngle;
+        }
+        const float falloff = light->area ? dist2 : light->attConstant + light->attLinear * dist + light->attQuadratic * dist2;
+        energy /= (std::max)(0.05f, falloff);
+        if (energy <= best) continue;
+        best = energy;
+        const V3 a = Mk(fabsf(delta.x), fabsf(delta.y), fabsf(delta.z));
+        const int face = a.x >= a.y && a.x >= a.z ? (delta.x > 0 ? 0 : 1)
+                       : a.y >= a.z ? (delta.y > 0 ? 2 : 3) : (delta.z > 0 ? 4 : 5);
+        detail = base + face;
+    }
+    return detail;
+}
+
+// Las seis caras comparten el atlas con las cascadas. Su orientación coincide con ShadowLocalLight en el shader.
+void DrawLocalShadows(Light** lights, const std::vector<Piece>& pieces, const Matrix4& eyeToWorld,
+                      float distance, int first, int cols, int res, int detail) {
+    const V3 right[] = { Mk(0,0,-1), Mk(0,0,1), Mk(1,0,0), Mk(1,0,0), Mk(1,0,0), Mk(-1,0,0) };
+    const V3 up[] = { Mk(0,1,0), Mk(0,1,0), Mk(0,0,-1), Mk(0,0,1), Mk(0,1,0), Mk(0,1,0) };
+    const V3 forward[] = { Mk(1,0,0), Mk(-1,0,0), Mk(0,1,0), Mk(0,-1,0), Mk(0,0,1), Mk(0,0,-1) };
+    const V3 eye = Mk(eyeToWorld.m[12], eyeToWorld.m[13], eyeToWorld.m[14]);
+    std::vector<LocalCaster> casters;
+    LocalCasters(pieces, casters);
+    std::vector<size_t> drawn[2];
+    for (int slot = 0; slot < MAX_LIGHTS; ++slot) {
+        Light* light = lights[slot];
+        if (!light || light->directional || !light->projectsShadow || light->intensity <= 0.0f) continue;
+        const int base = first;
+        first += 6;
+        Matrix4 world; light->GetWorldMatrix(world);
+        const V3 origin = Point(world, Mk(light->position[0], light->position[1], light->position[2]));
+        const V3 originToEye = Mk(eye.x-origin.x, eye.y-origin.y, eye.z-origin.z);
+        // El margen cambia en escalones para no reconstruir los mapas al mover la cámara.
+        float far = powf(2.0f, ceilf(log2f(distance + sqrtf(Dot(originToEye, originToEye)))));
+        if (light->distance > 0.0f && light->distance < far && !light->area) far = light->distance;
+        const float near = (std::min)(0.05f, far * 0.02f);
+        float* data = &gData[gfx::ShadowLocal + slot * 4];
+        data[0] = (float)(base + 1); data[1] = near; data[2] = far; data[3] = g_shadows.bias;
+        Matrix4 projection;
+        projection.Identity();
+        projection.m[10] = -(far + near) / (far - near);
+        projection.m[11] = -1.0f;
+        projection.m[14] = -2.0f * far * near / (far - near);
+        projection.m[15] = 0.0f;
+        const V3 aim = Norm(Mk(-world.m[8], -world.m[9], -world.m[10]));
+        const bool cone = (light->spotCutoff < 90.0f || light->area);
+        const float coneAngle = light->area ? 90.0f : light->spotCutoff;
+        const float faceLimit = cosf((coneAngle + 54.736f) * 0.01745329252f);
+        for (int face = 0; face < 6; ++face) {
+            // La esquina de una cara está a 54.736° de su eje: un cono que no la alcanza no usa ese mapa.
+            if (cone && Dot(aim, forward[face]) < faceLimit) continue;
+            const V3& x = right[face]; const V3& y = up[face]; const V3& z = forward[face];
+            const float r0[] = { x.x, x.y, x.z, -Dot(x, origin) };
+            const float r1[] = { y.x, y.y, y.z, -Dot(y, origin) };
+            const float r2[] = { -z.x, -z.y, -z.z, Dot(z, origin) };
+            Matrix4 view; FromRows(view, r0, r1, r2);
+            const Matrix4 projectionView = projection * view;
+            const int tile = base + face;
+            const AtlasTile region = ShadowTile(tile, cols, detail);
+            const int size = region.cells * res;
+            LocalShadowTile& cached = gLocalTiles[tile];
+            const uint64_t projectionStamp = ShadowHash(kShadowSeed, projectionView.m, sizeof(projectionView.m));
+            uint64_t stamp[] = {projectionStamp, projectionStamp};
+            drawn[0].clear(); drawn[1].clear();
+            const V3 ax = Mk(fabsf(x.x), fabsf(x.y), fabsf(x.z));
+            const V3 ay = Mk(fabsf(y.x), fabsf(y.y), fabsf(y.z));
+            const V3 az = Mk(fabsf(z.x), fabsf(z.y), fabsf(z.z));
+            for (size_t i = 0; i < pieces.size(); ++i) {
+                if (!pieces[i].projects) continue;
+                const LocalCaster& c = casters[i];
+                const V3 delta = Mk(c.center.x-origin.x, c.center.y-origin.y, c.center.z-origin.z);
+                const float along = Dot(delta, z), depthRadius = Dot(c.extent, az);
+                if (along + depthRadius <= near || along - depthRadius >= far) continue;
+                if (fabsf(Dot(delta, x)) > along + depthRadius + Dot(c.extent, ax) ||
+                    fabsf(Dot(delta, y)) > along + depthRadius + Dot(c.extent, ay)) continue;
+                const int layer = c.dynamic ? 1 : 0;
+                drawn[layer].push_back(i);
+                stamp[layer] = ShadowHash(stamp[layer], &c.stamp, sizeof(c.stamp));
+            }
+            if (cached.valid[0] && cached.valid[1] && stamp[0] == cached.stamp[0] && stamp[1] == cached.stamp[1]) continue;
+            gfx::MatrixMode(gfx::Projection); gfx::LoadMatrix(projectionView.m); gfx::MatrixMode(gfx::ModelView);
+            const bool bothNew = !cached.valid[0] && !cached.valid[1];
+            if (bothNew) {
+                gfx::ColorMask(true, true, true, true);
+                gfx::ShadowMapBox(region.x * res, region.y * res, size, size, true);
+            }
+            for (int layer = 0; layer < 2; ++layer) {
+                if (cached.valid[layer] && stamp[layer] == cached.stamp[layer]) continue;
+                gfx::ColorMask(layer == 0, layer == 0, layer == 1, layer == 1);
+                if (!bothNew || (layer == 1 && !drawn[0].empty()))
+                    gfx::ShadowMapBox(region.x * res, region.y * res, size, size, true);
+                for (size_t i = 0; i < drawn[layer].size(); ++i) DrawProjector(pieces[drawn[layer][i]]);
+                cached.stamp[layer] = stamp[layer];
+                cached.valid[layer] = true;
+            }
+        }
+    }
+}
+
+bool PassCascades(Light* sun, Light** lights, int localCount, const std::vector<Piece>& pieces) {
     const W3dShadowsOpt& o = g_shadows;
     float Pm[16], Vm[16];
     gfx::GetMatrix(gfx::Projection, Pm); gfx::GetMatrix(gfx::ModelView, Vm);
@@ -256,26 +460,61 @@ bool PassCascades(Light* sun, const std::vector<Piece>& pieces) {
     if (!Matrix4::InvertAffine(V, Vinv)) return false;
     float near, far; NearFar(Pm, near, far);
     float dist = o.distance; if (dist > far) dist = far;
-    if (!(dist > near)) return false;
-    V3 lx, ly, lz; BaseLight(sun, lx, ly, lz);
+    const float start = (std::max)(near, o.minDistance);
+    if (!(dist > start)) return false;
+    V3 lx = Mk(1,0,0), ly = Mk(0,1,0), lz = Mk(0,0,1);
+    if (sun) BaseLight(sun, lx, ly, lz);
 
-    const int n = o.cascades < 1 ? 1 : (o.cascades > 4 ? 4 : o.cascades);
+    const int n = sun ? (o.cascades < 1 ? 1 : (o.cascades > 4 ? 4 : o.cascades)) : 0;
     // LOS CORTES: crecientes, adentro de la distancia; la ultima cascada llega a la distancia
     float cut[4];
-    { float ant = near;
-      for (int i = 0; i < 4; i++) {
-          float c = (i < n - 1 && i < 3) ? o.cuts[i] : dist;
-          if (c > dist) c = dist;
-          if (c < ant + 0.01f) c = ant + 0.01f;
-          if (i >= n - 1) c = dist;
-          cut[i] = c; ant = c;
-      } }
-    // EL MAPA: las cascadas una al lado de la otra (2 x 1) o en 2 x 2
-    const int cols = (n >= 2) ? 2 : 1, rows = (n >= 3) ? 2 : 1;
-    int res = o.resolution < 128 ? 128 : o.resolution;
-    while (res * cols > 8192 || res * rows > 8192) res /= 2;
+    float previous = start;
+    for (int i = 0; i < n; ++i) {
+        const float step = (dist - previous) / (n - i);
+        const float minStep = (std::min)(0.01f, step);
+        float end = dist;
+        if (i + 1 < n) {
+            end = o.cuts[i];
+            if (!(end >= previous + minStep && end <= dist - minStep * (n - i - 1)))
+                end = previous + step;
+        }
+        cut[i] = end;
+        previous = end;
+    }
+    // El ajuste de 8192 también duplica el espacio disponible en el atlas.
+    const int tiles = n + localCount * 6;
+    const int baseCols = localCount ? (int)ceilf(sqrtf((float)tiles)) : (n >= 2 ? 2 : 1);
+    const int baseRows = (tiles + baseCols - 1) / baseCols;
+    const int requested = (std::max)(128, (std::min)(8192, o.resolution));
+    const int limit = (localCount ? 4096 : 8192) * (requested == 8192 ? 2 : 1);
+    int res = requested;
+    while (res * baseCols > limit || res * baseRows > limit) res /= 2;
+    const int detailCols = 2 * kDetailCells;
+    const float focus = o.minDistance > near ? start + (dist - start) * 0.5f : (std::min)(dist, (std::max)(near, 0.5f));
+    int cols = baseCols, rows = baseRows;
+    int detail = -1;
+    int atlas = 0;
+    for (; !atlas && res >= 128; res /= 2) {
+        if (localCount && requested >= 4096 && (res == 512 || res == 1024) && res * detailCols <= limit &&
+            Pm[11] != 0.0f && fabsf(Pm[5]) > 4.0f) {
+            const int detailRows = (tiles + kDetailCells * kDetailCells + detailCols - 1) / detailCols;
+            if (detailRows * res <= limit) {
+                const int face = DetailShadowTile(lights, n, Vinv, focus);
+                if (face >= 0) {
+                    atlas = gfx::ShadowMapBegin(detailCols * res, detailRows * res);
+                    if (atlas) { cols = detailCols; rows = detailRows; detail = face; break; }
+                }
+            }
+        }
+        atlas = gfx::ShadowMapBegin(baseCols * res, baseRows * res);
+        if (atlas) break;
+    }
+    if (!atlas) return false;
     const int W = res * cols, H = res * rows;
-    if (!gfx::ShadowMapBegin(W, H)) return false;
+    static int lastCascades = -1, lastRes = 0, lastDetail = -1;
+    if (atlas == 2 || lastCascades != n || lastRes != res || lastDetail != detail) memset(gLocalTiles, 0, sizeof(gLocalTiles));
+    lastCascades = n;
+    lastRes = res; lastDetail = detail;
 
     // el estado del dibujo (se repone al final): solo la profundidad, las dos caras
     const bool antCull = gfx::IsEnabled(gfx::CullFace), antBlend = gfx::IsEnabled(gfx::Blend), antTex = gfx::IsEnabled(gfx::Texture2D);
@@ -299,8 +538,7 @@ bool PassCascades(Light* sun, const std::vector<Piece>& pieces) {
     for (size_t k = 0; k < pieces.size() && !staticProjects; k++) staticProjects = pieces[k].projects && pieces[k].m->isStatic;
     const bool together = hasBaked && !staticProjects;
     Matrix4 mLight[4]; std::vector<int> selOf[4]; bool hasDynamic = false;
-    gfx::ColorMask(true, true, together, together);
-    float ant = near;
+    float ant = start;
     for (int i = 0; i < n; i++) {
         V3 is[8]; CornersSegment(Pm, Vinv, ant, cut[i], is);
         ant = cut[i];
@@ -334,8 +572,11 @@ bool PassCascades(Light* sun, const std::vector<Piece>& pieces) {
           const float r2[4] = { -2.0f * lz.x / zr, -2.0f * lz.y / zr, -2.0f * lz.z / zr, 2.0f * zMax / zr - 1.0f };
           FromRows(mLight[i], r0, r1, r2);
           gfx::MatrixMode(gfx::Projection); gfx::LoadMatrix(mLight[i].m); gfx::MatrixMode(gfx::ModelView); }
-        const int tx = i % 2, ty = i / 2;
-        gfx::ShadowMapBox(tx * res, ty * res, res, res);
+        const AtlasTile tile = ShadowTile(i, cols, detail);
+        const int tx = tile.x, ty = tile.y;
+        gfx::ColorMask(true, true, true, true);
+        gfx::ShadowMapBox(tx * res, ty * res, res, res, true);
+        gfx::ColorMask(true, true, together, together);
         for (size_t k = 0; k < sel.size(); k++) {
             const Piece& p = pieces[(size_t)sel[k]];
             if (!p.m->isStatic) hasDynamic = true;
@@ -367,7 +608,8 @@ bool PassCascades(Light* sun, const std::vector<Piece>& pieces) {
         gfx::Clear(gfx::DepthBuffer);
         for (int i = 0; i < n; i++) {
             gfx::MatrixMode(gfx::Projection); gfx::LoadMatrix(mLight[i].m); gfx::MatrixMode(gfx::ModelView);
-            gfx::ShadowMapBox((i % 2) * res, (i / 2) * res, res, res);
+            const AtlasTile tile = ShadowTile(i, cols, detail);
+            gfx::ShadowMapBox(tile.x * res, tile.y * res, res, res);
             for (size_t k = 0; k < selOf[i].size(); k++) {
                 const Piece& p = pieces[(size_t)selOf[i][k]];
                 if (!p.m->isStatic) DrawProjector(p);
@@ -375,20 +617,30 @@ bool PassCascades(Light* sun, const std::vector<Piece>& pieces) {
         }
     }
     // las que no hay: copias de la ultima (no se eligen: la ultima ya llega a la distancia)
-    for (int i = n; i < 4; i++) {
+    for (int i = n; n > 0 && i < 4; i++) {
         memcpy(&gData[i * 16], &gData[(n - 1) * 16], sizeof(float) * 16);
         for (int k = 0; k < 4; k++) gData[64 + i * 4 + k] = gData[64 + (n - 1) * 4 + k];
         gData[80 + i] = dist; gData[84 + i] = gData[84 + n - 1]; gData[88 + i] = gData[88 + n - 1];
     }
     gData[92] = (float)W; gData[93] = (float)H;
-    float border = o.border; if (border < 0.0f) border = 0.0f; if (border > dist) border = dist;
+    const float maxBorder = dist - (o.minDistance > 0.0f ? start : 0.0f);
+    const float border = (std::max)(0.0f, (std::min)(o.border, maxBorder));
     gData[94] = dist - border; gData[95] = dist;
     gData[96] = o.intensity < 0.0f ? 0.0f : (o.intensity > 1.0f ? 1.0f : o.intensity);
     // (Q.y: la penumbra MAXIMA en texeles, la busqueda de lo que tapa llega hasta ahi)
     gData[97] = (o.blur > 0.0f) ? 4.0f + 20.0f * (o.blur > 1.0f ? 1.0f : o.blur) : 0.0f;
-    gData[98] = 0.0f; gData[99] = o.smooth ? 1.0f : 0.0f;
+    gData[98] = o.minDistance > 0.0f ? start : 0.0f;    // uShadowQ.z: inicio en el eje de la cámara
+    gData[99] = o.smooth ? 1.0f : 0.0f;
     gData[101] = o.color[0]; gData[102] = o.color[1]; gData[103] = o.color[2];
-    gData[100] = (float)((int)sun->LightID - (int)GL_LIGHT0);
+    gData[100] = sun ? (float)((int)sun->LightID - (int)GL_LIGHT0) : -1.0f;
+    if (localCount) {
+        memcpy(&gData[gfx::ShadowWorld], Vinv.m, sizeof(Vinv.m));
+        gData[gfx::ShadowAtlas] = (float)cols;
+        gData[gfx::ShadowAtlas + 1] = (float)rows;
+        gData[gfx::ShadowAtlas + 2] = 1.0f;
+        gData[gfx::ShadowAtlas + 3] = (float)(detail + 1);
+        DrawLocalShadows(lights, pieces, Vinv, dist, n, cols, res, detail);
+    }
 
     gfx::MatrixMode(gfx::Projection); gfx::PopMatrix();
     gfx::MatrixMode(gfx::ModelView); gfx::PopMatrix();
@@ -422,6 +674,7 @@ void FreeMaskGPU(MaskGPU& s) {
 struct Mask { MaskGPU gpu[3]; int cur; unsigned key; bool active; };
 std::map<Mesh*, Mask> gMasks;
 bool gProjActive = false;
+float gProjectedShadowStart = 0.0f;
 unsigned gSignature = 0;
 std::vector<unsigned char> gMore, gBlur;
 std::vector<unsigned> gRGBA;
@@ -541,7 +794,9 @@ bool PassProjected(Light* sun, const std::vector<Piece>& pieces) {
     if (!Matrix4::InvertAffine(V, Vinv)) return false;
     float near, far; NearFar(Pm, near, far);
     float dist = o.distance; if (dist > far) dist = far;
-    if (!(dist > near)) return false;
+    const float start = (std::max)(near, o.minDistance);
+    if (!(dist > start)) return false;
+    gProjectedShadowStart = o.minDistance > near ? start : 0.0f;
     V3 lx, ly, lz; BaseLight(sun, lx, ly, lz);
     // LA CAJA vista desde el sol: lo que entra en las sombras, recortado a lo que ve la camara hasta la distancia
     float x0 = 1e30f, x1 = -1e30f, y0 = 1e30f, y1 = -1e30f, z0 = 1e30f, z1 = -1e30f;
@@ -554,8 +809,8 @@ bool PassProjected(Light* sun, const std::vector<Piece>& pieces) {
     }
     // (recortada a lo que ve la camara solo si la escena es mas grande que la distancia de las sombras: una que entra
     //  entera se toma entera, y girar la vista no cambia la caja -ni hay que volver a armar las mascaras en cada cuadro-)
-    if ((x1 - x0) > dist || (y1 - y0) > dist)
-    { V3 is[8]; CornersSegment(Pm, Vinv, near, dist, is);
+    if (gProjectedShadowStart > 0.0f || (x1 - x0) > dist || (y1 - y0) > dist)
+    { V3 is[8]; CornersSegment(Pm, Vinv, start, dist, is);
       float a0 = 1e30f, a1 = -1e30f, b0 = 1e30f, b1 = -1e30f;
       for (int k = 0; k < 8; k++) {
           const float px = Dot(is[k], lx), py = Dot(is[k], ly);
@@ -869,9 +1124,17 @@ void HookMesh(Mesh* m) {
     if (uvGPU) gfx::TexCoordVBO(ms.uvVbo); else gfx::TexCoordPointer2f(0, &gUV[0]);
     gfx::Enable(gfx::Blend); gfx::SetMix(gfx::MixMultiply);
     gfx::DepthMask(false); gfx::DepthFunc(gfx::DepthLEqual);
+    const bool clipNear = gProjectedShadowStart > 0.0f && !w3dReflecting && gfx::PlanesClipMax() > 0;
+    if (clipNear) {
+        const float plane[] = {0.0f, 0.0f, -1.0f, -gProjectedShadowStart};
+        gfx::PushMatrix(); gfx::LoadIdentity();
+        gfx::PlanesClip(1, plane);
+        gfx::PopMatrix();
+    }
     if (subGPU) { gfx::BindIndexVBO(ms.idxVbo); gfx::DrawTrianglesVBO(ms.idxN, 0); }
     else if (genGPU) { gfx::BindIndexVBO(m->vboGenIdx); gfx::DrawTrianglesVBO(g.n, 0); }
     else gfx::DrawTriangles(g.n, g.idx);
+    if (clipNear) gfx::PlanesClip(0, NULL);
     if (genGPU || uvGPU) gfx::UnbindVBOs();
     gfx::DepthMask(true); gfx::DepthFunc(gfx::DepthLess);
     gfx::SetMix(gfx::MixAlpha); gfx::Disable(gfx::Blend);
@@ -890,16 +1153,26 @@ void W3dShadowsPass(bool finalRender) {
         gProjActive = false;
         return;
     }
-    Light* sun = FindSun(SceneCollection);
-    if (!sun) { gState = 1; gProjActive = false; return; }
-    gState = 2;
+    Light* lights[MAX_LIGHTS] = {};
+    CollectLights(SceneCollection, lights);
+    Light* sun = NULL;
+    int localCount = 0;
+    for (int i = 0; i < MAX_LIGHTS; ++i) {
+        Light* light = lights[i];
+        if (!light || !light->projectsShadow || light->intensity <= 0.0f) continue;
+        if (!light->directional) ++localCount;
+        else if (!sun) sun = light;
+    }
+    const bool shaders = gfx::ShadowsSupported();
+    if (!sun && (!shaders || !localCount)) { gState = 1; gProjActive = false; return; }
     std::vector<Piece> pieces;
     Pieces(pieces);
-    if (gfx::ShadowsSupported()) {
+    if (shaders) {
         gProjActive = false;
-        if (PassCascades(sun, pieces)) g_w3dShadowsPass = true;
+        if (PassCascades(sun, lights, localCount, pieces)) { g_w3dShadowsPass = true; gState = 2; }
         return;
     }
+    gState = 2;
     gProjActive = PassProjected(sun, pieces);
     g_w3dShadowsPass = gProjActive;
 }

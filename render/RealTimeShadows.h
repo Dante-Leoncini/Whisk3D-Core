@@ -21,6 +21,7 @@
 struct W3dShadowsOpt {
     bool  on;         // apagadas de fabrica
     bool  renderOnly; // calcularlas solo al renderizar un archivo
+    float minDistance; // profundidad de inicio desde la cámara (0 usa su plano cercano)
     float distance;   // hasta donde hay sombras, desde la camara (m)
     int   cascades;   // 1..4
     float cuts[3];    // hasta donde llega cada cascada (m): las que haya menos la ultima, que llega a la distancia

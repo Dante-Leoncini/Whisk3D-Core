@@ -19,7 +19,16 @@ class Texture;
 struct ModifierType {
     // AL FINAL a proposito (los ids viejos no se mueven): CullingTri = culling de la malla
     // POR TRIANGULO, sector a sector, con datos PRECALCULADOS (PVS estilo PS1). Ver abajo.
-    enum Enum { Screw = 0, Mirror, Array, SubdivisionSurface, Boolean, Armature, CullingTri, Scatter, Decimate, Wireframe, Displace };
+    enum Enum { Screw = 0, Mirror, Array, SubdivisionSurface, Boolean, Armature, CullingTri, Scatter, Decimate, Wireframe, Displace, Curve };
+};
+
+struct CurveDeformOptions {
+    // Ejes internos del motor. La interfaz muestra Y y Z en los ejes del editor.
+    enum Axis { PosX, PosY, PosZ, NegX, NegY, NegZ };
+    int axis;
+    bool bounds, stretch, radius;
+    unsigned pathVersion;
+    CurveDeformOptions() : axis(PosX), bounds(false), stretch(false), radius(true), pathVersion(0) {}
 };
 
 struct DisplaceOptions {
@@ -175,6 +184,7 @@ class Modifier {
         float arrConstX, arrConstY, arrConstZ;
         bool  arrMerge;          // soldar los vertices que quedan pegados entre copias
         float arrMergeDist;
+        CurveDeformOptions curve;  // target: objeto Curve; las opciones van despues del Array
 
         // --- SCATTER --- (edit/ScatterMod.h) reparte COPIAS de otros objetos sobre la malla: en sus vertices, sus
         // aristas, el centro de sus caras o cualquier punto de sus caras (al azar, parejo por area). Las copias salen
@@ -308,6 +318,7 @@ inline const char* ModifierTypeName(int t) {
         case ModifierType::Scatter:            return "Scatter";
         case ModifierType::Decimate:           return "Decimate";
         case ModifierType::Wireframe:          return "Wireframe";
+        case ModifierType::Curve:             return "Curve";
         case ModifierType::Displace:           return "Displace";
     }
     return "Modifier";

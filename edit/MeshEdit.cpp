@@ -17,6 +17,7 @@
 #include "animation/VertexAnimation.h"   // RemapVertexAnims: remapear la vertex anim al editar la topologia
 #include "base/W3dHost.h"      // el deshacer (Undo*) y los destinos de rename: los pone el anfitrion
 #include "base/W3dInteractionState.h"
+#include "objects/Curve.h"
 #include "objects/Armature.h"   // rename de vertex group: arrastrar el hueso homonimo del rig
 #include "animation/Armature2DAnimation.h" // rename de UV group: arrastrar el hueso 2D homonimo
 #include "W3dNames.h"          // LA regla de nombres unicos (compartida)
@@ -4724,11 +4725,70 @@ static void BuildDisplaceWeights(const Mesh& mesh, PolyMesh& poly, const std::ve
     }
 }
 
+static void CurveDeformPoly(Mesh* mesh, PolyMesh& poly, Modifier& modifier, bool render) {
+    if (!modifier.target || modifier.target->getType() != ObjectType::curve || poly.P.empty()) return;
+    const Curve* curve = (const Curve*)modifier.target;
+    CurveDeformOptions& options = modifier.curve;
+    options.pathVersion = curve->tessVersion;
+    std::vector<CurvePathPoint> path;
+    bool cyclic;
+    if (!curve->DeformPath(render, path, cyclic)) return;
+
+    Matrix4 mw, cw, invMesh, invCurve;
+    mesh->GetWorldMatrix(mw);
+    curve->GetWorldMatrix(cw);
+    if (!InvAffineMod(mw, invMesh) || !InvAffineMod(cw, invCurve)) return;
+    const Matrix4 toCurve = invCurve * mw, toMesh = invMesh * cw;
+    const int axis = options.axis % 3;
+    const float sign = options.axis < CurveDeformOptions::NegX ? 1.0f : -1.0f;
+    const Vector3 frameUp[] = {
+        Vector3(0,1,0), Vector3(0,0,-1), Vector3(0,-1,0),
+        Vector3(0,0,1), Vector3(-1,0,0), Vector3(1,0,0)
+    };
+    Vector3 forward;
+    forward[axis] = sign;
+    const Vector3 side = Vector3::Cross(forward, frameUp[options.axis]);
+    const float pathLength = path.back().distance;
+    float origin = 0.0f, span = 0.0f;
+    if (options.bounds || options.stretch) {
+        float lo = 1e30f, hi = -1e30f;
+        for (size_t i = 0; i < poly.P.size(); ++i) {
+            const float d = sign * (toCurve * poly.P[i])[axis];
+            lo = (std::min)(lo, d);
+            hi = (std::max)(hi, d);
+        }
+        origin = lo;
+        if (options.stretch) span = hi - lo;
+    }
+
+    for (size_t i = 0; i < poly.P.size(); ++i) {
+        const Vector3 p = toCurve * poly.P[i];
+        float distance = sign * p[axis] - origin;
+        if (options.stretch) distance = span > 1e-7f ? distance * pathLength / span : 0.0f;
+        if (cyclic) distance -= floorf(distance / pathLength) * pathLength;
+
+        size_t left = 0, right = path.size()-1;
+        while (right - left > 1) {
+            const size_t mid = (left + right) / 2;
+            if (path[mid].distance <= distance) left = mid; else right = mid;
+        }
+        const CurvePathPoint& a = path[left];
+        const CurvePathPoint& b = path[right];
+        const float u = (distance - a.distance) / (b.distance - a.distance);
+        const float blend = (std::max)(0.0f, (std::min)(1.0f, u));
+        const Vector3 center = a.position + (b.position - a.position) * u;
+        const float radius = options.radius ? a.radius + (b.radius - a.radius) * blend : 1.0f;
+        const Vector3 section(p.Dot(frameUp[options.axis]) * radius, p.Dot(side) * radius, 0.0f);
+        poly.P[i] = toMesh * (center + Quaternion::Slerp(a.orientation, b.orientation, blend) * section);
+    }
+}
+
 // el modificador CORRE en el stack (arma poligonos y genera malla)? inEdit = la malla esta en Edit Mode.
 static bool ModifierGeneratesMesh(const Modifier* md, bool inEdit) {
     if (!md) return false;
     if (md->type == ModifierType::Armature) return false;   // skinning: deform por-frame en el render, no gen
     if (md->type == ModifierType::CullingTri) return false; // PVS: override de INDICES en el render, no gen (W3dPVSSync)
+    if (md->type == ModifierType::Curve && (!md->target || md->target->getType() != ObjectType::curve)) return false;
     if (md->type == ModifierType::Displace && (W3dDisplaceTexturePath(*md).empty() || md->displace.strength == 0.0f)) return false;
     if (!md->showViewport) return false;                    // OFF -> NUNCA se calcula
     if (inEdit && !md->showEdit) return false;              // OFF -> se saltea SOLO en Edit Mode
@@ -4763,7 +4823,7 @@ bool W3dStackNeedsRender(const Mesh* m) {
             if (v < 2) v = 2; if (v > 512) v = 512; if (r < 2) r = 2; if (r > 512) r = 512;
             if (v != r) return true;
         } else if ((md->type == ModifierType::Mirror || md->type == ModifierType::Array ||
-                    md->type == ModifierType::Boolean) && md->target && md->target != (const Object*)m) {
+                    md->type == ModifierType::Boolean || md->type == ModifierType::Curve) && md->target && md->target != (const Object*)m) {
             return true;
         }
     }
@@ -4855,6 +4915,8 @@ static bool Mesh_ApplyStack(Mesh* m, bool render, PolyMesh& W, bool& outSmooth, 
             if (mod->target && mod->target != (Object*)m){ Matrix4 Wo, Wt; m->GetWorldMatrixBase(Wo); mod->target->GetWorldMatrixBase(Wt);
                 Matrix4 iWo; InvAffineMod(Wo, iWo); C = C * (iWo * Wt); }
             ArrayPoly(W, n, C, mod->arrMerge, mod->arrMergeDist);
+        } else if (mod->type == ModifierType::Curve){
+            CurveDeformPoly(m, W, *mod, render);
         } else if (mod->type == ModifierType::Scatter){
             // SCATTER (edit/ScatterMod.h): las copias sobre la malla de hasta aca. En modo unida su geometria se suma a W
             // (sus materiales, en W.extraMats); en instancias solo quedan las colocaciones (las dibuja W3dScatterRender)

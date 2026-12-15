@@ -38,7 +38,11 @@ Curve::Curve(Object* parent, Vector3 pos)
 
 // RAMAS = componentes conexas del grafo (aristas explicitas, o la cadena implicita de la
 // polilinea). BFS iterativo simple: ~1000 nodos, corre solo al cargar/terminar de editar.
+unsigned Curve::pathRevision = 0;
+
 void Curve::RecalculateBranches() {
+    ++pathRevision;
+    ++tessVersion;
     nodeBranch.assign(vertexSize > 0 ? vertexSize : 0, -1);
     nBranches = 0;
     if (vertexSize <= 0) return;
@@ -651,7 +655,6 @@ void Curve::Tessellate(bool full) {
             if (splines[s].cyclic && c >= 3) { edges.push_back((GLushort)(f + c - 1)); edges.push_back((GLushort)f); }
         }
     evalRadius.swap(R); evalTilt.swap(Tl);
-    tessVersion++;
     RecalculateBranches();
     if (full) {
         CurveDeleteKD(kdRoot); kdRoot = NULL;
@@ -705,6 +708,89 @@ static void CurveChains(const Curve* c, const std::vector<int>& first, const std
         for (int i = 0; i < n; i++) ch.idx.push_back(f + i);
         out.push_back(ch);
     }
+}
+
+bool Curve::DeformPath(bool finalRender, std::vector<CurvePathPoint>& path, bool& cyclic) const {
+    path.clear();
+    cyclic = false;
+    std::vector<GLfloat> renderPoints;
+    std::vector<float> renderRadii, renderTilts;
+    std::vector<int> renderFirst, renderCount;
+    const bool renderSamples = finalRender && useRenderResolution && HasSplines();
+    if (renderSamples)
+        CurveSampleSplines(splines, CurveSteps(renderResolution), true, renderPoints, renderRadii,
+                           renderTilts, renderFirst, renderCount);
+    const GLfloat* points = renderSamples ? (renderPoints.empty() ? NULL : &renderPoints[0]) : vertex;
+    if (!points) return false;
+    const std::vector<float>& radii = renderSamples ? renderRadii : evalRadius;
+    const std::vector<float>& tilts = renderSamples ? renderTilts : evalTilt;
+    const std::vector<int>& first = renderSamples ? renderFirst : splineFirst;
+    const std::vector<int>& count = renderSamples ? renderCount : splineCount;
+
+    int offset = 0, length = vertexSize;
+    if (HasSplines()) {
+        length = 0;
+        for (size_t i = 0; i < count.size(); ++i) {
+            if (count[i] < 2) continue;
+            offset = first[i];
+            length = count[i];
+            cyclic = splines[i].cyclic;
+            break;
+        }
+    }
+    std::vector<float> roll;
+    for (int i = offset; i < offset + length; ++i) {
+        const Vector3 point(points[3*i], points[3*i+1], points[3*i+2]);
+        const float step = path.empty() ? 0.0f : (point - path.back().position).Length();
+        if (!path.empty() && step <= 1e-7f) continue;
+        CurvePathPoint sample;
+        sample.position = point;
+        sample.distance = path.empty() ? 0.0f : path.back().distance + step;
+        sample.radius = (size_t)i < radii.size() ? radii[i] : 1.0f;
+        path.push_back(sample);
+        roll.push_back((size_t)i < tilts.size() ? tilts[i] : 0.0f);
+    }
+    if (cyclic && path.size() > 2 && (path.back().position - path.front().position).LengthSq() <= 1e-14f) {
+        path.pop_back();
+        roll.pop_back();
+    }
+    const size_t n = path.size();
+    if (n < 2) return false;
+    cyclic = cyclic && n > 2;
+    const float total = path.back().distance + (cyclic ? (path.front().position - path.back().position).Length() : 0.0f);
+    std::vector<Vector3> tangent(n), normal(n);
+    for (size_t i = 0; i < n; ++i) {
+        const Vector3& p = path[i].position;
+        const Vector3 in = (p - path[(i+n-1)%n].position).Normalized();
+        const Vector3 out = (path[(i+1)%n].position - p).Normalized();
+        tangent[i] = !cyclic && i == 0 ? out : !cyclic && i+1 == n ? in : (in+out).Normalized();
+        if (tangent[i].LengthSq() < 1e-8f) tangent[i] = out;
+    }
+    const Vector3 up = fabsf(tangent[0].y) < 0.9999f ? Vector3(0,1,0) : Vector3(0,0,1);
+    normal[0] = (up - tangent[0]*up.Dot(tangent[0])).Normalized();
+    for (size_t i = 1; i < n; ++i) normal[i] = CurveTransport(normal[i-1], tangent[i-1], tangent[i]);
+    float seam = 0.0f;
+    if (cyclic) {
+        const Vector3 last = CurveTransport(normal.back(), tangent.back(), tangent.front());
+        seam = atan2f(Vector3::Cross(last, normal.front()).Dot(tangent.front()), last.Dot(normal.front()));
+    }
+    for (size_t i = 0; i < n; ++i) {
+        const Vector3 t = tangent[i];
+        const Vector3 x = CurveRotate(normal[i], t, roll[i] + seam * (path[i].distance / total));
+        const Vector3 y = Vector3::Cross(t, x);
+        Matrix4 frame;
+        frame.Identity();
+        for (int j = 0; j < 3; ++j) {
+            frame.m[j] = x[j]; frame.m[j+4] = y[j]; frame.m[j+8] = t[j];
+        }
+        path[i].orientation = Quaternion::FromMatrix(frame);
+    }
+    if (cyclic) {
+        CurvePathPoint last = path.front();
+        last.distance = total;
+        path.push_back(last);
+    }
+    return true;
 }
 
 bool Curve::BuildShapeMesh(Mesh* out, int renderSteps) const {

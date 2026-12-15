@@ -503,10 +503,6 @@ const char* W3dCategoryByExtension(const std::string& r) {
 // ===========================================================================
 //  ESCRITOR
 // ===========================================================================
-static std::string FolderOf(const std::string& r) {
-    size_t s = r.find_last_of("/\\");
-    return (s == std::string::npos) ? std::string(".") : r.substr(0, s);
-}
 static std::string BaseOf(const std::string& r) {
     size_t s = r.find_last_of("/\\");
     return (s == std::string::npos) ? r : r.substr(s + 1);
@@ -517,7 +513,8 @@ W3dContainerWriter::~W3dContainerWriter() { ClearTemp(); }
 
 void W3dContainerWriter::Start(const std::string& finalPath, W3dZipReader* v) {
     destinationPath = finalPath;
-    dirDestination  = FolderOf(finalPath);
+    dirDestination  = w3dFileSystem::ParentPath(finalPath);
+    if (dirDestination.empty()) dirDestination = ".";
     old             = v;
     tmpCounter      = 0;
     pend.clear(); byName.clear(); byFootprint.clear();
@@ -832,6 +829,16 @@ void W3dContainerWriter::WriteHeaderOdf() {
     if (!Has("README.txt")) AddBytes("README.txt", W3dContainerReadme(), false);
 }
 
+bool W3dContainerWriter::AddStoredFile(const std::string& name, const std::string& path) {
+    if (Has(name) || !W3dZipNameSafe(name) || path.empty()) return false;
+    W3dEntryPend e;
+    e.name = name;
+    e.origin = 3;
+    e.source = path;
+    AddPend(e, false);
+    return true;
+}
+
 bool W3dContainerWriter::AddTemp(const std::string& name, const std::string& tmpPath) {
     if (Has(name)) {
         w3dLogfE("[W3D] entrada duplicada en el contenedor: %s", name.c_str());
@@ -1038,6 +1045,8 @@ bool W3dContainerWriter::Write(const std::string& tmpPathZip) {
         if (e.origin == 0) {
             ok = w.Write(e.name, e.bytes.empty() ? (const void*)"" : (const void*)&e.bytes[0],
                             e.bytes.size());
+        } else if (e.origin == 3) {
+            ok = w.WriteStoredFile(e.name, e.source);
         } else if (e.origin == 1) {
             std::vector<unsigned char> data;
             if (!w3dFileSystem::ReadFileBytes(e.source, data)) {
@@ -1052,7 +1061,14 @@ bool W3dContainerWriter::Write(const std::string& tmpPathZip) {
         }
         if (!ok) { w.Abort(); return false; }
     }
-    return w.Close();
+    if (!w.Close()) return false;
+    // The mounted reader uses signed 32-bit seeks. Never replace a project
+    // with a file that it cannot reopen, even on a 64-bit host.
+    FILE* saved = fopen(tmpPathZip.c_str(), "rb");
+    if (!saved) return false;
+    const long size = fseek(saved, 0, SEEK_END) == 0 ? ftell(saved) : -1;
+    fclose(saved);
+    return size > 0 && size <= 0x7FFFFFF0L;
 }
 
 void W3dContainerWriter::ClearTemp() {

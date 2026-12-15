@@ -97,6 +97,7 @@ Material::Material(const std::string& newName, bool MaterialDefaultFlag, bool Ha
     ssr = false;   // (los reflejos en pantalla: apagados)
     // la fuerza de la emision: 1 (un material de siempre se ve igual)
     emissionStrength = 1.0f;
+    textureOffset[0] = textureOffset[1] = 0.0f;
     { static unsigned sSerial = 0; serial = ++sSerial; }   // (no se recicla: ver Material::serial)
     posedByCurves = false;
     shaderOn = false; shaderId = 0; shaderState = 0; shaderScreen = false; shaderTime = false; shaderCPU = NULL;

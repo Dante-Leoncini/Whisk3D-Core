@@ -3,6 +3,7 @@
 // ============================================================================
 #include "script/W3dScript.h"
 #include "objects/Objects.h"
+#include "objects/W3dConstraint.h" // W3dEulerFromMatrix
 #include "animation/VertexAnimation.h"   // animate(): FindTargetAnim / nextAnim
 #include "animation/Animation.h"         // w3dGetTicks(): reloj self-contained del Core (sembrar el random)
 #include "objects/Mesh.h"
@@ -631,14 +632,18 @@ static int LFind(lua_State* L) {
     return 1;
 }
 
-// worldPoint(obj, lx,ly,lz) -> x,y,z : transforma un punto LOCAL del objeto a
+// worldPoint(obj [, lx, ly, lz]) -> x,y,z : transforma un punto LOCAL del objeto a
 // MUNDO (cadena completa de padres). Sirve para anclar cosas a un objeto que
 // la fisica mueve y rota (el asiento de un auto, la punta de un canio).
-// Entrada y salida en los ejes de Lua (Z arriba; W3dLuaAxes en la frontera).
+// Cada coordenada omitida vale 0; sin coordenadas da el origen del objeto.
 static int LPointWorld(lua_State* L) {
     Object* o = W3dScriptParamObject((void*)L, 1);
     if (!o) { lua_pushnil(L); return 1; }
-    Vector3 w = o->LocalToWorld(ReadVec3Lua(L, 2));
+    Vector3 point((float)luaL_optnumber(L, 2, 0),
+                  (float)luaL_optnumber(L, 3, 0),
+                  (float)luaL_optnumber(L, 4, 0));
+    W3dLuaAxes(point.y, point.z);
+    const Vector3 w = o->LocalToWorld(point);
     PushVec3Lua(L, w.x, w.y, w.z);
     return 3;
 }
@@ -1632,13 +1637,32 @@ static int LName(lua_State* L) {
     return 1;
 }
 
+// El motor guarda Y y Z al reves que Lua.
+static int MotorAxis(int axisLua) {
+    return axisLua == 0 ? 0 : 3 - axisLua;
+}
+
+// Con axisLua = -1 devuelve los tres ejes en orden Lua.
+static int PushTransformLua(lua_State* L, const Vector3& v, int axisLua) {
+    if (axisLua < 0) {
+        PushVec3Lua(L, v.x, v.y, v.z);
+        return 3;
+    }
+    lua_pushnumber(L, v[MotorAxis(axisLua)]);
+    return 1;
+}
+
 // ---- POSICION -------------------------------------------------------------
-// getPosition(o) -> x, y, z (local, ejes de Lua: Z arriba)
+template<int axisLua>
 static int LPosition(lua_State* L) {
     Object* o = W3dScriptParamObject(L, 1);
-    if (!o) { lua_pushnumber(L, 0); lua_pushnumber(L, 0); lua_pushnumber(L, 0); return 3; }
-    PushVec3Lua(L, o->pos.x, o->pos.y, o->pos.z);
-    return 3;
+    return PushTransformLua(L, o ? o->pos : Vector3(), axisLua);
+}
+
+template<int axisLua>
+static int LGlobalPosition(lua_State* L) {
+    Object* o = W3dScriptParamObject(L, 1);
+    return PushTransformLua(L, o ? o->GetGlobalPosition() : Vector3(), axisLua);
 }
 // setPosition(o, x, y, z): TELETRANSPORTAR. Set ABSOLUTO, salto instantaneo, sin recorrido y sin
 // fisica (no choca con nada en el camino). Para el movimiento del juego se usa move().
@@ -1667,11 +1691,34 @@ static int LMove(lua_State* L) {
 // ---- ROTACION (grados) ----------------------------------------------------
 // getRotation(o) -> x, y, z en GRADOS (el euler de display: conserva las vueltas enteras). Los mismos tres
 // numeros que muestra el panel: la 'z' de Lua es el giro alrededor de la vertical (la Y del motor).
+template<int axisLua>
 static int LRotation(lua_State* L) {
     Object* o = W3dScriptParamObject(L, 1);
-    if (!o) { lua_pushnumber(L, 0); lua_pushnumber(L, 0); lua_pushnumber(L, 0); return 3; }
-    PushVec3Lua(L, o->rotEuler.x, o->rotEuler.y, o->rotEuler.z);
-    return 3;
+    return PushTransformLua(L, o ? o->rotEuler : Vector3(), axisLua);
+}
+
+template<int axisLua>
+static int LGlobalRotation(lua_State* L) {
+    Object* o = W3dScriptParamObject(L, 1);
+    if (!o) { lua_pushnil(L); return 1; }
+    Matrix4 world;
+    o->GetWorldMatrix(world);
+
+    // Conserva la direccion de X y ortogonaliza Y/Z. Rotar bajo un padre con
+    // escala no uniforme puede dejar los ejes de mundo oblicuos.
+    const Vector3 x = Vector3(world.m[0], world.m[1], world.m[2]).Normalized();
+    const Vector3 y = Vector3(world.m[4], world.m[5], world.m[6]).Normalized();
+    const Vector3 z = Vector3(world.m[8], world.m[9], world.m[10]).Normalized();
+    const Vector3 cross = Vector3::Cross(x, y);
+    if (cross.Dot(z) <= 1e-6f) { lua_pushnil(L); return 1; }
+    const Vector3 up = cross.Normalized();
+    const Vector3 side = Vector3::Cross(up, x);
+    world.m[0] = x.x;    world.m[1] = x.y;    world.m[2] = x.z;
+    world.m[4] = side.x; world.m[5] = side.y; world.m[6] = side.z;
+    world.m[8] = up.x;   world.m[9] = up.y;   world.m[10] = up.z;
+
+    // Orden 5 = Rx*Ry*Rz del motor, el mismo orden de getRotation.
+    return PushTransformLua(L, W3dEulerFromMatrix(world, 5), axisLua);
 }
 // setRotation(o, x, y, z): orientacion ABSOLUTA en grados, el euler del PANEL (lo mismo que devuelve
 // getRotation(): van y vuelven sin perderse). Usa SetRotEuler para que el euler mande y el quaternion se
@@ -1709,27 +1756,16 @@ static int LSetRotation(lua_State* L) {
 // getRotationX/Y/Z(o) -> grados; setRotationX/Y/Z(o, grados): lo mismo que getRotation/setRotation, pero de UN eje (los
 // otros dos quedan como estaban). Ejes de Lua: getRotationZ es el giro sobre la VERTICAL, la Z del panel. Para lo de todos
 // los dias, sin armar los tres numeros: setRotationZ(o, getRotationZ(o) + 90 * dt). En el motor la Y y la Z van cruzadas (W3dLuaAxes): la Z de Lua es rotEuler.y.
-static float* AxisRotMotor(Vector3& r, int axisLua) { return axisLua == 0 ? &r.x : (axisLua == 1 ? &r.z : &r.y); }
-static int AxisRotation(lua_State* L, int axisLua) {
-    Object* o = W3dScriptParamObject(L, 1);
-    if (!o) { lua_pushnumber(L, 0); return 1; }
-    Vector3 r = o->rotEuler;
-    lua_pushnumber(L, *AxisRotMotor(r, axisLua));
-    return 1;
-}
 static int SetAxisRotation(lua_State* L, int axisLua) {
     Object* o = W3dScriptParamObject(L, 1);
     if (o) {
         Vector3 r = o->rotEuler;                     // (el euler del panel: los otros dos ejes quedan igual)
-        *AxisRotMotor(r, axisLua) = (float)luaL_checknumber(L, 2);
+        r[MotorAxis(axisLua)] = (float)luaL_checknumber(L, 2);
         o->SetRotEuler(r);
         Redraw();
     }
     return 0;
 }
-static int LRotationX(lua_State* L) { return AxisRotation(L, 0); }
-static int LRotationY(lua_State* L) { return AxisRotation(L, 1); }
-static int LRotationZ(lua_State* L) { return AxisRotation(L, 2); }
 static int LSetRotationX(lua_State* L) { return SetAxisRotation(L, 0); }
 static int LSetRotationY(lua_State* L) { return SetAxisRotation(L, 1); }
 static int LSetRotationZ(lua_State* L) { return SetAxisRotation(L, 2); }
@@ -2373,15 +2409,27 @@ static void RegisterAPI(lua_State* L) {
     lua_pushcfunction(L, LType);        lua_setglobal(L, "getType");
     lua_pushcfunction(L, LName);      lua_setglobal(L, "getName");
     // posicion: setPosition = teletransporte (absoluto) / mover = relativo por frame (con fisica)
-    lua_pushcfunction(L, LPosition);    lua_setglobal(L, "getPosition");
+    lua_pushcfunction(L, LPosition<-1>); lua_setglobal(L, "getPosition");
+    lua_pushcfunction(L, LPosition<-1>); lua_setglobal(L, "getLocalPosition");
+    lua_pushcfunction(L, LPosition<0>);  lua_setglobal(L, "getPositionX");
+    lua_pushcfunction(L, LPosition<1>);  lua_setglobal(L, "getPositionY");
+    lua_pushcfunction(L, LPosition<2>);  lua_setglobal(L, "getPositionZ");
+    lua_pushcfunction(L, LGlobalPosition<-1>); lua_setglobal(L, "getGlobalPosition");
+    lua_pushcfunction(L, LGlobalPosition<0>);  lua_setglobal(L, "getGlobalPositionX");
+    lua_pushcfunction(L, LGlobalPosition<1>);  lua_setglobal(L, "getGlobalPositionY");
+    lua_pushcfunction(L, LGlobalPosition<2>);  lua_setglobal(L, "getGlobalPositionZ");
     lua_pushcfunction(L, LSetPosition); lua_setglobal(L, "setPosition");
     lua_pushcfunction(L, LMove);       lua_setglobal(L, "move");
     // rotacion en grados: setRotation = absoluta / girar = relativa por frame
-    lua_pushcfunction(L, LRotation);    lua_setglobal(L, "getRotation");
+    lua_pushcfunction(L, LRotation<-1>); lua_setglobal(L, "getRotation");
     lua_pushcfunction(L, LSetRotation); lua_setglobal(L, "setRotation");
-    lua_pushcfunction(L, LRotationX);    lua_setglobal(L, "getRotationX");     // (un eje solo; ver AxisRotation)
-    lua_pushcfunction(L, LRotationY);    lua_setglobal(L, "getRotationY");
-    lua_pushcfunction(L, LRotationZ);    lua_setglobal(L, "getRotationZ");
+    lua_pushcfunction(L, LRotation<0>);  lua_setglobal(L, "getRotationX");
+    lua_pushcfunction(L, LRotation<1>);  lua_setglobal(L, "getRotationY");
+    lua_pushcfunction(L, LRotation<2>);  lua_setglobal(L, "getRotationZ");
+    lua_pushcfunction(L, LGlobalRotation<-1>); lua_setglobal(L, "getGlobalRotation");
+    lua_pushcfunction(L, LGlobalRotation<0>);  lua_setglobal(L, "getGlobalRotationX");
+    lua_pushcfunction(L, LGlobalRotation<1>);  lua_setglobal(L, "getGlobalRotationY");
+    lua_pushcfunction(L, LGlobalRotation<2>);  lua_setglobal(L, "getGlobalRotationZ");
     lua_pushcfunction(L, LSetRotationX); lua_setglobal(L, "setRotationX");
     lua_pushcfunction(L, LSetRotationY); lua_setglobal(L, "setRotationY");
     lua_pushcfunction(L, LSetRotationZ); lua_setglobal(L, "setRotationZ");

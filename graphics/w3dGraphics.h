@@ -240,8 +240,8 @@ W3D_BACKEND_CLOSE
     // tenerlo). POSTPROCESADO con shader (PostEffect): un quad sobre el viewport con el efecto, leyendo la imagen y sus
     // datos (la profundidad de PassData o el movimiento de PassVectors) de texturas copiadas de la pantalla. uv4 = el
     // rectangulo de la imagen en la textura (u0, v0 abajo a la izquierda; u1, v1 arriba a la derecha)
-    // (el BLOOM son dos: el desenfoque de un eje -que en la primera pasada filtra el brillo- y la mezcla con la imagen)
-    enum PostShader { PostCopy = 0, PostGrain = 1, PostFocus = 2, PostMotion = 3, PostBloomBlur = 4, PostBloomMix = 5 };
+    // Bloom extracts and reduces highlights, blurs each axis, then composites with the source.
+    enum PostShader { PostCopy = 0, PostGrain = 1, PostFocus = 2, PostMotion = 3, PostBloomBlur = 4, PostBloomMix = 5, PostBloomReduce = 6, PostFXAA = 7, PostTemporalAA = 8, PostColorGrade = 9 };
 W3D_BACKEND_OPEN
     bool PassesWithShader();
     void SpecialPass(int mode, const float* p);
@@ -343,7 +343,8 @@ W3D_BACKEND_OPEN
     void AmbientSH(const float* sh27, const float* eyeToWorld9);
 W3D_BACKEND_CLOSE
     // LAS SOMBRAS EN TIEMPO REAL (main/render/RealTimeShadows.h). EL MAPA DE SOMBRAS es la profundidad de los objetos vista
-    // desde la luz, en una textura del backend: ShadowMapBegin la prepara (w x h texeles, todo lejos) y desde ahi cada draw
+    // desde la luz, en una textura del backend: ShadowMapBegin devuelve 0 si falla, 1 si conserva el atlas o 2 si es nuevo.
+    // ShadowMapBox fija el viewport y puede limpiar color/profundidad del mosaico. Desde ahi cada draw
     // de triangulos escribe su profundidad (sin color ni luz) hasta ShadowMapFinish, que vuelve a la pantalla como estaba
     // (viewport y scissor). ShadowMapBox: el rectangulo del mapa de cada CASCADA (como un viewport). Despues,
     // ShadowReceptors (ShadowDataN floats; NULL = sin sombras en este pase) y ShadowReceive(modo) por material: 0 no las
@@ -359,11 +360,14 @@ W3D_BACKEND_CLOSE
     //   [92..95] ancho y alto del mapa, donde empieza a desvanecerse y la distancia maxima
     //   [96..99] intensidad (0..1), cantidad de cascadas, sesgo de la profundidad, suaves (1) o duras (0)
     //   [100] la luz que da sombra (su numero de GL: 0..7)
-    enum { ShadowDataN = 104 };
+    //   [104..119] matriz de ojo a mundo para orientar las caras de las luces locales
+    //   [120..123] columnas y filas del atlas, flag de luces locales, reservado
+    //   [124..155] por GL light: primera cara del cubo + 1, cerca, lejos y sesgo en metros
+    enum { ShadowWorld = 104, ShadowAtlas = 120, ShadowLocal = 124, ShadowDataN = 156 };
 W3D_BACKEND_OPEN
     bool ShadowsSupported();
-    bool ShadowMapBegin(int w, int h);
-    void ShadowMapBox(int x, int y, int w, int h);
+    int ShadowMapBegin(int w, int h);
+    void ShadowMapBox(int x, int y, int w, int h, bool clear = false);
     void ShadowMapFinish();
     void ShadowReceptors(const float* data);
     void ShadowReceive(int mode);

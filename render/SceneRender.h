@@ -100,7 +100,7 @@ void W3dScene3DLights(int view);
 void W3dScene3DPass(void (*afterScene)() = 0);
 // EL FONDO de una imagen del render a archivo (las franjas de ViewPort3D::RenderStripes, que dibujan la escena por su
 // cuenta): el entorno de los reflejos y el CIELO 360, como el pase de la vista. Fin: lo apaga (despues de la escena)
-void W3dScene3DBackgroundFile();
+void W3dScene3DBackgroundFile(bool drawBackground);
 void W3dScene3DBackgroundFileEnd();
 
 // BANDAS del encuadre (letterbox/pillarbox) sobre un rect de 'W'x'H' pixeles.

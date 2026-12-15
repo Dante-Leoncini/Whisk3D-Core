@@ -263,6 +263,7 @@ bool Collection::BatchRender() {
         }
     }
     if (batchData->uploaded) gfx::UnbindVBOs();
+    gfx::TexMatrixMatcap(false);
     gfx::PopMatrix();
     return true;
 }

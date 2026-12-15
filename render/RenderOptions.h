@@ -165,8 +165,8 @@ struct W3dRenderOpt {
     // EL VIDEO (MKV / MP4): el codec (0 H.264, 1 MPEG-4 parte 2; si la maquina no tiene el elegido, el otro) y su bitrate
     int videoCodec;
     float videoKbps;
-    // ANTIALIASING del render rasterizado (sin trazado de rayos): cada pixel sale de antialias x antialias muestras
-    // (supermuestreo: se dibuja mas grande y se promedia). 1 = apagado
+    // Valores del proyecto: 1 = apagado, 2 a 4 = supermuestreo por eje, 5 y 6 = FXAA, 7 = TAA.
+    enum { FXAAFast = 5, FXAAQuality = 6, TemporalAA = 7 };
     int antialias;
     W3dRenderOpt();
 };

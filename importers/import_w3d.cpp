@@ -64,6 +64,8 @@
 #include "objects/Routine.h"       // objeto Rutina (lista de pasos del render)
 #include "objects/Fog.h"           // objeto Niebla (glFog en el arbol)
 #include "objects/Sound.h"         // objeto Sonido (audio puesto en la escena)
+#include "objects/W3dStrip.h"
+#include "ViewPorts/StripEditor.h"
 #include "objects/ClipRegion.h"    // ClearZ / Recorte (composicion de la pantalla en el arbol)
 #include "objects/Hitbox.h"        // HITBOX: caja de deteccion con eventos lua
 #include "objects/LightProbe.h"   // la sonda de luz
@@ -360,8 +362,8 @@ void ApplyViewport3DProps(Viewport3D* v, const std::map<std::string,std::string>
     if(p.count("clearScreen"))        v->clearScreen = B("clearScreen");
 
     /// --- floats/doubles ---
-    if(p.count("nearClip"))       v->nearClip       = F("nearClip", 0.01f);
-    if(p.count("farClip"))        v->farClip        = F("farClip", 1000.0f);
+    if(p.count("fov") || p.count("nearClip") || p.count("farClip"))
+        v->SetViewProjection(F("fov", v->viewFov), F("nearClip", v->nearClip), F("farClip", v->farClip));
     if(p.count("aspect"))         v->aspect         = F("aspect", 1.0f);
 
     if(p.count("orbitDistance")) v->orbitDistance = F("orbitDistance", 10.0f);
@@ -408,12 +410,22 @@ void ApplyViewport3DProps(Viewport3D* v, const std::map<std::string,std::string>
 // un .w3d es editable a mano y no puede colgar el editor ni dejar el timeline invisible.
 void ApplyTimelineProps(Timeline* t, const std::map<std::string,std::string>& p){
     if(!t) return;
-    if(p.count("mode"))
-        t->mode = (w3dMapAt(p, "mode") == "curves") ? Timeline::TL_MODE_CURVES : Timeline::TL_MODE_DOPE;
+    if(p.count("mode")) {
+        const std::string mode = w3dMapAt(p, "mode");
+        t->mode = mode == "video" ? (int)W3D_TIMELINE_VIDEO :
+                  (mode == "curves" ? Timeline::TL_MODE_CURVES : Timeline::TL_MODE_DOPE);
+    }
     t->ViewApply(GetFloatOrDefault(p, "zoomFrame",   t->pxPerFrame),
                     GetFloatOrDefault(p, "frameLeft",    t->viewStartF),
                     GetFloatOrDefault(p, "zoomValue",   t->pxPerUnit),
                     GetFloatOrDefault(p, "centerValue", t->viewCenterV));
+    W3dStripEditorSetHeight(t, GetFloatOrDefault(p, "stripHeight", 32.0f));
+    W3dStripEditorSetSnap(t, GetFloatOrDefault(p, "stripSnap", 0.0f) != 0.0f);
+    W3dStripEditorSetChannels(t, GetFloatOrDefault(p, "stripChannels", 1.0f) != 0.0f);
+    W3dStripEditorWaveOption(t) = GetFloatOrDefault(p, "stripWave", 1.0f) != 0.0f;
+    W3dStripEditorThumbnailOption(t) = GetFloatOrDefault(p, "stripThumbnails", 1.0f) != 0.0f;
+    W3dStripEditorHideNamesOption(t) = GetFloatOrDefault(p, "stripHideNames", 1.0f) != 0.0f;
+    W3dStripEditorSetPanelWidth(t, GetFloatOrDefault(p, "stripPanelWidth", 96.0f));
 }
 
 // ----------------------------- Builders -----------------------------
@@ -454,7 +466,21 @@ ViewportBase* BuildLayout(Node* n){
         return b;
     }
     if(n->type == "Properties")  return new Properties();
-    if(n->type == "Editor2D")  return new Editor2D();
+    if (n->type == "Editor2D") {
+        Editor2D* ed = new Editor2D();
+        const int orientation = (int)GetFloatOrDefault(n->props, "orientation", Orient2DGlobal);
+        const int pivot = (int)GetFloatOrDefault(n->props, "pivot", Pivot2DMedian);
+        if (orientation >= Orient2DGlobal && orientation <= Orient2DView) ed->orientation = orientation;
+        if (pivot >= Pivot2DMedian && pivot <= Pivot2DOpposite) ed->pivotMode = pivot;
+        ed->cursorPlaced = n->props.count("cursorX") && n->props.count("cursorY");
+        ed->cursor2DX = GetFloatOrDefault(n->props, "cursorX", ed->cursor2DX);
+        ed->cursor2DY = GetFloatOrDefault(n->props, "cursorY", ed->cursor2DY);
+        ed->showOverlays = GetFloatOrDefault(n->props, "overlays", 1) != 0;
+        ed->showGizmo = GetFloatOrDefault(n->props, "gizmo", 1) != 0;
+        ed->showCursor = GetFloatOrDefault(n->props, "showCursor", ed->showCursor) != 0;
+        ed->snap = GetFloatOrDefault(n->props, "snap", 0) != 0;
+        return ed;
+    }
     if(n->type == "Timeline"){
         Timeline* t = new Timeline();
         ApplyTimelineProps(t, n->props);
@@ -587,8 +613,8 @@ static void FreeNode(Node* n) {
 
 // carpeta del .w3d abierto (rutas relativas del proyecto)
 static std::string DirOfProject() {
-    size_t s = w3dPath.find_last_of("/\\");
-    return (s == std::string::npos) ? std::string(".") : w3dPath.substr(0, s);
+    const std::string dir = w3dFileSystem::ParentPath(w3dPath);
+    return dir.empty() ? "." : dir;
 }
 
 // el FPS del proyecto (timeline/animaciones). f < 1 = campo ausente o roto:
@@ -1749,31 +1775,30 @@ static std::string JsonPath(const std::string& r, const std::string& base) {
         if (!lib.empty()) {
             if (r.size() > 4 && r.compare(0, 4, "ext:") == 0) {
                 std::string x = r.substr(4);
-                if (x.empty() || x[0] == '/' || (x.size() > 2 && x[1] == ':')) return x;
+                if (w3dFileSystem::IsAbsolutePath(x)) return x;
                 if (!W3dLibsFromDisk()) return "lib:" + lib + "/" + W3dLibsExternalEntry(x);
                 std::string dir = W3dLibsDiskPathOf(lib);
-                const size_t b = dir.find_last_of("/\\");
-                dir = (b == std::string::npos) ? std::string(".") : dir.substr(0, b);
+                dir = w3dFileSystem::ParentPath(dir);
                 return w3dFileSystem::JoinPath(dir, x);
             }
-            if (r[0] == '/' || (r.size() > 2 && r[1] == ':')) return r;   // absoluta
+            if (w3dFileSystem::IsAbsolutePath(r)) return r;
             return "lib:" + lib + "/" + r;
         }
     }
     if (r.size() > 4 && r.compare(0, 4, "ext:") == 0) {
         std::string x = r.substr(4);
         std::string res = x;
-        if (!(x[0] == '/' || (x.size() > 2 && x[1] == ':')))
-            res = (gDirProject.empty() ? base : gDirProject) + "/" + x;
+        if (!w3dFileSystem::IsAbsolutePath(x))
+            res = w3dFileSystem::JoinPath(gDirProject.empty() ? base : gDirProject, x);
         W3dExternalRefMark(res);
         return res;
     }
-    if (r[0] == '/' || (r.size() > 2 && r[1] == ':')) return r;   // absoluta
+    if (w3dFileSystem::IsAbsolutePath(r)) return r;
     if (gProjectV4 && W3dIsEntryName(r)) return r;                // entrada del contenedor
-    std::string inBase = base + "/" + r;
+    const std::string inBase = w3dFileSystem::JoinPath(base, r);
     if (!w3dFileSystem::FileExists(inBase) &&
         !gDirProject.empty() && gDirProject != base) {
-        std::string inProj = gDirProject + "/" + r;
+        const std::string inProj = w3dFileSystem::JoinPath(gDirProject, r);
         if (w3dFileSystem::FileExists(inProj)) return inProj;
     }
     return inBase;
@@ -1865,6 +1890,7 @@ static int SanitizeParents(std::vector<int>& parent, const char* who) {
 static void CommonJson(JVal* j, Object* o) {
     o->name = JS(j, "name", o->name);
     o->visible = JB(j, "visible", true);
+    W3dReadStrip(o, JChild(j, "strip", 4));
     o->isStatic = JB(j, "static", true); // GridCull: false = dinamico (se re-evalua su celda por frame)
     o->projectsShadow = JB(j, "castsShadow", true);   // (las sombras en tiempo real)
     o->receivesShadow = JB(j, "receivesShadow", true);
@@ -2116,6 +2142,7 @@ static int ModTypeInt(const std::string& t) {
     if (t == "screw")   return ModifierType::Screw;
     if (t == "mirror")  return ModifierType::Mirror;
     if (t == "array")   return ModifierType::Array;
+    if (t == "curve")   return ModifierType::Curve;
     if (t == "subsurf") return ModifierType::SubdivisionSurface;
     if (t == "decimate") return ModifierType::Decimate;
     if (t == "wireframe") return ModifierType::Wireframe;
@@ -2169,6 +2196,14 @@ static void LoadModifiers(JVal* j, Mesh* mesh, const std::string& base) {
             md->arrMergeDist = JF(e, "mergeDist", md->arrMergeDist);
             std::string tg = JS(e, "target", "");
             if (!tg.empty()) { PendModTgt p; p.md = md; p.name = tg; p.m = mesh; gPendModTgt.push_back(p); }
+        } else if (type == ModifierType::Curve) {
+            const int axis = JI(e, "axis", md->curve.axis);
+            if (axis >= CurveDeformOptions::PosX && axis <= CurveDeformOptions::NegZ) md->curve.axis = axis;
+            md->curve.bounds = JB(e, "bounds", md->curve.bounds);
+            md->curve.stretch = JB(e, "stretch", md->curve.stretch);
+            md->curve.radius = JB(e, "radius", md->curve.radius);
+            const std::string target = JS(e, "target", "");
+            if (!target.empty()) { PendModTgt p; p.md = md; p.name = target; p.m = mesh; gPendModTgt.push_back(p); }
         } else if (type == ModifierType::SubdivisionSurface) {
             md->subLevel       = JF(e, "level", md->subLevel);
             md->subRenderLevel = JF(e, "renderLevel", md->subRenderLevel);
@@ -2323,7 +2358,8 @@ static void ResolvePendingModArmature() {
     // objeto de la escena): recien ahora existen todos -> resolver por nombre
     for (size_t i = 0; i < gPendModTgt.size(); i++) {
         Object* t = W3dFindNameFrom(gPendModTgt[i].m, gPendModTgt[i].name);
-        if (t) gPendModTgt[i].md->target = t;
+        if (t && (gPendModTgt[i].md->type != ModifierType::Curve || t->getType() == ObjectType::curve))
+            gPendModTgt[i].md->target = t;
         else w3dLogfW("[W3D] modificador con target '%s': no hay un objeto con ese nombre", gPendModTgt[i].name.c_str());
     }
     gPendModTgt.clear();
@@ -2918,6 +2954,8 @@ static bool ReadCurveSplines(JVal* j, Curve* cv) {
     return true;
 }
 
+static void JColor4(JVal* j, const char* k, float* out);
+
 static Object* JsonObjectCreate(JVal* j, Object* parent, const std::string& base) {
     std::string type = JS(j, "type", "");
 
@@ -2946,6 +2984,10 @@ static Object* JsonObjectCreate(JVal* j, Object* parent, const std::string& base
         // PROFUNDIDAD DE CAMPO (ausente = apagada, f/2.8, a 5 m)
         c->dof = JB(j, "dof", c->dof); c->fStop = JF(j, "fStop", c->fStop); c->focusDist = JF(j, "focus", c->focusDist);
         c->focusObject = JS(j, "focusObject", "");
+        const int guides = JI(j, "compositionGuides", 0);
+        for (int i = 0; i < CameraComposition::Count; ++i)
+            c->composition.enabled[i] = guides >= 0 && (guides & (1 << i)) != 0;
+        JColor4(j, "compositionGuideColor", c->composition.color);
         if (c->fStop < 0.1f) c->fStop = 0.1f; if (c->focusDist < 0.01f) c->focusDist = 0.01f;
         std::string t = JS(j, "target", "");
         if (!t.empty()) c->SetTarget(t);   // se resuelve en ReloadAll al final
@@ -3483,7 +3525,8 @@ static Object* JsonObjectCreate(JVal* j, Object* parent, const std::string& base
     if (type == "sound") {    // SONIDO: audio puesto en la escena (los tiempos en segundos)
         Sound* so = new Sound(parent);
         CommonJson(j, so);
-        so->file       = JS(j, "file", "");
+        const std::string file = JS(j, "file", "");
+        so->file       = W3dStripOf(so) ? JsonPath(file, base) : JsonPathField(file, base);
         so->active     = JB(j, "active", true);
         so->volume     = JF(j, "volume", 1.0f);
         so->tone       = JF(j, "pitch", 1.0f);
@@ -4138,6 +4181,7 @@ static bool W3dSameMaterial(const Material* v, const Material& n, const std::str
     if (v->lightIndirect != n.lightIndirect) return false;
     if (!W3dMatAlmost(v->ior, n.ior) || !W3dMatAlmost(v->transmission, n.transmission)) return false;
     if (!W3dMatAlmost(v->emissionStrength, n.emissionStrength)) return false;
+    for (int k = 0; k < 2; ++k) if (!W3dMatAlmost(v->textureOffset[k], n.textureOffset[k])) return false;
     if (v->ssr != n.ssr) return false;
     if (v->shaderOn != n.shaderOn || v->shaderFile != n.shaderFile || !W3dShaderValuesEqual(v->shaderValues,n.shaderValues)) return false;
     for (int k = 0; k < W3D_MAPS; k++) if (v->uvMap[k] != n.uvMap[k] || v->mapWithTexture[k] != n.mapWithTexture[k]) return false;
@@ -4164,6 +4208,7 @@ static void W3dCopyMaterial(const Material& src, Material* dst) {
     dst->lightIndirect = src.lightIndirect;
     dst->ior = src.ior; dst->transmission = src.transmission; dst->ssr = src.ssr;
     dst->emissionStrength = src.emissionStrength;
+    for (int k = 0; k < 2; ++k) dst->textureOffset[k] = src.textureOffset[k];
     if (dst->shaderFile != src.shaderFile) { dst->shaderId = 0; dst->shaderState = 0; }   // (se compila al dibujar)
     dst->shaderOn = src.shaderOn; dst->shaderFile = src.shaderFile;
     dst->shaderValues = src.shaderValues;
@@ -4203,6 +4248,9 @@ static void LoadMaterials(JVal* root, const std::string& base, const std::string
         tmp.transmission = JF(e, "transmission",      tmp.transmission); // lo que es vidrio (trazado); ausente = 0
         // LA FUERZA DE LA EMISION (formato/material-animado.md); ausente = 1
         tmp.emissionStrength = JF(e, "emissionStrength", tmp.emissionStrength);
+        JVal* offset = JChild(e, "textureOffset", 5);
+        if (offset && offset->list.size() >= 2)
+            for (int k = 0; k < 2; ++k) tmp.textureOffset[k] = (float)offset->list[k]->num;
         tmp.shaderFile   = JS(e, "shader", "");                         // el shader escrito (objects/WrittenShader.h)
         tmp.shaderOn     = JB(e, "shaderOn", false);
         tmp.fastShader   = JS(e, "shaderModel", "") == "fast";
@@ -4770,9 +4818,9 @@ static void LoadAnimationsScene(JVal* root) {
     AnimationObjects.swap(SceneAnimations[active]->objects);
     // rango + fps PROPIOS de la animacion activa -> StartFrame/EndFrame/AnimFPS
     AnimLoadActiveRange();
-    // con materiales animados el cabezal tiene que posarlos aunque el frame sea el de antes de abrir (el material quedo
-    // con el valor de su reposo, el del frame de inicio)
-    if (matTracks > 0) W3dAnimCurvesInvalidate();
+    // New objects also need their first pose when reopening at the same
+    // frame. The previous project's playhead cannot identify this scene.
+    if (matTracks > 0 || !AnimationObjects.empty()) W3dAnimCurvesInvalidate();
     if (lost > 0)
         W3dAvisof(true, T("%d animation curve(s) were left without an object (the first one: '%s'): see whisk3d.log"),
                   lost, W3dShortName(firstLost).c_str());
@@ -5091,8 +5139,9 @@ static bool OpenSceneJson(const char* data, size_t n, const std::string& base) {
         if (rn) {
             const std::string folder = JS(rn, "folder", "");
             if (!folder.empty()) {
-                const bool absolute = folder[0] == '/' || folder[0] == '\\' || (folder.size() > 1 && folder[1] == ':');
-                if (!absolute || w3dFileSystem::IsDir(folder)) r.folder = folder;
+                const bool absolute = w3dFileSystem::IsAbsolutePath(folder);
+                if (!absolute || w3dFileSystem::IsDir(folder))
+                    r.folder = w3dFileSystem::RelativeDiskPath(folder, gDirProject);
             }
             r.name = JS(rn, "name", d.name.c_str());
             r.w = JF(rn, "width", d.w); r.h = JF(rn, "height", d.h);
@@ -5117,6 +5166,7 @@ static bool OpenSceneJson(const char* data, size_t n, const std::string& base) {
               so.on = JB(rn, "shadows", sd.on);
               so.renderOnly = JB(rn, "shadowsRenderOnly", sd.renderOnly);
               so.distance = JF(rn, "shadowDistance", sd.distance);
+              so.minDistance = (std::max)(0.0f, (std::min)(JF(rn, "shadowMinDistance", sd.minDistance), so.distance - 0.01f));
               so.cascades = JI(rn, "shadowCascades", sd.cascades);
               { Vector3 ct(sd.cuts[0], sd.cuts[1], sd.cuts[2]); JVec3(rn, "shadowSplits", ct);
                 so.cuts[0] = ct.x; so.cuts[1] = ct.y; so.cuts[2] = ct.z; }
@@ -6583,11 +6633,18 @@ static void W3dPostRead(JVal* j, W3dPostOptions& o) {
         const int type = JI(je, "type", -1);
         if (type < 0 || type >= W3dPostTypes) continue;   // (un efecto de una version mas nueva: se saltea)
         W3dPostEffect e; W3dPostDefaults(e, type);
-        e.active = JB(je, "active", true); e.opt = JB(je, "opt", e.opt);
+        e.active = JB(je, "active", true);
+        e.opt = JB(je, type == W3dPostBloom ? "simplifyViewport" : "opt", e.opt);
         JVal* v = JChild(je, "v", 5);
         if (v) for (size_t k = 0; k < 8 && k < JRowLen(v); k++) e.v[k] = JRowNum(v, k, e.v[k]);
         JVal* col = JChild(je, "col", 5);
         if (col) for (size_t k = 0; k < 3 && k < JRowLen(col); k++) e.col[k] = JRowNum(col, k, e.col[k]);
+        if (W3dPostUsesMapping(type)) {
+            const int interpolation = JI(je, "interpolation", e.mapping.interpolation);
+            if (interpolation >= 0 && interpolation < TextureInterpolationCount)
+                e.mapping.interpolation = interpolation;
+            W3dReadColorPoints(JChild(je, "points", 5), e.mapping, type == W3dPostColorCurve);
+        }
         o.effects.push_back(e);
     }
     if (o.active >= (int)o.effects.size()) o.active = (int)o.effects.size() - 1;

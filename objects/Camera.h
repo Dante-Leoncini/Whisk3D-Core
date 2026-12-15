@@ -20,10 +20,10 @@
 #endif
 
 // Constantes para la geometría de la cámara
-static const int CameraVertexSize = 8 * 3;
+static const int CameraVertexSize = 11 * 3;
 static const int CameraEdgesSize = 11 * 2;
 
-extern GLfloat CameraVertices[CameraVertexSize];
+extern float w3dCameraGuideOrthoDistance;
 extern const MeshIndex CameraFaceActive[3];
 extern const GLushort CameraEdges[CameraEdgesSize];
 
@@ -37,6 +37,14 @@ extern Camera* CameraActive;
 // sin rolido (la vertical, para arriba). La camara mira a su -Z local. (La de la escena de arranque se escribia a mano,
 // (-35, -45, 0), y no apuntaba al cubo)
 Vector3 CameraRotLooking(const Vector3& from, const Vector3& towards);
+
+struct CameraComposition {
+    enum Guide { Thirds, Center, Diagonal, GoldenRatio, GoldenA, GoldenB, HarmonyA, HarmonyB, Count };
+    bool enabled[Count];
+    float color[4];
+
+    CameraComposition();
+};
 
 class Camera : public Object, public Target {
     public:
@@ -103,6 +111,8 @@ class Camera : public Object, public Target {
         float DistanceFocus() const;   // la que se usa ahora (el objeto, o focusDist), en m
         float LensRadius() const;      // el radio de la lente (m): fov + fStop
 
+        CameraComposition composition;  // guías de encuadre del editor
+
         // ¡Nuevas variables para guardar los ejes ya calculados!
         Vector3 rightVector;
         Vector3 forwardVector;
@@ -115,6 +125,7 @@ class Camera : public Object, public Target {
 
         // Pose efectiva en el mundo, compartida por el visor y el juego.
         CameraBase WorldView() const;
+        void GuideVertices(GLfloat (&vertices)[CameraVertexSize], float orthoDistance) const;
         bool SetWorldPose(const Vector3& position, const Quaternion& rotation);
         
         void UpdateLookAt();

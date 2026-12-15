@@ -71,7 +71,9 @@ enum { AnimPosition, AnimRotation, AnimScale, AnimVisible, AnimRender, AnimVerte
        // 32..34 RESERVADOS: eran la transformacion UV del material (uvOffset/uvScale/uvRotation), que se saco. Un .w3d viejo
        // que los traiga los tiene que seguir descartando (W3dIsMatChannel): no se reusan
        AnimMatRetired32, AnimMatRetired33, AnimMatRetired34,
-       AnimMatIOR, AnimMatAlphaTest, AnimMatLineWidth, AnimMatFlag, AnimParticle };
+       AnimMatIOR, AnimMatAlphaTest, AnimMatLineWidth, AnimMatFlag, AnimParticle, AnimMatTextureOffset, AnimElement2D };
+enum { ElementRotation, ElementOpacity, ElementBlend, ElementWidth, ElementHeight };
+extern void (*g_animElement2DHook)(Object*, int component, float value);
 //   AnimMat*: los canales de un MATERIAL (sus curvas van en las pistas de material de una animacion de escena,
 //             SceneAnimation::materials, no en las de un objeto; ver formato/material-animado.md). AnimColor y
 //             AnimSpecular siguen siendo los de una LUZ:
@@ -479,6 +481,7 @@ bool  W3dApplyMaterialCurves(Material* m, const std::vector<AnimProperty>& props
 struct W3dMatRest {
     Material* m;
     float dif[4], emi[3], spe[3], emiK, rug, met, trans, ior, alphaTest, lineWidth;
+    float textureOffset[2];
     bool flags[AnimMatFlags];
     std::vector<float> layers;
     void Read(Material* mt);

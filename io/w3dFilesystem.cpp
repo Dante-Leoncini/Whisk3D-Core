@@ -17,8 +17,9 @@
 #if !defined(_WIN32)
     #include <dirent.h>     // opendir / readdir / closedir
     #include <sys/stat.h>   // stat
+    #include <unistd.h>    // readlink, rmdir, unlink
+    #include <fcntl.h>     // open exclusivo al duplicar
     #if !defined(W3D_SYMBIAN)
-        #include <unistd.h> // readlink (Linux/Android)
         #include <limits.h>
     #endif
 #endif
@@ -27,6 +28,7 @@
 #include "W3dStore.h" // contenedor montado (el .w3d abierto): tercer origen de ReadFileBytes
 #include "w3dlog.h"    // avisar si un pak registrado viene invalido
 #include <algorithm>   // std::sort
+#include <cerrno>
 
 // ---------------------------------------------------------------------------
 //  CONTENEDOR MONTADO (ver W3dStore.h)
@@ -110,6 +112,32 @@ namespace w3dFileSystem {
     //  helpers de ruta (solo strings: iguales en los 4 OS)
     // ========================================================
 
+    static size_t VolumePrefix(const std::string& path) {
+        if (path.size() >= 2 && path[1] == ':') return 2;
+        if (path.compare(0, 5, "sdmc:") == 0) return 5;
+        if (path.compare(0, 6, "romfs:") == 0) return 6;
+        return 0;
+    }
+
+    bool IsAbsolutePath(const std::string& path) {
+        return !path.empty() && (path[0] == '/' || path[0] == '\\' || VolumePrefix(path) != 0);
+    }
+
+    static size_t RootLength(const std::string& path) {
+        const size_t volume = VolumePrefix(path);
+        if (volume) return volume + (path.size() > volume && path[volume] == '/' ? 1 : 0);
+        if (path.empty() || path[0] != '/') return 0;
+        // A UNC share is a volume. Going up must stop at //server/share.
+        if (path.size() > 2 && path[1] == '/' && path[2] != '/') {
+            const size_t server = path.find('/', 2);
+            if (server != std::string::npos && server + 1 < path.size() && path[server + 1] != '/') {
+                const size_t share = path.find('/', server + 1);
+                return share == std::string::npos ? path.size() : share + 1;
+            }
+        }
+        return 1;
+    }
+
     // normaliza: '\' -> '/', colapsa los segmentos '.' y '..', saca barra final (salvo raiz "C:/" o "/").
     // Colapsar '..' es CLAVE para Symbian: RFs/TParse NO resuelve componentes relativos (un '..' intermedio
     // da KErrBadName/KErrNotFound), mientras que fopen en PC/Linux/Android los resuelve al abrir. Asi un path
@@ -120,7 +148,8 @@ namespace w3dFileSystem {
         for (size_t i = 0; i < s.size(); i++) if (s[i] == '\\') s[i] = '/';
 
         // pre-scan barato: hay algun segmento que sea exactamente "." o ".."? si no, camino viejo.
-        bool hasRel = false;
+        const size_t volume = VolumePrefix(s);
+        bool hasRel = volume > 2 && s.find("//", volume) != std::string::npos;
         for (size_t i = 0; i < s.size(); i++) {
             if (s[i] == '.' && (i == 0 || s[i - 1] == '/')) {
                 size_t j = i + 1;
@@ -129,15 +158,12 @@ namespace w3dFileSystem {
             }
         }
         if (!hasRel) {
-            while (s.size() > 1 && s[s.size() - 1] == '/' && !(s.size() == 3 && s[1] == ':')) s.erase(s.size() - 1);
+            while (s.size() > 1 && s[s.size() - 1] == '/' && !(volume && s.size() == volume + 1)) s.erase(s.size() - 1);
             return s;
         }
 
-        // raiz que NO se colapsa: "X:/" (drive Win/Symbian), "X:" (relativa a unidad) o "/" (unix). El resto, segmentos.
-        std::string root; size_t start = 0;
-        if (s.size() >= 3 && s[1] == ':' && s[2] == '/') { root = s.substr(0, 3); start = 3; }
-        else if (s.size() >= 2 && s[1] == ':')           { root = s.substr(0, 2); start = 2; }
-        else if (!s.empty() && s[0] == '/')              { root = "/"; start = 1; }
+        const size_t start = RootLength(s);
+        const std::string root = s.substr(0, start);
 
         std::vector<std::string> seg; std::string cur;
         for (size_t i = start; i <= s.size(); i++) {
@@ -167,7 +193,8 @@ namespace w3dFileSystem {
     std::string ParentPath(const std::string& path) {
         std::string p = Normalizes(path);
         // ya en una raiz ("C:/" o "/"): sin padre
-        if (p == "/" || (p.size() == 3 && p[1] == ':' && p[2] == '/')) return path;
+        const size_t volume = VolumePrefix(p);
+        if (p.size() == RootLength(p) && !p.empty()) return p;
         size_t pos = p.find_last_of('/');
         // ruta SIN separador (ej. el asset Android "calculadora.w3dui"): el padre es la
         // carpeta "actual", o sea cadena vacia. Devolver la ruta entera (como antes) hacia
@@ -175,7 +202,7 @@ namespace w3dFileSystem {
         if (pos == std::string::npos) return std::string();
         if (pos == 0) return "/";                       // raiz unix
         std::string parent = p.substr(0, pos);
-        if (parent.size() == 2 && parent[1] == ':') parent += '/'; // "C:" -> "C:/"
+        if (volume && parent.size() == volume) parent += '/';
         return parent;
     }
 
@@ -205,6 +232,65 @@ namespace w3dFileSystem {
     // (ej "арена_3") fallan y std::filesystem LANZA system_error -> abort() al navegar. u8path no lanza.
     static std::filesystem::path WPath(const std::string& p) { return std::filesystem::u8path(p); }
 #endif
+
+    std::string AbsoluteDiskPath(const std::string& path) {
+        if (IsAbsolutePath(path)) return Normalizes(path);
+#if defined(_WIN32)
+        std::error_code error;
+        const std::filesystem::path absolute = std::filesystem::absolute(WPath(path.empty() ? "." : path), error);
+        return error ? Normalizes(path) : Normalizes(absolute.generic_u8string());
+#else
+        char cwd[4096];
+        if (!getcwd(cwd, sizeof(cwd))) return Normalizes(path);
+        return JoinPath(cwd, path.empty() ? "." : path);
+#endif
+    }
+
+    static bool PathComponentEqual(const std::string& a, const std::string& b, bool foldCase) {
+        if (!foldCase) return a == b;
+        if (a.size() != b.size()) return false;
+        for (size_t i = 0; i < a.size(); ++i) {
+            const char x = (a[i] >= 'A' && a[i] <= 'Z') ? a[i] + ('a' - 'A') : a[i];
+            const char y = (b[i] >= 'A' && b[i] <= 'Z') ? b[i] + ('a' - 'A') : b[i];
+            if (x != y) return false;
+        }
+        return true;
+    }
+
+    static std::vector<std::string> PathParts(const std::string& path, size_t start) {
+        std::vector<std::string> parts;
+        for (size_t i = start; i < path.size();) {
+            const size_t slash = path.find('/', i);
+            if (slash != i) parts.push_back(path.substr(i, slash == std::string::npos ? slash : slash - i));
+            if (slash == std::string::npos) break;
+            i = slash + 1;
+        }
+        return parts;
+    }
+
+    std::string RelativeDiskPath(const std::string& path, const std::string& base) {
+        if (path.empty() || !IsAbsolutePath(path)) return Normalizes(path);
+        const std::string dest = Normalizes(path), root = AbsoluteDiskPath(base);
+        const size_t destStart = RootLength(dest), rootStart = RootLength(root);
+        if (!rootStart || !destStart) return dest;
+        const bool foldCase = (VolumePrefix(dest) == 2 || dest.compare(0, 2, "//") == 0);
+        std::string destVolume = dest.substr(0, destStart), baseVolume = root.substr(0, rootStart);
+        if (destVolume.size() > 1 && destVolume[destVolume.size() - 1] == '/') destVolume.erase(destVolume.size() - 1);
+        if (baseVolume.size() > 1 && baseVolume[baseVolume.size() - 1] == '/') baseVolume.erase(baseVolume.size() - 1);
+        if (!PathComponentEqual(destVolume, baseVolume, foldCase)) return dest;
+
+        const std::vector<std::string> to = PathParts(dest, destStart), from = PathParts(root, rootStart);
+        size_t common = 0;
+        while (common < to.size() && common < from.size() && PathComponentEqual(to[common], from[common], foldCase))
+            ++common;
+        std::string result;
+        for (size_t i = common; i < from.size(); ++i) result += result.empty() ? ".." : "/..";
+        for (size_t i = common; i < to.size(); ++i) {
+            if (!result.empty()) result += '/';
+            result += to[i];
+        }
+        return result.empty() ? "." : result;
+    }
 
     // existe la ruta? (portable)
     static bool PathExists(const std::string& p) {
@@ -586,7 +672,12 @@ namespace w3dFileSystem {
     }
 
     bool ReplaceFile(const std::string& tmp, const std::string& dest) {
+    #ifdef W3D_3DS
+        // libctru borra el destino antes de reintentar un rename sobre un archivo existente.
+        if (!FileExists(dest)) return rename(tmp.c_str(), dest.c_str()) == 0;
+    #else
         if (rename(tmp.c_str(), dest.c_str()) == 0) return true;   // POSIX: atomico, pisa el destino
+    #endif
         // este sistema no pisa un destino que ya existe: el viejo se corre, entra el nuevo, se borra el viejo
         const std::string bak = dest + ".bak";
         remove(bak.c_str());
@@ -627,7 +718,7 @@ namespace w3dFileSystem {
     // ========================================================
     //  ListDir
     // ========================================================
-    bool ListDir(const std::string& path, std::vector<DirEntry>& out) {
+    static bool ListDiskDir(const std::string& path, std::vector<DirEntry>& out, bool hidden) {
         out.clear();
         if (path.empty()) return false;
 
@@ -637,24 +728,29 @@ namespace w3dFileSystem {
         std::error_code ec;
         if (!std::filesystem::is_directory(WPath(path), ec)) return false;
         std::filesystem::directory_iterator it(
-            WPath(path), std::filesystem::directory_options::skip_permission_denied, ec);
+            WPath(path), hidden ? std::filesystem::directory_options::none :
+                std::filesystem::directory_options::skip_permission_denied, ec);
         if (ec) return false;
         for (; it != std::filesystem::directory_iterator(); it.increment(ec)) {
-            if (ec) { ec.clear(); continue; }
+            if (ec) { if (hidden) return false; ec.clear(); continue; }
             // u8string() (UTF-8) en vez de generic_string(): este ULTIMO lanza system_error si el nombre
             // tiene caracteres fuera de la ANSI code page (cirilico/acentos) -> era el abort() al navegar.
             auto _u8 = it->path().filename().u8string(); // std::string (C++17) o std::u8string (C++20)
             std::string name(reinterpret_cast<const char*>(_u8.data()), _u8.size());
-            if (name.empty() || name[0] == '.') continue;
+            if (name.empty() || name == "." || name == ".." || (!hidden && name[0] == '.')) continue;
             std::error_code ec2;
             DirEntry of; of.name = name; of.isDir = it->is_directory(ec2);
             (of.isDir ? dirs : files).push_back(of);
         }
+        if (hidden && ec) return false;
     #else
         DIR* dir = OpenDirRobust(path);
         if (!dir) return false;
-        struct dirent* e;
-        while ((e = readdir(dir)) != NULL) {
+        int readError = 0;
+        for (;;) {
+            if (hidden) errno = 0;
+            struct dirent* e = readdir(dir);
+            if (!e) { if (hidden) readError = errno; break; }
     #if defined(W3D_SYMBIAN)
             // El <dirent.h> del SDK del N95 declara MAL d_name (apunta al
             // offset 8, que es un char* interno -> daba basura tipo "?bq").
@@ -665,11 +761,12 @@ namespace w3dFileSystem {
     #else
             std::string name = e->d_name;
     #endif
-            if (name.empty() || name[0] == '.') continue; // ocultos y . / ..
+            if (name.empty() || name == "." || name == ".." || (!hidden && name[0] == '.')) continue; // ocultos y . / ..
             DirEntry of; of.name = name; of.isDir = IsFolder(JoinPath(path, name));
             (of.isDir ? dirs : files).push_back(of);
         }
         closedir(dir);
+        if (readError != 0) return false;
     #endif
 
         Sort(dirs);
@@ -678,6 +775,138 @@ namespace w3dFileSystem {
         for (size_t i = 0; i < dirs.size(); i++)  out.push_back(dirs[i]);
         for (size_t i = 0; i < files.size(); i++) out.push_back(files[i]);
         return true;
+    }
+
+    bool ListDir(const std::string& path, std::vector<DirEntry>& out) {
+        return ListDiskDir(path, out, false);
+    }
+
+#if defined(__linux__) || defined(__ANDROID__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)
+    #define W3D_DISK_LINKS 1
+#endif
+
+    bool DiskEntryExists(const std::string& path) {
+#if defined(_WIN32)
+        std::error_code error;
+        return std::filesystem::exists(std::filesystem::symlink_status(WPath(path), error));
+#elif defined(W3D_DISK_LINKS)
+        struct stat info;
+        return lstat(path.c_str(), &info) == 0;
+#else
+        return PathExists(path);
+#endif
+    }
+
+    bool DiskCreateDirectory(const std::string& path) {
+#if defined(_WIN32)
+        std::error_code error;
+        return std::filesystem::create_directory(WPath(path), error);
+#else
+        return mkdir(path.c_str(), 0777) == 0;
+#endif
+    }
+
+    bool DiskEnsureDirectory(const std::string& path) {
+        if (path.empty() || IsFolder(path)) return true;
+        const std::string parent = ParentPath(path);
+        if (parent == path || !DiskEnsureDirectory(parent)) return false;
+        // Another writer may have created the directory after the first check.
+        return DiskCreateDirectory(path) || IsFolder(path);
+    }
+
+    bool DiskRename(const std::string& from, const std::string& to) {
+#if defined(_WIN32)
+        return MoveFileW(WPath(from).c_str(), WPath(to).c_str()) != 0;
+#else
+        return !DiskEntryExists(to) && rename(from.c_str(), to.c_str()) == 0;
+#endif
+    }
+
+#if !defined(_WIN32)
+    static bool DiskRealDirectory(const std::string& path) {
+#if defined(W3D_DISK_LINKS)
+        struct stat info;
+        return lstat(path.c_str(), &info) == 0 && S_ISDIR(info.st_mode);
+#else
+        return IsFolder(path);
+#endif
+    }
+#endif
+
+    bool DiskDelete(const std::string& path) {
+#if defined(_WIN32)
+        std::error_code error;
+        return std::filesystem::remove_all(WPath(path), error) > 0 && !error;
+#else
+        if (!DiskRealDirectory(path)) return unlink(path.c_str()) == 0;
+        std::vector<DirEntry> children;
+        if (!ListDiskDir(path, children, true)) return false;
+        for (size_t i = 0; i < children.size(); ++i)
+            if (!DiskDelete(JoinPath(path, children[i].name))) return false;
+        return rmdir(path.c_str()) == 0;
+#endif
+    }
+
+    bool DiskDuplicate(const std::string& from, const std::string& to) {
+#if defined(_WIN32)
+        std::error_code error;
+        const std::filesystem::path source = WPath(from), destination = WPath(to);
+        const std::filesystem::file_status info = std::filesystem::symlink_status(source, error);
+        if (error) return false;
+        if (std::filesystem::is_symlink(info)) {
+            std::filesystem::copy_symlink(source, destination, error);
+            return !error;
+        }
+        if (!std::filesystem::is_directory(info)) return std::filesystem::copy_file(source, destination, error);
+        if (!DiskCreateDirectory(to)) return false;
+        std::filesystem::copy(source, destination,
+            std::filesystem::copy_options::recursive | std::filesystem::copy_options::copy_symlinks, error);
+        if (!error) return true;
+        DiskDelete(to);
+        return false;
+#else
+#if defined(W3D_DISK_LINKS)
+        struct stat info;
+        if (lstat(from.c_str(), &info) != 0) return false;
+        if (S_ISLNK(info.st_mode)) {
+            char link[PATH_MAX];
+            const ssize_t n = readlink(from.c_str(), link, sizeof(link) - 1);
+            if (n < 0 || n >= (ssize_t)sizeof(link) - 1) return false;
+            link[n] = 0;
+            return symlink(link, to.c_str()) == 0;
+        }
+        if (!S_ISREG(info.st_mode) && !S_ISDIR(info.st_mode)) return false;
+#endif
+        if (DiskRealDirectory(from)) {
+            std::vector<DirEntry> children;
+            if (!ListDiskDir(from, children, true) || !DiskCreateDirectory(to)) return false;
+            for (size_t i = 0; i < children.size(); ++i) {
+                const std::string& name = children[i].name;
+                if (!DiskDuplicate(JoinPath(from, name), JoinPath(to, name))) {
+                    DiskDelete(to);
+                    return false;
+                }
+            }
+            return true;
+        }
+        FILE* src = fopen(from.c_str(), "rb");
+        if (!src) return false;
+        const int fd = open(to.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0666);
+        if (fd < 0) { fclose(src); return false; }
+        FILE* dst = fdopen(fd, "wb");
+        bool ok = dst != NULL;
+        char block[16384];
+        while (ok) {
+            const size_t n = fread(block, 1, sizeof(block), src);
+            if (n == 0) { ok = !ferror(src); break; }
+            ok = fwrite(block, 1, n, dst) == n;
+        }
+        fclose(src);
+        if (dst) { if (fclose(dst) != 0) ok = false; }
+        else close(fd);
+        if (!ok) unlink(to.c_str());
+        return ok;
+#endif
     }
 
     // ========================================================
@@ -734,6 +963,9 @@ namespace w3dFileSystem {
     #if defined(__ANDROID__)
         if (IsFolder("/storage/emulated/0/Download")) return "/storage/emulated/0/Download";
         if (IsFolder("/sdcard/Download")) return "/sdcard/Download";
+        return GetHomeDir();
+    #elif defined(W3D_3DS)
+        if (!gUserDataDir.empty() && IsFolder(gUserDataDir)) return gUserDataDir;
         return GetHomeDir();
     #else
         return GetHomeDir();
@@ -826,7 +1058,13 @@ namespace w3dFileSystem {
             std::string p = JoinPath(h, names[i]);
             if (IsFolder(p)) { Bookmark b; b.name = names[i]; b.path = p; out.push_back(b); }
         }
-        Bookmark br; br.name = "/"; br.path = "/"; out.push_back(br);
+        Bookmark br;
+    #ifdef W3D_3DS
+        br.name = "SD"; br.path = h;
+    #else
+        br.name = "/"; br.path = "/";
+    #endif
+        out.push_back(br);
     #endif
 
         // === bookmarks del USUARIO (los del "+"), persistidos en GetResDir()/bookmarks.txt === (esto se va a quitar)

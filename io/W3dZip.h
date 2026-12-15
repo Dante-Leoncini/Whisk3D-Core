@@ -105,6 +105,8 @@ public:
     // necesita el guardado de cada entrada que reenvasa (antes leia la entrada entera con ReadRaw para eso, y despues
     // CopyFrom la volvia a leer). Valida su local header como ReadRaw: false = no esta o esta rota
     bool Info(const std::string& name, unsigned* crc, unsigned* origLen);
+    // A separate handle can stream an uncompressed entry without sharing the reader's file position.
+    bool StoredRange(const std::string& name, unsigned& offset, unsigned& length);
 
     void List(std::vector<std::string>& out) const;   // en el orden del directorio
     size_t Count() const { return ents.size(); }
@@ -156,6 +158,7 @@ public:
     bool Write(const std::string& name, const void* data, size_t n);
     bool Write(const std::string& name, const std::vector<unsigned char>& data);
     bool WriteText(const std::string& name, const std::string& text);
+    bool WriteStoredFile(const std::string& name, const std::string& path);
     // copia una entrada de OTRO zip sin descomprimirla ni recalcular su CRC
     // (guardado incremental: lo que no cambio se reenvasa byte a byte)
     bool CopyFrom(W3dZipReader& origin, const std::string& name);

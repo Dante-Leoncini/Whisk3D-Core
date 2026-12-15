@@ -15,17 +15,23 @@
 //    BLOOM               v[0] intensidad, v[1] umbral (brillo desde el que brilla, 0..1 como se ve), v[2] rodilla suave
 //                        (0 = corte duro, 1 = transicion suave), v[3] tope (el brillo de cada pixel se recorta a esto antes
 //                        de brillar), v[4] difusion (1..10: cuanto se desparrama, relativo al alto de la imagen), v[5]
-//                        relacion anamorfica (-1..1: < 0 se estira vertical, > 0 horizontal); col = el tinte; opc = modo
-//                        rapido (menos muestras). Un filtro del brillo + un desenfoque separable (horizontal y vertical)
+//                        relacion anamorfica (-1..1: < 0 se estira vertical, > 0 horizontal); col = el tinte; opc = simplificar
+//                        en el viewport. Un filtro del brillo + un desenfoque separable (horizontal y vertical)
 //                        que se suma a la imagen
 //  Son independientes de los del trazado de rayos (su desenfoque de movimiento y la profundidad de campo de la camara):
 //  se puede usar uno, el otro o los dos.
 // ============================================================================
 #include <vector>
+#include "render/ColorMapping.h"
 
-enum W3dPostType { W3dPostGrain = 0, W3dPostFocus = 1, W3dPostMotion = 2, W3dPostBloom = 3, W3dPostTypes = 4 };
+enum W3dPostType {
+    W3dPostGrain, W3dPostFocus, W3dPostMotion, W3dPostBloom,
+    W3dPostColorCurve, W3dPostColorRamp, W3dPostInvert, W3dPostGrayscale, W3dPostTypes
+};
 // opc: la opcion de si/no del efecto (arriba); v: sus numeros; col: su color (el tinte del bloom)
-struct W3dPostEffect { int type; bool active; bool opt; float v[8]; float col[4]; };
+struct W3dPostEffect { int type; bool active; bool opt; float v[8]; float col[4]; W3dColorMapping mapping; };
+inline bool W3dPostColor(int type) { return type >= W3dPostColorCurve && type <= W3dPostGrayscale; }
+inline bool W3dPostUsesMapping(int type) { return type == W3dPostColorCurve || type == W3dPostColorRamp; }
 int W3dPostNumbers(int type);                    // cuantos de v[] usa (y guarda) ese efecto
 struct W3dPostOptions {
     bool on;                               // la tarjeta "Post Processing" tildada
@@ -39,6 +45,8 @@ void W3dPostUse(const W3dPostOptions* o);
 const W3dPostOptions& W3dCurrentPost();
 
 const char* W3dPostName(int type);             // en ingles: T() lo traduce
+void W3dPostFilterCPU(unsigned char* rgba, int w, int h, const W3dPostEffect& e, unsigned seed,
+                      bool viewport, const unsigned char* matte = NULL);
 void W3dPostDefaults(W3dPostEffect& e, int type);
 bool W3dPostHas();                               // prendido y con algun efecto activo
 bool W3dPostNeedsDepth();
@@ -52,7 +60,8 @@ bool W3dPostFocusNumbers(const W3dPostEffect& e, int h, float& focus, float& ran
 
 // POR CPU, sobre una imagen RGBA (filas de arriba abajo). prof = la distancia de cada pixel a la camara en m (NULL si
 // no hay: el desenfoque de campo no hace nada); vec = el pase de movimiento (NULL: el de movimiento no hace nada)
-void W3dPostCPU(unsigned char* rgba, int w, int h, const float* prof, const unsigned char* vec, unsigned seed);
+void W3dPostCPU(unsigned char* rgba, int w, int h, const float* prof, const unsigned char* vec, unsigned seed,
+                bool viewport = false, const unsigned char* premultipliedMatte = NULL);
 
 // POR GPU, sobre el rectangulo (x, y, w, h: coordenadas de GL, desde abajo a la izquierda) de la pantalla, que ya
 // tiene la imagen. Si algun efecto lee datos, 'drawData(ctx, profundidad)' tiene que dibujar en ese mismo rectangulo
@@ -62,4 +71,26 @@ bool W3dPostGPU(int x, int y, int w, int h, void (*drawData)(void*, bool depth),
 // de la escena, y W3dPostGPU usa esos en vez de redibujar la escena en el medio del recorrido. Hasta W3dPostDataForget
 bool W3dPostDataPrevious(int x, int y, int w, int h, void (*drawData)(void*, bool depth), void* ctx, bool prof, bool mov);
 void W3dPostDataForget();
+
+// Keep enough overlap for FXAA's bilinear taps when rendering in tiles.
+enum { W3dFXAAPadding = 5 };
+bool W3dFXAAScreen(int x, int y, int w, int h, bool quality);
+bool W3dFXAAImage(std::vector<unsigned char>& rgba, std::vector<unsigned char>& scratch,
+                  int w, int h, int maxW, int maxH, bool quality);
+
+enum { W3dTAAJitterSamples = 8 };
+void W3dTAAJitter(int sample, float& x, float& y);
+void W3dTAAImage(std::vector<unsigned char>& rgba, std::vector<unsigned char>& history,
+                 int w, int h, int samples, bool alpha, bool blend);
+
+class W3dTAAScreenHistory {
+    unsigned color, history;
+    int texW, texH;
+    W3dTAAScreenHistory(const W3dTAAScreenHistory&);
+    W3dTAAScreenHistory& operator=(const W3dTAAScreenHistory&);
+public:
+    W3dTAAScreenHistory() : color(0), history(0), texW(0), texH(0) {}
+    ~W3dTAAScreenHistory();
+    bool Resolve(int x, int y, int w, int h, int samples);
+};
 #endif

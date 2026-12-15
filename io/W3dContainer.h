@@ -223,7 +223,7 @@ extern bool g_w3dContForgetOne;
 // ---------------------------------------------------------------------------
 struct W3dEntryPend {
     std::string name;      // "textures/pausa.png"
-    int         origin;    // 0 = bytes, 1 = archivo de disco, 2 = entrada del zip viejo
+    int         origin;    // 0 = bytes, 1 = archivo de disco, 2 = entrada del zip viejo, 3 = archivo por bloques
     std::vector<unsigned char> bytes;   // origen 0
     std::string source;     // origen 1: la ruta de disco. origen 2: el nombre en el zip viejo
     bool        temp;       // origen 1: borrar 'fuente' al terminar el guardado
@@ -277,6 +277,8 @@ public:
     // idem, pero el contenido quedo en un TEMPORAL de disco (.w3dui, .glb, .bin):
     // se anota la ruta y se borra al final del guardado
     bool AddTemp(const std::string& name, const std::string& tmpPath);
+    // Stream a disk file owned by the caller, without reading it into the deduplication index.
+    bool AddStoredFile(const std::string& name, const std::string& path);
 
     // un temporal unico en la carpeta del destino (para el .w3dui / el .glb)
     std::string TempPath(const char* label);

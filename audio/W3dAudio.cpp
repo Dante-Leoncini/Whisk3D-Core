@@ -1,4 +1,5 @@
 #include "W3dAudio.h"
+#include "W3dClipTiming.h"
 #include "W3dAudioBackend.h"   // contrato compartido con los backends (firma verificada al compilar)
 #include "base/w3dlog.h"       // el mixer dice si abrio o si el juego va mudo
 #include "io/w3dFilesystem.h"   // leer el .wav por el Core (disco / pak / APK)
@@ -52,7 +53,8 @@ public:
 // ---------------------------------------------------------------------------
 struct Voice {
     W3dSound* s;
-    float pos;      // frame actual (fraccional: el paso 'step' da el pitch)
+    W3dClipTiming clip;
+    double pos;     // frame actual (fraccional: el paso 'step' da el pitch)
     float step;     // avance por muestra de salida: 1.0 = pitch normal
     float vol;
     // RAMPA de salida (W3dSoundStopFade): ganancia extra 1..0 aplicada POR MUESTRA en el
@@ -351,7 +353,7 @@ static void BuildEnvelope(Voice& v, const W3dEnvelope* e) {
 }
 
 int W3dSoundPlayEnv(W3dSound* s, float volume, bool loop, float pitch, float pan, double inSeg,
-                    const W3dEnvelope* env, float sendReverb) {
+                    const W3dEnvelope* env, float sendReverb, float sourceSeconds) {
     if (!s_ready || !s) return 0;
     if (pitch < 0.05f) pitch = 0.05f; if (pitch > 8.0f) pitch = 8.0f;   // limites sanos
     if (pan < -1.0f) pan = -1.0f; if (pan > 1.0f) pan = 1.0f;
@@ -360,7 +362,8 @@ int W3dSoundPlayEnv(W3dSound* s, float volume, bool loop, float pitch, float pan
     for (int i = 0; i < MAX_VOICES; i++) {
         if (!s_voices[i].active) {
             Voice& v = s_voices[i];
-            v.s = s; v.pos = 0.0f; v.step = StepOf(s, pitch); v.vol = volume; v.loop = loop; v.active = true;
+            v.clip = W3dClipTiming();
+            v.s = s; v.pos = sourceSeconds > 0.0f ? (double)sourceSeconds * s->rate : 0.0f; v.step = StepOf(s, pitch); v.vol = volume; v.loop = loop; v.active = true;
             v.fadeGain = 1.0f; v.fadeStep = 0.0f;   // sin rampa: la voz suena a su volumen
             v.gL = pan > 0.0f ? 1.0f - pan : 1.0f;  // el lado fuerte a 1, el otro atenuado
             v.gR = pan < 0.0f ? 1.0f + pan : 1.0f;
@@ -502,6 +505,19 @@ void W3dAudioPause(bool pause) {
 }
 bool W3dAudioPaused() { return s_pause; }
 
+void W3dSoundClipVolume(int voice, float volume, const W3dClipTiming& timing) {
+    if (!s_ready || voice <= 0) return;
+    W3dAudioBackendLock();
+    for (int i = 0; i < MAX_VOICES; ++i) {
+        Voice& v = s_voices[i];
+        if (!v.active || v.id != voice) continue;
+        v.vol = volume;
+        v.clip = timing;
+        break;
+    }
+    W3dAudioBackendUnlock();
+}
+
 void W3dSoundSetVolume(int voice, float volume) {
     if (!s_ready || voice <= 0) return;
     W3dAudioBackendLock();
@@ -642,7 +658,7 @@ static void MixWholeVoice(Voice& v, int* acc, int i0, int frames, float g) {
     const int startTurn = withPoints ? v.s->loopStart : 0;
     const bool loop = v.loop && fr > 0;
     int pos = (int)v.pos;
-    unsigned frac = (unsigned)((v.pos - (float)pos) * 65536.0f) & 0xFFFFu;
+    unsigned frac = (unsigned)((v.pos - pos) * 65536.0f) & 0xFFFFu;
     const unsigned step = (unsigned)(v.step * 65536.0f + 0.5f);
     // (la ganancia en Q14: 4 = el tope sin desbordar 32 bits con una muestra de 16)
     float gl = g * v.gL, gr = g * v.gR;
@@ -716,7 +732,7 @@ static void MixWholeVoice(Voice& v, int* acc, int i0, int frames, float g) {
         i += n;
         if (finishes) { v.active = false; break; }
     }
-    v.pos = (float)pos + (float)frac / 65536.0f;
+    v.pos = (double)pos + (double)frac / 65536.0;
 }
 #endif
 
@@ -751,17 +767,26 @@ static void Mix(short* out, int frames) {
         const int endTurn   = withPoints ? v.s->loopEnd : fr;
         const int startTurn = withPoints ? v.s->loopStart : 0;
         const bool rules = withReverb && v.send > 0.0f;
-        float fpos = v.pos;
+        double fpos = v.pos;
         int i0 = 0;
         if (v.start > s_clock) {
             const unsigned long long missing = v.start - s_clock;
             if (missing >= (unsigned long long)frames) continue;      // arranca en otro buffer
             i0 = (int)missing;
         }
+        // The editor can miss a whole transition. Apply both sides in the
+        // mixer and stop at the exact cut, even with no UI ticks in between.
+        int until = frames;
+        if (v.clip.end && v.clip.end <= (long long)s_clock + frames) {
+            until = (int)(v.clip.end - (long long)s_clock);
+            v.active = false;
+            if (until <= i0) continue;
+        }
+        const bool fading = v.clip.Fading((long long)s_clock + i0, (long long)s_clock + until);
 #ifndef W3D_MIX_FLOAT
-        if (!v.envStage && !rules) { MixWholeVoice(v, acc, i0, frames, g); continue; }
+        if (!v.envStage && !rules && !fading) { MixWholeVoice(v, acc, i0, until, g); continue; }
 #endif
-        for (int i = i0; i < frames; i++) {
+        for (int i = i0; i < until; i++) {
             if (v.endAbs && s_clock + (unsigned long long)i >= v.endAbs) {   // la rampa agendada empieza en esta muestra
                 if (v.fadeStep <= 0.0f || v.fadeEnd > v.fadeStep) v.fadeStep = v.fadeEnd * v.fadeGain;
                 v.endAbs = 0;
@@ -769,7 +794,7 @@ static void Mix(short* out, int frames) {
             int pos = (int)fpos;
             if (pos >= endTurn) {
                 if (v.loop && fr > 0) {
-                    fpos -= (float)(endTurn - startTurn); pos = (int)fpos;
+                    fpos -= endTurn - startTurn; pos = (int)fpos;
                     if (pos < 0 || pos >= fr) { fpos = (float)startTurn; pos = startTurn; }
                 }
                 else                  { v.active = false; break; }
@@ -777,11 +802,16 @@ static void Mix(short* out, int frames) {
             // la muestra siguiente para interpolar: en loop, pasado el final de la vuelta sigue el inicio
             int pos1 = pos + 1;
             if (pos1 >= endTurn) pos1 = v.loop ? startTurn : pos;
-            const float fr1 = fpos - (float)pos;
+            const float fr1 = (float)(fpos - pos);
             // ganancia = volumen * master * la RAMPA de salida (W3dSoundStopFade) * la ENVOLVENTE * el paneo. La rampa
             // y la envolvente avanzan POR MUESTRA: sin click aunque el buffer del backend sea grande. Sin rampa ni
             // envolvente pedidas, valen 1
             float gg = g * v.fadeGain;
+            if (fading) {
+                const long long sample = (long long)s_clock + i;
+                if (sample < v.clip.in.end) gg *= v.clip.in.Gain(sample);
+                if (v.clip.out.end && sample >= v.clip.out.start) gg *= 1.0f - v.clip.out.Gain(sample);
+            }
             if (v.envStage) {
                 if (v.envRelease && s_clock + (unsigned long long)i >= v.envRelease) { v.envStage = 4; v.envRelease = 0; }
                 switch (v.envStage) {
@@ -894,6 +924,7 @@ bool W3dAudioRecord(short* out, int frames) {
 
 bool W3dAudioInit(int) { return false; }
 void W3dAudioShutdown() {}
+void W3dSoundClipVolume(int, float, const W3dClipTiming&) {}
 W3dSound* W3dSoundLoad(const char*) { return 0; }
 W3dSound* W3dSoundLoadMemory(const void*, size_t) { return 0; }
 W3dSound* W3dSoundBeep(float, int, float) { return 0; }
@@ -907,7 +938,7 @@ void W3dSoundStopFadeAt(int, float, double) {}
 int  W3dSoundPlayAt(W3dSound*, float, bool, float, float, double) { return 0; }
 double W3dAudioClock() { return 0.0; }
 void W3dSoundStopAll() {}
-int  W3dSoundPlayEnv(W3dSound*, float, bool, float, float, double, const W3dEnvelope*, float) { return 0; }
+int  W3dSoundPlayEnv(W3dSound*, float, bool, float, float, double, const W3dEnvelope*, float, float) { return 0; }
 void W3dSoundRelease(int) {}
 void W3dSoundSetSend(int, float) {}
 void W3dAudioReverb(float, float, float) {}

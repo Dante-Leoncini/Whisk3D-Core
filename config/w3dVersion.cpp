@@ -1,5 +1,6 @@
 #include "w3dVersion.h"
 #include <cstdio>
+#include <string>
 
 // El header lo regenera el build (cmake/W3dGenVersion.cmake) en cada compilacion, para que la fecha
 // sea la del BUILD y no la de cuando se configuro cmake. Android y Symbian no lo usan: pasan
@@ -8,7 +9,23 @@
 #include "w3dVersionGen.h"
 #endif
 
+#ifdef __ANDROID__
+static std::string g_packageVersion;
+static std::string g_packageBuildVersion;
+
+void W3dSetPackageVersion(const char* name, int code) {
+    if (!name || !*name) return;
+    char suffix[32];
+    snprintf(suffix, sizeof(suffix), " (%d)", code);
+    g_packageVersion = name;
+    g_packageBuildVersion = g_packageVersion + suffix;
+}
+#endif
+
 const char* W3dVersion() {
+#ifdef __ANDROID__
+    if (!g_packageVersion.empty()) return g_packageVersion.c_str();
+#endif
 #ifdef W3D_VERSION
     return W3D_VERSION;
 #else
@@ -28,9 +45,10 @@ const char* W3dVersion() {
 }
 
 const char* W3dVersionBuild() {
-    static char show[32] = {0};
-    if (show[0]) return show;
-    const char* t = __TIME__;   // "HH:MM:SS" de cuando se compilo este archivo
-    snprintf(show, sizeof(show), "%s %c%c:%c%c", W3dVersion(), t[0], t[1], t[3], t[4]);
-    return show;
+#ifdef __ANDROID__
+    if (!g_packageBuildVersion.empty()) return g_packageBuildVersion.c_str();
+#endif
+    // __TIME__ es "HH:MM:SS". Mantener el sufijo completo de la versión.
+    static const std::string build = std::string(W3dVersion()) + " " + std::string(__TIME__, 5);
+    return build.c_str();
 }

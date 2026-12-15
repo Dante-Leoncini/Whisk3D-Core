@@ -545,8 +545,8 @@ void MaterialPBR(float, float, float, float, bool) {}   // (la luz fija de la 3D
 bool MaterialMaps(unsigned, unsigned, unsigned, unsigned, unsigned) { return false; }   // (sin shaders)
 void AmbientSH(const float*, const float*) {}
 bool ShadowsSupported() { return false; }   // (sin shaders: las sombras van por la CPU, RealTimeShadows.cpp)
-bool ShadowMapBegin(int, int) { return false; }
-void ShadowMapBox(int, int, int, int) {}
+int ShadowMapBegin(int, int) { return 0; }
+void ShadowMapBox(int, int, int, int, bool) {}
 void ShadowMapFinish() {}
 void ShadowReceptors(const float*) {}
 void ShadowReceive(int) {}

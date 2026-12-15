@@ -117,7 +117,7 @@ void VisZone::Tick() {
 //  el tick global (una vez por tick del juego; mismo contrato que las particulas)
 // ---------------------------------------------------------------------------
 void W3dVisZonesTick() {
-    if (!SceneCollection) return;
+    if (!SceneCollection || W3dLiveOfType((int)ObjectType::viszona).empty()) return;
     std::vector<Object*> st; st.push_back(SceneCollection);
     while (!st.empty()) {
         Object* o = st.back(); st.pop_back();

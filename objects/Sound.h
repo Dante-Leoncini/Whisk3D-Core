@@ -62,6 +62,7 @@ public:
 // el TICK de los sonidos del EDITOR (main loop): con el Play del timeline de una escena suenan donde va la linea de
 // tiempo; parado, callados. En modo Juego no hace nada (ahi va el tick del juego, por BindsJuego)
 void W3dSoundsTickEditor();
+bool W3dEditorAudioDrivesTimeline();
 // el tick del JUEGO (el Play del juego del editor y el juego compilado): lo engancha BindsGameSnapshotPointers
 void W3dSoundsTickGame();
 // calla todos (cerrar el proyecto, parar)
@@ -80,5 +81,6 @@ float W3dSoundFrameFromSec(float seg);
 unsigned int W3dSoundWave(const std::string& file);
 // el archivo cargado (compartido por todos los que lo usan; NULL = no se pudo)
 w3dEngine::W3dSound* W3dSoundLoad(const std::string& file);
+void W3dSoundInvalidate(const std::string& file);
 
 #endif

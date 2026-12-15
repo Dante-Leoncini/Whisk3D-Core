@@ -80,6 +80,12 @@ struct CurveSpline {
     CurveSpline() : type(W3dSplineBezier), cyclic(false), resolution(0) {}
 };
 
+struct CurvePathPoint {
+    Vector3 position;
+    Quaternion orientation; // marco local: X normal, Y binormal, Z tangente
+    float distance, radius;
+};
+
 class Curve : public Object {
     public:
         int vertexSize;   // (inicializados en el constructor: C++03)
@@ -223,6 +229,7 @@ class Curve : public Object {
         // (derivado de Tessellate) cada spline ocupa vertex[splineFirst[s] .. +splineCount[s]-1]
         std::vector<int> splineFirst, splineCount;
         std::vector<float> evalRadius, evalTilt;   // radio / giro por vertice teselado
+        static unsigned pathRevision; // cambios de recorrido, para invalidar dependientes en el editor
         unsigned tessVersion;   // sube con cada Tessellate (la geometria se rehace si cambio)
         // (lo que tenia la forma la ultima vez que se armo 'geom': si nada cambio no se rehace)
         float geomKey[6];
@@ -263,6 +270,9 @@ class Curve : public Object {
         float Length(int s = -1) const;
         // el punto a 'dist' metros del principio de la spline s, por LARGO de arco (velocidad pareja)
         bool EvaluateAtLength(float dist, Vector3* point, Vector3* tangent, int s = 0) const;
+        // Primera spline util (o la polilinea de nodos), con un marco de giro minimo y distancia acumulada.
+        // Una curva ciclica repite el primer punto al final, con su distancia de cierre.
+        bool DeformPath(bool finalRender, std::vector<CurvePathPoint>& path, bool& cyclic) const;
 };
 
 // DUPLICAR (Shift+D, ObjectMode.cpp): una curva nueva con los mismos nodos o splines, forma y material

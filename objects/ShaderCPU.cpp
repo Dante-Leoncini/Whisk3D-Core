@@ -4,6 +4,8 @@
 //  vertice no se busca nada por nombre) y la EVALUACION (recorre el arbol con valores de 1 a 4 numeros).
 // ============================================================================
 #include "ShaderCPU.h"
+#include "WrittenShader.h"
+#include <algorithm>
 #include <vector>
 #include <map>
 #include <string.h>
@@ -84,7 +86,7 @@ static bool Words(const std::string& src, std::vector<Tok>& out, std::string& er
 // ---------------------------------------------------------------------------
 enum {
     // expresiones
-    E_NUM, E_VAR, E_BIN, E_UN, E_ASIGN, E_TERN, E_CALL, E_FUNC, E_CONSTR, E_SWIZ, E_INDEX, E_INCDEC,
+    E_SAMPLE, E_NUM, E_VAR, E_BIN, E_UN, E_ASIGN, E_TERN, E_CALL, E_FUNC, E_CONSTR, E_SWIZ, E_INDEX, E_INCDEC,
     // sentencias
     S_BLOCK, S_EXPR, S_DECL, S_IF, S_FOR, S_RET, S_BREAK, S_CONT, S_NOTHING
 };
@@ -147,6 +149,7 @@ struct W3dVertCPU {
     std::vector<Node> nodes;
     std::vector<Function> funcs;
     std::vector<V> global;     // con su valor inicial (las constantes ya evaluadas)
+    bool fragment;
     int vertex;                // la funcion Vertice
 };
 
@@ -220,6 +223,10 @@ struct Compiler {
             if (!Wait(")")) return -1;
             const int size = SizeType(t.s);
             if (size > 0) { int n = New(E_CONSTR); N(n).size = size; N(n).args = args; return n; }
+            if (prog->fragment && (t.s == "w3d_Texture" || t.s == "w3d_Screen")) {
+                if (args.size() != 1) { Error("use w3d_Texture(uv)"); return -1; }
+                int n = New(E_SAMPLE); N(n).a = args[0]; return n;
+            }
             const int bi = FindBuiltin(t.s);
             if (bi >= 0) {
                 if ((int)args.size() < kBuiltins[bi].minArgs || (int)args.size() > kBuiltins[bi].maxArgs) { Error("'" + t.s + "' con otra cantidad de argumentos"); return -1; }
@@ -520,6 +527,13 @@ struct Executor {
     V ret;
     int depth;
     bool failed;
+    const unsigned char* pixels;
+    int width, height;
+    int budget;
+    Executor() : pixels(NULL), width(0), height(0), budget(8192) {}
+    static int Pixel(float uv, int extent) {
+        return !(uv > 0) ? 0 : uv >= 1 ? extent - 1 : (int)(uv * extent);
+    }
 
     V* Place(const Node& n) { return n.global ? &(*global)[(size_t)n.var] : &(*stack)[frame + (size_t)n.var]; }
     V Fit(const V& v, int size) {   // al tamanio del lugar (un escalar se repite)
@@ -672,6 +686,14 @@ struct Executor {
                 }
                 return r;
             }
+            case E_SAMPLE: {
+                V result = IsEmpty(4);
+                if (!pixels) { failed = true; return result; }
+                const V uv = Eval(n.a);
+                const unsigned char* p = pixels + 4 * ((size_t)Pixel(uv.c[1], height) * width + Pixel(uv.c[0], width));
+                for (int c = 0; c < 4; ++c) result.c[c] = p[c] / 255.0f;
+                return result;
+            }
             case E_FUNC: return Func(n.fn, n.args);
             case E_CALL: return Call(n);
             case S_BLOCK: {   // (la coma de un for)
@@ -706,13 +728,15 @@ struct Executor {
     }
     int Exec(int s) {
         if (s < 0) return X_STILL;
+        if (prog->fragment && --budget < 0) { failed = true; return X_RET; }
         const Node& n = prog->nodes[(size_t)s];
         switch (n.t) {
             case S_NOTHING: return X_STILL;
             case S_EXPR: Eval(n.a); return X_STILL;
             case S_DECL: {
-                V* l = n.global ? &(*global)[(size_t)n.var] : &(*stack)[frame + (size_t)n.var];
-                *l = n.a >= 0 ? Fit(Eval(n.a), n.size) : IsEmpty(n.size);
+                // A nested function may grow the stack. Resolve the destination after evaluating it.
+                const V value = n.a >= 0 ? Fit(Eval(n.a), n.size) : IsEmpty(n.size);
+                *Place(n) = value;
                 return X_STILL;
             }
             case S_BLOCK:
@@ -744,6 +768,7 @@ struct Executor {
 W3dVertCPU* W3dVertCPUCompile(const std::string& text, std::string& error) {
     error.clear();
     W3dVertCPU* prog = new W3dVertCPU();
+    prog->fragment = false;
     prog->vertex = -1;
     Compiler c;
     c.p = 0; c.prog = prog; c.fCurrent = 0;
@@ -790,6 +815,59 @@ bool W3dVertCPUApply(const W3dVertCPU* p, const W3dVertCPUEntries& e, const floa
         if (nor && norOut) {
             const V& rn = stack[(size_t)sNor];
             for (int k = 0; k < 3; k++) { float q = rn.c[k] * 127.0f; if (q > 127.0f) q = 127.0f; if (q < -127.0f) q = -127.0f; norOut[i * 3 + k] = (signed char)(q < 0 ? q - 0.5f : q + 0.5f); }
+        }
+    }
+    return true;
+}
+
+// The compositor already owns straight RGBA pixels. Reuse the vertex compiler
+// and VM so a clip can also run on a fixed-function graphics backend.
+W3dVertCPU* W3dFragmentCompile(const std::string& text, const std::vector<W3dShaderInput>& inputs, std::string& error) {
+    W3dVertCPU* p = new W3dVertCPU();
+    p->fragment = true;
+    Compiler c;
+    c.p = 0; c.prog = p; c.fCurrent = NULL;
+    for (size_t i = 0; i < 2 + inputs.size(); ++i) {
+        const std::string name = i == 0 ? "w3d_time" : i == 1 ? "w3d_uv" : inputs[i - 2].name;
+        const int size = i == 0 ? 1 : i == 1 ? 2 : inputs[i - 2].type == W3dShaderColor ? 4 : 1;
+        c.globalName[name] = (int)i;
+        c.globalSize.push_back(size);
+        p->global.push_back(IsEmpty(size));
+    }
+    if (!Words(text, c.tk, c.err) || !c.Program()) { error = c.err; delete p; return NULL; }
+    p->vertex = c.FindFunction("Fragment");
+    if (p->vertex < 0 || p->funcs[p->vertex].retSize != 4 || !p->funcs[p->vertex].paramSize.empty()) {
+        error = "Expected vec4 Fragment()"; delete p; return NULL;
+    }
+    std::vector<V> stack;
+    Executor x; x.prog = p; x.global = &p->global; x.stack = &stack;
+    x.frame = x.limit = 0; x.depth = 0; x.failed = false;
+    for (size_t i = 0; i < c.globalInic.size(); ++i) x.Exec(c.globalInic[i]);
+    if (x.failed) { error = "Invalid global initializer"; delete p; return NULL; }
+    return p;
+}
+
+bool W3dFragmentApply(const W3dVertCPU* p, float seconds, const std::vector<float>& values,
+                      const unsigned char* src, unsigned char* dst, int width, int height, float amount) {
+    if (!p || !p->fragment || !src || !dst || p->global.size() < 2 + values.size() / 4) return false;
+    const Function& f = p->funcs[p->vertex];
+    const size_t n = f.slotSize.size();
+    std::vector<V> stack(n + 64), base = p->global, globals = base;
+    base[0] = Scale(seconds);
+    for (size_t i = 0; i < values.size(); ++i) base[2 + i / 4].c[i % 4] = values[i];
+    Executor vm; vm.prog = p; vm.stack = &stack; vm.global = &globals;
+    vm.pixels = src; vm.width = width; vm.height = height; vm.depth = 0; vm.failed = false;
+    const float du = 1.0f / width, dv = 1.0f / height;
+    for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x, dst += 4, src += 4) {
+        std::copy(base.begin(), base.end(), globals.begin());
+        globals[1].c[0] = (x + 0.5f) * du;
+        globals[1].c[1] = (y + 0.5f) * dv;
+        for (size_t k = 0; k < n; ++k) stack[k] = IsEmpty(f.slotSize[k]);
+        vm.frame = 0; vm.limit = n; vm.budget = 8192; vm.ret = IsEmpty(4);
+        if (vm.Exec(f.body) != X_RET || vm.failed || vm.ret.n != 4) return false;
+        for (int c = 0; c < 4; ++c) {
+            const float v = src[c] + amount * (vm.ret.c[c] * 255 - src[c]);
+            dst[c] = !(v > 0) ? 0 : v >= 255 ? 255 : (unsigned char)(v + 0.5f);
         }
     }
     return true;

@@ -1,3 +1,4 @@
+#include "objects/W3dStrip.h"
 // ============================================================================
 //  MotionVectors.cpp - el pase de VECTORES DE MOVIMIENTO (GL, color por vertice) y el desenfoque por CPU.
 //  Ver MotionVectors.h (la codificacion, el uso).
@@ -51,7 +52,7 @@ static void ToWorld(Mesh* m, const MeshDrawing& d, std::vector<float>& out) {
 // las mallas que se ven (como el render: visible, renderizable, con todos sus padres visibles)
 static void Meshes(Object* o, std::vector<Mesh*>& out, bool root) {
     if (!o) return;
-    if (!root && (!o->visible || !o->renderable)) return;
+    if (!root && (!o->visible || !o->renderable || !W3dStripVisible(o))) return;
     if (o->getType() == ObjectType::mesh) out.push_back((Mesh*)o);
     for (size_t i = 0; i < o->Childrens.size(); i++) Meshes(o->Childrens[i], out, false);
 }
@@ -172,18 +173,18 @@ void W3dMotionBlur(const unsigned char* rgba, const unsigned char* vec, int w, i
                 out[i] = src[i]; out[i+1] = src[i+1]; out[i+2] = src[i+2]; out[i+3] = src[i+3];
                 continue;
             }
-            unsigned int s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+            unsigned int sums[4] = { 0, 0, 0, 0 };
+            unsigned int count = 0;
             for (int k = 0; k < samples; k++) {
-                // t = k / (muestras-1) - 0.5, en 16.16
-                const int t = (int)(((long long)k * 65536) / (samples - 1)) - 32768;
-                int sx = x + (int)(((long long)vx * t) >> 32), sy = y + (int)(((long long)vy * t) >> 32);
-                if (sx < 0) sx = 0; else if (sx >= w) sx = w - 1;
-                if (sy < 0) sy = 0; else if (sy >= h) sy = h - 1;
+                const int t = ((2 * k + 1) * 32768) / samples - 32768;
+                const int sx = x + (int)(((long long)vx * t + (1LL << 31)) >> 32);
+                const int sy = y + (int)(((long long)vy * t + (1LL << 31)) >> 32);
+                if (sx < 0 || sx >= w || sy < 0 || sy >= h) continue;
                 const unsigned char* p = src + ((size_t)sy * w + sx) * 4;
-                s0 += p[0]; s1 += p[1]; s2 += p[2]; s3 += p[3];
+                for (int c = 0; c < 4; ++c) sums[c] += p[c];
+                ++count;
             }
-            out[i] = (unsigned char)(s0 / samples); out[i+1] = (unsigned char)(s1 / samples);
-            out[i+2] = (unsigned char)(s2 / samples); out[i+3] = (unsigned char)(s3 / samples);
+            for (int c = 0; c < 4; ++c) out[i+c] = count ? (unsigned char)(sums[c] / count) : src[i+c];
         }
     }
 }

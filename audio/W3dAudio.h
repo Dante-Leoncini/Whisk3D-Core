@@ -96,7 +96,7 @@ struct W3dEnvelope {
 // Igual que W3dSoundPlayAt con una ENVOLVENTE (NULL = sin) y el ENVIO de la voz a la reverb (0..1: cuanto de su sonido
 // entra a la reverb global; lo directo no cambia). Devuelve el id de la voz o 0.
 int  W3dSoundPlayEnv(W3dSound* s, float volume, bool loop, float pitch, float pan, double inSeg,
-                     const W3dEnvelope* env, float sendReverb);
+                     const W3dEnvelope* env, float sendReverb, float sourceSeconds = 0.0f);
 // SOLTAR la nota de una voz: su envolvente pasa a la liberacion (una voz sin envolvente se corta con la rampa de ~5 ms)
 void W3dSoundRelease(int voice);
 void W3dSoundSetSend(int voice, float sendReverb);

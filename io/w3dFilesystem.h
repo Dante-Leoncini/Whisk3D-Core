@@ -95,12 +95,21 @@ namespace w3dFileSystem {
     std::string GetDefaultOutputDir();
 
     // true si existe un ARCHIVO en 'path' (para preguntar antes de sobrescribir render/export).
+    bool DiskEntryExists(const std::string& path);
+    bool DiskCreateDirectory(const std::string& path);
+    bool DiskEnsureDirectory(const std::string& path);
+    bool DiskRename(const std::string& from, const std::string& to);
+    bool DiskDuplicate(const std::string& from, const std::string& to);
+    bool DiskDelete(const std::string& path);
     bool FileExists(const std::string& path);
 
     // true si 'path' es una CARPETA existente. Lo usan los flujos de "elegir carpeta de
     // salida": el explorador puede devolver una carpeta (hay que pegarle nombre+extension)
     // o un archivo existente (se respeta tal cual, sobrescribir).
     bool IsDir(const std::string& path);
+
+    // Incluye unidades como C:/ y los volúmenes sdmc:/ y romfs:/ de la 3DS.
+    bool IsAbsolutePath(const std::string& path);
 
     // accesos rapidos del panel lateral (Home, Escritorio, Documentos, unidades)
     //esto lo voy a quitar y mover a Whisk3D editor... es que en realidad es algo del editor 3D. no hace falta un
@@ -120,4 +129,8 @@ namespace w3dFileSystem {
     // helpers de ruta (no tocan disco)
     std::string ParentPath(const std::string& path); // sube un nivel
     std::string JoinPath(const std::string& dir, const std::string& name);
+    std::string AbsoluteDiskPath(const std::string& path);
+    // A path relative to the base directory, or the original absolute path
+    // when the two locations have different volumes or network shares.
+    std::string RelativeDiskPath(const std::string& path, const std::string& base);
 }

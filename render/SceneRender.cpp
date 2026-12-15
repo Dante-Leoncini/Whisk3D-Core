@@ -771,11 +771,11 @@ static void RealTimeProbes() {
 // ---------------------------------------------------------------------------
 //  EL PASE
 // ---------------------------------------------------------------------------
-void W3dScene3DBackgroundFile() {
-    gSkyInPass = w3dRenderLights;
+void W3dScene3DBackgroundFile(bool drawBackground) {
+    gSkyInPass = drawBackground && w3dRenderLights;
     gInPass = true;
     EnvironmentPass();               // el fondo 360 para los reflejos y la luz por pixel
-    if (w3dRenderLights) DrawSky();  // el CIELO: antes que todo, detras de todo (sin esto el render salia negro)
+    if (gSkyInPass) DrawSky();  // el CIELO: antes que todo, detras de todo (sin esto el render salia negro)
 }
 void W3dScene3DBackgroundFileEnd() {
     gSkyInPass = false;

@@ -1,5 +1,8 @@
 #include "Objects.h"
 #include "objects/W3dViewportGeometry.h"
+#include "objects/W3dStrip.h"
+#include "objects/W3dVideoModifiers.h"
+#include "io/JsonW3d.h"
 #include "animation/W3dAnimSet.h"   // ~Object suelta la biblioteca de clips de jerarquia
 #include "script/W3dScript.h" // W3dScriptData completo (el destructor lo libera)
 #include "physics/W3dRigid.h" // W3dRigidDef completo (idem) + W3dRigidForget
@@ -13,6 +16,195 @@
 #include "animation/SkeletalAnimation.h" // Child Of: EvaluatePoseSkeleton (pose al frame actual)
 #include "animation/Animation.h"         // CurrentFrame
 #include <stdio.h>                        // printf: la traza del harness (g_traceGLSec)
+#include <map>
+#include <cmath>
+
+typedef std::map<const Object*, W3dStrip> StripMap;
+typedef std::map<const Object*, W3dVideoModifierStack> VideoModifierMap;
+bool (*W3dVideoFrameForEditor)(Video2D*, unsigned&, int&, int&) = NULL;
+
+static VideoModifierMap& VideoModifiers() {
+    static VideoModifierMap* modifiers = new VideoModifierMap();
+    return *modifiers;
+}
+
+const W3dVideoModifierStack& W3dVideoModifiers(const Object* object) {
+    static const W3dVideoModifierStack empty;
+    VideoModifierMap::const_iterator found = VideoModifiers().find(object);
+    return found == VideoModifiers().end() ? empty : found->second;
+}
+
+void W3dSetVideoModifiers(Object* object, const W3dVideoModifierStack& stack) {
+    if (!W3dStripIsImagePlane(object)) return;
+    if (stack.empty()) VideoModifiers().erase(object);
+    else VideoModifiers()[object] = stack;
+}
+
+#include "VideoEffects.inl"
+
+void W3dVideoEffectLimits(int type, float& minimum, float& maximum) {
+    minimum = type == VideoExposure ? -4.0f : 0.0f;
+    maximum = type == VideoBloom ? 10.0f : type == VideoExposure || type == VideoContrast || type == VideoSaturation ? 4.0f : 1.0f;
+}
+
+void W3dReadVideoModifiers(Object* object, JVal* values) {
+    if (!values) return;
+    W3dVideoModifierStack stack;
+    for (size_t i = 0; i < values->list.size() && stack.size() < 32; ++i) {
+        JVal* value = values->list[i];
+        if (value->type != 4) continue;
+        const int type = JI(value, "type", -1);
+        if (type < 0 || type >= VideoEffectCount) continue;
+        W3dVideoModifier effect(type);
+        float minimum, maximum;
+        W3dVideoEffectLimits(type, minimum, maximum);
+        effect.amount = (std::max)(minimum, (std::min)(maximum, JF(value, "amount", effect.amount)));
+        effect.enabled = JB(value, "enabled", true);
+        if (type == VideoMask) {
+            effect.maskPath = JS(value, "maskPath", "");
+            effect.maskCanvas = JB(value, "maskCanvas", false);
+            effect.maskX = (std::max)(-10.0f, (std::min)(10.0f, JF(value, "maskX", 0.0f)));
+            effect.maskY = (std::max)(-10.0f, (std::min)(10.0f, JF(value, "maskY", 0.0f)));
+            effect.maskRotation = (std::max)(-360.0f, (std::min)(360.0f, JF(value, "maskRotation", 0.0f)));
+            effect.maskScaleX = (std::max)(0.01f, (std::min)(20.0f, JF(value, "maskScaleX", 1.0f)));
+            effect.maskScaleY = (std::max)(0.01f, (std::min)(20.0f, JF(value, "maskScaleY", 1.0f)));
+        }
+        effect.id = JI(value, "id", 0);
+        if (effect.id <= 0 || effect.id > 250000) effect.id = 1;
+        for (size_t k = 0; k < stack.size();) {
+            if (stack[k].id == effect.id) { ++effect.id; k = 0; }
+            else ++k;
+        }
+        effect.option = JB(value, "option", effect.option);
+        if (type == VideoShader) {
+            std::string error;
+            if (!effect.SetShader(JS(value, "shader", ""), error)) {
+                w3dLogfE("[video shader] %s", error.c_str());
+                effect.enabled = false;
+            } else if (!effect.shader.empty()) {
+                effect.shaderName = JS(value, "shaderName", "");
+            }
+        }
+        JVal* numbers = JChild(value, "parameters", 5);
+        if (numbers && type >= VideoChroma) for (int k = 1; k < MediaEnabled; ++k)
+            if (effect.Number(k)) effect.Set(k, JRowNum(numbers, k - 1, effect.Get(k)));
+        if (type == VideoCurve || type == VideoRamp) {
+            effect.mapping.interpolation = (std::max)(0, (std::min)((int)TextureInterpolationCount - 1, JI(value, "interpolation", effect.mapping.interpolation)));
+            W3dReadColorPoints(JChild(value, "points", 5), effect.mapping, type == VideoCurve);
+        }
+        stack.push_back(effect);
+    }
+    W3dSetVideoModifiers(object, stack);
+}
+
+bool (*W3dStripReadAudio)(const std::string&, std::vector<unsigned char>&) = NULL;
+static StripMap& StripSettings() {
+    static StripMap* strips = new StripMap();
+    return *strips;
+}
+
+const W3dStrip* W3dStripOf(const Object* object) {
+    StripMap::const_iterator found = StripSettings().find(object);
+    return found == StripSettings().end() ? NULL : &found->second;
+}
+
+void W3dSetStrip(Object* object, const W3dStrip* strip) {
+    if (!object) return;
+    if (strip) StripSettings()[object] = *strip;
+    else StripSettings().erase(object);
+}
+
+bool W3dStripAny() { return !StripSettings().empty(); }
+
+void W3dReadStrip(Object* object, JVal* value) {
+    if (!value) return;
+    W3dStrip strip;
+    strip.start = (std::max)(-10000000, (std::min)(10000000, JI(value, "start", 1)));
+    strip.end = (std::max)(strip.start + 1, (std::min)(10000001, JI(value, "end", strip.start + 1)));
+    strip.source = (std::max)(0, (std::min)(10000000, JI(value, "source", 0)));
+    strip.animationOffset = (std::max)(-10000000, (std::min)(10000000, JI(value, "animationOffset", 0)));
+    strip.channel = (std::max)(1, (std::min)(128, JI(value, "channel", 1)));
+    strip.fadeIn = (std::max)(0, JI(value, "fadeIn", 0));
+    strip.fade = (std::max)(0.05f, (std::min)(0.95f, JF(value, "fade", 0.5f)));
+    strip.outlinerOrder = JB(value, "outlinerOrder", !W3dStripIsImagePlane(object));
+    strip.detachedAudio = JB(value, "detachedAudio", false);
+    strip.muted = JB(value, "muted", false);
+    strip.adjustment = object->getType() == ObjectType::image2d && JB(value, "adjustment", false);
+    strip.hidden = JB(value, "hidden", false);
+    strip.movieAudio = JB(value, "movieAudio", false);
+    W3dSetStrip(object, &strip);
+}
+
+std::string W3dStripJson(const W3dStrip& strip) {
+    char frames[160];
+    snprintf(frames, sizeof frames,
+             "{\"start\": %d, \"end\": %d, \"source\": %d, \"animationOffset\": %d, \"channel\": %d",
+             strip.start, strip.end, strip.source, strip.animationOffset, strip.channel);
+    std::string json = frames;
+    if (strip.fadeIn) {
+        snprintf(frames, sizeof frames, ", \"fadeIn\": %d", strip.fadeIn);
+        json += frames;
+    }
+    json += ", \"fade\": " + JsonNumText(strip.fade);
+    if (strip.muted) json += ", \"muted\": true";
+    if (strip.adjustment) json += ", \"adjustment\": true";
+    if (strip.hidden) json += ", \"hidden\": true";
+    json += strip.outlinerOrder ? ", \"outlinerOrder\": true" : ", \"outlinerOrder\": false";
+    json += strip.detachedAudio ? ", \"detachedAudio\": true" : ", \"detachedAudio\": false";
+    if (strip.movieAudio) json += ", \"movieAudio\": true";
+    return json + "}";
+}
+
+bool W3dStripIsImagePlane(const Object* object) {
+    if (!object) return false;
+    const ObjectType type = const_cast<Object*>(object)->getType();
+    return type == ObjectType::image2d || type == ObjectType::video2d;
+}
+
+void W3dCollectStrips(Object* root, std::vector<W3dStripRow>& strips) {
+    if (!root || !W3dStripAny()) return;
+    const W3dStrip* strip = W3dStripOf(root);
+    if (strip) strips.push_back(W3dStripRow(root, *strip));
+    for (size_t i = 0; i < root->Childrens.size(); ++i) W3dCollectStrips(root->Childrens[i], strips);
+}
+
+bool W3dStripVisible(const Object* object) {
+    if (AnimIsGame || !W3dStripAny()) return true;
+    const W3dStrip* strip = W3dStripOf(object);
+    return !strip || (!strip->hidden && strip->Contains((float)CurrentFrame));
+}
+
+bool W3dStripVisibleBranch(const Object* object) {
+    if (!W3dStripAny()) return true;
+    for (const Object* ancestor = object; ancestor; ancestor = ancestor->Parent)
+        if (!W3dStripVisible(ancestor)) return false;
+    return true;
+}
+
+bool W3dStripCanOverlap(const Object* a, const Object* b) {
+    const ObjectType left = const_cast<Object*>(a)->getType();
+    const ObjectType right = const_cast<Object*>(b)->getType();
+    return (left == ObjectType::video2d && right == ObjectType::video2d) ||
+           (left == ObjectType::sound && right == ObjectType::sound);
+}
+
+float W3dStripFade(const W3dStrip& outgoing, const W3dStrip& incoming, float frame) {
+    if (!W3dStripCrossfade(outgoing, incoming)) return 1.0f;
+    float t = (frame - incoming.start) / (float)(outgoing.end - incoming.start);
+    if (t <= 0.0f) return 0.0f;
+    if (t >= 1.0f) return 1.0f;
+    const float center = incoming.fade;
+    return t < center ? 0.5f * t / center : 0.5f + 0.5f * (t - center) / (1.0f - center);
+}
+
+int W3dStripAnimationFrame(const Object* object, int frame) {
+    if (!W3dStripAny() || AnimIsGame) return frame;
+    for (const Object* owner = object; owner; owner = owner->Parent) {
+        const W3dStrip* strip = W3dStripOf(owner);
+        if (strip && strip->animationOffset) return frame - strip->animationOffset;
+    }
+    return frame;
+}
 
 // RAIZ de la escena. La DEFINE el Core (antes solo la declaraba y la definia el editor, asi que
 // nadie podia enlazar contra el motor sin traerse el editor entero). El editor la llena con su
@@ -581,6 +773,8 @@ static void UnlinkFromTree(Object* node, Object* deleted){
 }
 
 Object::~Object() {
+    if (!VideoModifiers().empty()) VideoModifiers().erase(this);
+    if (W3dStripAny()) StripSettings().erase(this);
     ObjectDies(this);                       // deja de ser un objeto VIVO (ver W3dObjectLive)
     delete scriptData; scriptData = NULL;   // datos del script lua (si tenia)
     W3dRigidForget(this);                   // su cuerpo rigido runtime (si tenia)
@@ -2023,7 +2217,7 @@ static bool ChildrenDraw(Object* o) {
 
 // Funcion recursiva para renderizar un objeto y sus hijos
 void Object::Render(){
-    if (!visible) return;
+    if (!visible || !W3dStripVisible(this)) return;
 #ifndef W3D_SYMBIAN
     if (w3dEngine::g_traceGLSec) printf("      [glsec] -- %s\n", name.c_str());   // (harness) la traza en orden: de quien es cada llamada
 #endif
@@ -2084,6 +2278,22 @@ void Object::Render(){
 
 // default del traversal: TODOS los hijos, en su orden del arbol
 void Object::RenderChildren(){
+    if (W3dStripAny()) {
+        std::vector<W3dStripRow> inChannelOrder;
+        for (size_t c = 0; c < Childrens.size(); ++c) {
+            Object* child = Childrens[c];
+            const W3dStrip* strip = W3dStripOf(child);
+            if (strip && !strip->outlinerOrder && !W3dStripIsImagePlane(child)) {
+                if (W3dStripVisible(child)) inChannelOrder.push_back(W3dStripRow(child, *strip));
+            } else child->Render();
+        }
+        struct Compare {
+            bool operator()(const W3dStripRow& a, const W3dStripRow& b) const { return a.strip.channel < b.strip.channel; }
+        };
+        std::stable_sort(inChannelOrder.begin(), inChannelOrder.end(), Compare());
+        for (size_t c = 0; c < inChannelOrder.size(); ++c) inChannelOrder[c].object->Render();
+        return;
+    }
     for (size_t c = 0; c < Childrens.size(); c++) {
         Childrens[c]->Render();
     }

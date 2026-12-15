@@ -85,8 +85,8 @@ struct W3dBackendTable {
     bool (*MaterialMaps)(unsigned normal, unsigned roughness, unsigned metallic, unsigned alpha, unsigned emission);
     void (*AmbientSH)(const float* sh27, const float* eyeToWorld9);
     bool (*ShadowsSupported)();
-    bool (*ShadowMapBegin)(int w, int h);
-    void (*ShadowMapBox)(int x, int y, int w, int h);
+    int (*ShadowMapBegin)(int w, int h);
+    void (*ShadowMapBox)(int x, int y, int w, int h, bool clear);
     void (*ShadowMapFinish)();
     void (*ShadowReceptors)(const float* data);
     void (*ShadowReceive)(int mode);

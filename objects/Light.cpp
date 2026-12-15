@@ -1,3 +1,4 @@
+#include "objects/W3dStrip.h"
 #include "Light.h"
 #include <math.h>   // sqrtf: el alcance
 #ifdef W3D_MULTIBACKEND
@@ -134,7 +135,7 @@ static void AreaScale(Light* l, float& sx, float& sy) {
 bool g_lightsPrePass = false;         // true = este pase ya encendio las luces (el recorrido no las toca)
 static bool gApplyingPrePass = false;
 static void W3dLightsPrePassRec(Object* o){
-    if (!o || !o->visible) return;
+    if (!o || !o->visible || !W3dStripVisible(o)) return;
     if (o->getType() == ObjectType::light && ((Light*)o)->ignoreOrder){   // las "en orden" van en el recorrido
         Matrix4 W; o->GetWorldMatrix(W);
         w3dEngine::PushMatrix();

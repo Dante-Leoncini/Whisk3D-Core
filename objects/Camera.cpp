@@ -12,59 +12,11 @@
 #endif
 #include "base/W3dNoNearFar.h"   // (Windows: windows.h define near/far como macros vacias)
 
-// Geometría de la cámara
-GLfloat CameraVertices[CameraVertexSize] = {    
-    0, 0, 0, // origen
-    0.35f*2,  0.144f*2,  0.192f*2,
-    0.35f*2, -0.144f*2,  0.192f*2,
-    0.35f*2, -0.144f*2, -0.192f*2,
-    0.35f*2,  0.144f*2, -0.192f*2,
-    0.35f*2,  0.17f*2,  0.128f*2,
-    0.35f*2,  0.17f*2, -0.128f*2,
-    0.35f*2,  0.31f*2,  0,
-};
-
-const MeshIndex CameraFaceActive[3] = {5, 6, 7};
-
-// RESPONSIVE: reescribe CameraVertices para que el rectangulo del "film" y el triangulito de arriba sigan el
-// ASPECTO del render (ancho/alto). Se FIJA la ALTURA y se escala el ANCHO (z) por el aspecto: 1:1 = cuadrada,
-// 4:3 = 4:3, 16:9 = ancha, etc. Barato -> se llama por frame antes de dibujar el gizmo. Devuelve true si cambio.
-static float gCamGeomAspect = -1.0f; // ultimo aspecto con el que se armo la geometria
-bool UpdateGeometryCamera() {
-    float aspect = g_renderAspect;
-    if (aspect < 0.05f) aspect = 0.05f; if (aspect > 20.0f) aspect = 20.0f;
-    if (aspect == gCamGeomAspect) return false; // sin cambios
-    gCamGeomAspect = aspect;
-    const float x = 0.7f;      // profundidad del film (0.35*2, como el original)
-    const float H = 0.288f;    // MEDIA-altura fija del rectangulo (0.144*2)
-    float Wd = H * aspect;     // MEDIA-ancho segun el aspecto (4:3 -> 0.384, = original)
-    float Zt = Wd * (0.256f / 0.384f); // el triangulito escala con el ancho (misma proporcion que el original)
-    GLfloat v[CameraVertexSize] = {
-        0, 0, 0,          // origen (apex del frustum)
-        x,  H,  Wd,       // 1  esquinas del rectangulo (film)
-        x, -H,  Wd,       // 2
-        x, -H, -Wd,       // 3
-        x,  H, -Wd,       // 4
-        x, 0.34f,  Zt,    // 5  triangulito de arriba (camara activa): base
-        x, 0.34f, -Zt,    // 6
-        x, 0.62f, 0,      // 7  apice del triangulito
-    };
-    for (int i = 0; i < CameraVertexSize; i++) CameraVertices[i] = v[i];
-    return true;
-}
-
+const MeshIndex CameraFaceActive[3] = {8, 9, 10};
 const GLushort CameraEdges[CameraEdgesSize] = {
-    0, 1,
-    0, 2,
-    0, 3,
-    0, 4,
-    1, 2,
-    2, 3,
-    3, 4,
-    4, 1,
-    5, 6,
-    6, 7,
-    7, 5,
+    0, 4, 1, 5, 2, 6, 3, 7,
+    4, 5, 5, 6, 6, 7, 7, 4,
+    8, 9, 9, 10, 10, 8,
 };
 
 Camera* CameraActive = NULL;
@@ -97,6 +49,12 @@ Vector3 CameraRotLooking(const Vector3& from, const Vector3& towards) {
     const float pitch = asinf(d.y < -1.0f ? -1.0f : d.y > 1.0f ? 1.0f : d.y) * aDegrees;
     const float yaw = atan2f(-d.x, -d.z) * aDegrees;
     return Vector3(pitch, yaw, 0.0f);
+}
+
+CameraComposition::CameraComposition() {
+    for (int i = 0; i < Count; ++i) enabled[i] = false;
+    color[0] = color[1] = color[2] = 1.0f;
+    color[3] = 0.75f;
 }
 
 Camera::Camera(Object* parent, Vector3 pos, Vector3 Rot)
@@ -380,6 +338,41 @@ bool Camera::DrawsSomething() { return g_showCamera; }
 
 // EL FOCO (profundidad de campo prendida): una linea por la mirada hasta la distancia enfocada y una cruz ahi. En el
 // espacio de la camara (mira a su -Z local); va antes del giro del gizmo
+void Camera::GuideVertices(GLfloat (&vertices)[CameraVertexSize], float orthoDistance) const {
+    const int width = (std::max)(1, (int)(g_render.w + 0.5f));
+    const int height = (std::max)(1, (int)(g_render.h + 0.5f));
+    const float depth = 0.7f;
+    const float slope = tanf(fov * 3.14159265f / 360.0f);
+    const float halfHeight = orthographic ? (std::max)(0.001f, orthoDistance * slope) : depth * slope;
+    const float halfWidth = halfHeight * (float)width / (float)height;
+    const float frontH = orthographic ? halfHeight : 0.0f;
+    const float frontW = orthographic ? halfWidth : 0.0f;
+    const float marker = (std::min)(halfHeight, depth * 0.5f);
+    const Vector3 points[] = {
+        Vector3(-frontW, frontH, 0), Vector3(frontW, frontH, 0),
+        Vector3(frontW, -frontH, 0), Vector3(-frontW, -frontH, 0),
+        Vector3(-halfWidth, halfHeight, -depth), Vector3(halfWidth, halfHeight, -depth),
+        Vector3(halfWidth, -halfHeight, -depth), Vector3(-halfWidth, -halfHeight, -depth),
+        Vector3(-marker, halfHeight + marker * 0.2f, -depth),
+        Vector3(marker, halfHeight + marker * 0.2f, -depth),
+        Vector3(0, halfHeight + marker * 1.2f, -depth)
+    };
+    // El render usa la pose de cámara sin escala. El gizmo y el pick ya reciben su matriz de objeto.
+    Matrix4 world, inverse;
+    GetWorldMatrix(world);
+    const bool valid = Matrix4::InvertAffine(world, inverse);
+    const Quaternion rotation = WorldView().rot;
+    for (int i = 0; i < CameraVertexSize / 3; ++i) {
+        const Vector3 p = valid ? CameraTransformAxis(inverse, rotation * points[i]) : points[i];
+        vertices[i * 3] = p.x;
+        vertices[i * 3 + 1] = p.y;
+        vertices[i * 3 + 2] = p.z;
+    }
+}
+
+// Distancia ortográfica usada por la proyección del editor al dibujar sus guías.
+float w3dCameraGuideOrthoDistance = 10.0f;
+
 static void DrawFocus(Camera* c) {
     if (!c->dof) return;
     const float d = c->DistanceFocus();
@@ -399,30 +392,16 @@ void Camera::RenderObject() {
     // MISMO gate que PC: sin overlays (render a PNG / limpieza de pantalla) o mirando DESDE la camara
     // -> no dibujar el gizmo. Antes Symbian lo dibujaba SIEMPRE (se veia en el render del N95).
     if (!showOverlayGlobal || ViewFromCameraActiveGlobal) return;
-    bool geomChange = UpdateGeometryCamera(); // geometria responsive al aspecto del render
+    GLfloat vertices[CameraVertexSize];
+    GuideVertices(vertices, w3dCameraGuideOrthoDistance);
     DrawFocus(this);
-    // gizmo de PC (piramide de lineas + triangulo si es la activa) pero con
-    // drawArrays: vertices expandidos una sola vez desde CameraEdges (re-expande si cambio el aspecto)
-    static GLfloat lineV[CameraEdgesSize * 3];
-    static GLfloat faceV[9];
-    static bool built = false;
-    if (!built || geomChange) {
-        for (int i = 0; i < CameraEdgesSize; i++) {
-            int vi = CameraEdges[i];
-            lineV[i*3+0] = CameraVertices[vi*3+0];
-            lineV[i*3+1] = CameraVertices[vi*3+1];
-            lineV[i*3+2] = CameraVertices[vi*3+2];
-        }
-        for (int i = 0; i < 3; i++) {
-            int vi = CameraFaceActive[i];
-            faceV[i*3+0] = CameraVertices[vi*3+0];
-            faceV[i*3+1] = CameraVertices[vi*3+1];
-            faceV[i*3+2] = CameraVertices[vi*3+2];
-        }
-        built = true;
-    }
+    GLfloat lineV[CameraEdgesSize * 3];
+    GLfloat faceV[9];
+    for (int i = 0; i < CameraEdgesSize * 3; ++i)
+        lineV[i] = vertices[CameraEdges[i / 3] * 3 + i % 3];
+    for (int i = 0; i < 9; ++i)
+        faceV[i] = vertices[CameraFaceActive[i / 3] * 3 + i % 3];
     w3dEngine::PushMatrix();
-    w3dEngine::Rotatef(90.0f, 0, 1, 0);
     const float* c;
     if (ActiveObj == this && select) c = gRenderColors[RC_selActive];
     else if (select)                 c = gRenderColors[RC_gizmoDark];
@@ -449,11 +428,11 @@ void Camera::RenderObject() {
     return;
 #else
     if (!showOverlayGlobal || ViewFromCameraActiveGlobal) return;
-    UpdateGeometryCamera(); // geometria responsive al aspecto del render (usa CameraVertices directo)
+    GLfloat vertices[CameraVertexSize];
+    GuideVertices(vertices, w3dCameraGuideOrthoDistance);
     DrawFocus(this);
 
     w3dEngine::PushMatrix();
-    w3dEngine::Rotatef(90.0f, 0, 1, 0);
 
     if (ActiveObj == this && select){
         w3dEngine::Color4fv(gRenderColors[RC_selActive]);
@@ -475,7 +454,7 @@ void Camera::RenderObject() {
     w3dEngine::DisableArray(w3dEngine::ColorArray);
     w3dEngine::DepthMask(true);
 
-    w3dEngine::VertexPointer3f(0, CameraVertices);
+    w3dEngine::VertexPointer3f(0, vertices);
     w3dEngine::DrawLinesIndexed(CameraEdgesSize, CameraEdges);
 
     if (CameraActive == this){		

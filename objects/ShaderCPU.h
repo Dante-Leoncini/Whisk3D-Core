@@ -31,4 +31,9 @@ struct W3dVertCPUEntries {
 bool W3dVertCPUApply(const W3dVertCPU* p, const W3dVertCPUEntries& e, const float* pos, const signed char* nor, int n,
                        float* posOut, signed char* norOut);
 
+#include <vector>
+struct W3dShaderInput;
+W3dVertCPU* W3dFragmentCompile(const std::string& text, const std::vector<W3dShaderInput>& inputs, std::string& error);
+bool W3dFragmentApply(const W3dVertCPU* program, float seconds, const std::vector<float>& values,
+                      const unsigned char* src, unsigned char* dst, int width, int height, float amount);
 #endif

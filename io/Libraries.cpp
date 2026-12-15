@@ -62,9 +62,6 @@ int W3dLibsFind(const std::string& name) {
     return -1;
 }
 
-static bool IsAbsolute(const std::string& r) {
-    return !r.empty() && (r[0] == '/' || r[0] == '\\' || (r.size() > 1 && r[1] == ':'));
-}
 static void Segments(const std::string& r, std::vector<std::string>& out);   // (mas abajo)
 // una ruta de disco COMPARABLE: separadores '/', sin "." ni ".." (dos rutas al mismo archivo dan lo mismo)
 static std::string Normalize(const std::string& r) {
@@ -80,15 +77,11 @@ static std::string Normalize(const std::string& r) {
     return n;
 }
 // la carpeta de un archivo ("" si no tiene)
-static std::string FolderOf(const std::string& r) {
-    const size_t b = r.find_last_of("/\\");
-    return (b == std::string::npos) ? std::string() : r.substr(0, b);
-}
 // "ext:..." -> la ruta de disco, contra la carpeta del .w3d abierto
 // (normalizada: sin "." ni "..", asi el "ext:" que se recalcula al guardar en otra carpeta sale limpio)
 static std::string ResolveJson(const std::string& j) {
     std::string r = (j.compare(0, 4, "ext:") == 0) ? j.substr(4) : j;
-    if (!IsAbsolute(r) && !g_w3dDirProject.empty()) return w3dFileSystem::JoinPath(g_w3dDirProject, r);
+    if (!w3dFileSystem::IsAbsolutePath(r) && !g_w3dDirProject.empty()) return w3dFileSystem::JoinPath(g_w3dDirProject, r);
     return r;
 }
 std::string W3dLibsDiskPath(int i) {
@@ -113,13 +106,14 @@ std::string W3dLibsPathForJson(const std::string& diskPath) {
     if (W3dPathUnderFolder(diskPath, g_w3dDirProject, rel)) return "ext:" + rel;
     // al lado o cerca (una carpeta hermana, "../personajes.w3d"): relativa con "..", asi el nivel y su libreria
     // se mudan juntos. Si no comparten nada mas que la raiz (otra unidad, otro arbol), absoluta
-    if (IsAbsolute(diskPath) && IsAbsolute(g_w3dDirProject) && diskPath[0] == g_w3dDirProject[0]) {
+    if (w3dFileSystem::IsAbsolutePath(diskPath) && w3dFileSystem::IsAbsolutePath(g_w3dDirProject) &&
+        diskPath[0] == g_w3dDirProject[0]) {
         std::vector<std::string> a, b;
         Segments(g_w3dDirProject, a);
         Segments(diskPath, b);
         size_t k = 0;
         while (k < a.size() && k + 1 < b.size() && a[k] == b[k]) k++;
-        if (k >= 1 && !(a.size() > 0 && a[0].size() == 2 && a[0][1] == ':' && k == 1)) {
+        if (k >= 1 && !(k == 1 && !a[0].empty() && a[0][a[0].size() - 1] == ':')) {
             std::string r;
             for (size_t i = k; i < a.size(); i++) r += "../";
             for (size_t i = k; i < b.size(); i++) { r += b[i]; if (i + 1 < b.size()) r += '/'; }
@@ -309,7 +303,7 @@ static void ReadSub(MountedLib& L, JVal* root) {
     L.sub.clear();
     JVal* l = JChild(root, "libs", 5);
     if (!l) return;
-    const std::string dir = FolderOf(L.path);
+    const std::string dir = w3dFileSystem::ParentPath(L.path);
     for (size_t i = 0; i < l->list.size(); i++) {
         W3dLibRow f;
         if (!JsonRow(l->list[i], f)) continue;
@@ -318,7 +312,7 @@ static void ReadSub(MountedLib& L, JVal* root) {
         if (rep) continue;
         if (gMountFromDisk && !L.path.empty()) {
             const std::string x = (f.jsonPath.compare(0, 4, "ext:") == 0) ? f.jsonPath.substr(4) : f.jsonPath;
-            f.diskPath = Normalize(IsAbsolute(x) ? x : (dir.empty() ? x : dir + "/" + x));
+            f.diskPath = Normalize(w3dFileSystem::IsAbsolutePath(x) ? x : w3dFileSystem::JoinPath(dir, x));
         }
         L.sub.push_back(f);
     }
@@ -451,8 +445,8 @@ std::string W3dLibsExternalEntry(const std::string& rel) {
 }
 
 std::string W3dLibsLoosePath(const std::string& lib, const std::string& rel) {
-    if (!gMountFromDisk || lib.empty() || rel.empty() || IsAbsolute(rel)) return std::string();
-    const std::string dir = FolderOf(W3dLibsDiskPathOf(lib));
+    if (!gMountFromDisk || lib.empty() || rel.empty() || w3dFileSystem::IsAbsolutePath(rel)) return std::string();
+    const std::string dir = w3dFileSystem::ParentPath(W3dLibsDiskPathOf(lib));
     if (dir.empty()) return std::string();
     const std::string r = Normalize(dir + "/" + rel);
     // (nunca afuera de su carpeta: lo que un script nombra de al lado de su libreria, no del disco entero)

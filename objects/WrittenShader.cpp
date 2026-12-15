@@ -3,6 +3,7 @@
 //  (objects/WrittenShader.h). Lo que se le agrega adelante a cada seccion lo pone el backend (graphics/w3dGraphics.h)
 // ============================================================================
 #include "WrittenShader.h"
+#include "render/ScreenShaderFrame.h"
 #include "Materials.h"
 #include "w3dGraphics.h"
 #include "w3dFilesystem.h"
@@ -59,6 +60,8 @@ bool W3dShaderValuesEqual(const W3dShaderValues& a, const W3dShaderValues& b) {
         ++x; ++y;
     }
 }
+W3dScreenShaderFrame g_w3dScreenShaderFrame = {{0.0f, 0.0f, 1.0f, 1.0f}, 1.0f};
+
 float W3dShaderClock() {
     if (g_shaderTimeTimeLine) return (float)CurrentFrame / (float)(AnimFPS > 0 ? AnimFPS : 30);
 #ifdef _WIN32

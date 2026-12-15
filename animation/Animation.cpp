@@ -1168,9 +1168,14 @@ void W3dAnimSceneSet(float frame) {
 // ---- SHAPE KEYS animadas: canal AnimShape, componente = indice de la forma ----
 void (*g_animStepHook)(Object* routine, int component, float value) = 0;
 void (*g_animSoundHook)(Object* sound, int component, float value) = 0;
+void (*g_animElement2DHook)(Object*, int component, float value) = 0;
 void (*g_animBackgroundHook)(int property, int component, float value) = 0;
 void W3dApplyShapes(Object* o, std::vector<AnimProperty>& props, int frame) {
     if (!o) return;
+    if (g_animElement2DHook)
+        for (size_t i = 0; i < props.size(); ++i)
+            if (props[i].Property == AnimElement2D && !props[i].keyframes.empty())
+                g_animElement2DHook(o, props[i].component, props[i].Eval(frame, 0.0f));
     // el FONDO del render (color, rotacion de la textura 360, que fondo): sus curvas viven en la coleccion de la escena
     if (g_animBackgroundHook)
         for (size_t p = 0; p < props.size(); p++) {
@@ -1267,6 +1272,7 @@ static float* MatChannelPtr(Material* m, int prop, int comp) {
         case AnimMatTransmission: return one ? &m->transmission : NULL;
         // (la capa que no esta -una dormida que todavia no desperto, una que se borro- no se toca)
         case AnimMatLayerForce:   return (comp >= 0 && comp < (int)m->layers.size()) ? &m->layers[(size_t)comp].force : NULL;
+        case AnimMatTextureOffset: return (comp == AnimX || comp == AnimY) ? &m->textureOffset[comp] : NULL;
         case AnimMatIOR:          return one ? &m->ior : NULL;
         case AnimMatAlphaTest:    return one ? &m->alphaTest : NULL;
         case AnimMatLineWidth:    return one ? &m->thicknessLine : NULL;
@@ -1294,7 +1300,8 @@ const char* W3dMatFlagName(int comp) {
     return (comp >= 0 && comp < AnimMatFlags) ? kN[comp] : NULL;
 }
 bool W3dIsMatChannel(int prop) {
-    return prop >= AnimMatColor && prop <= AnimMatFlag && (prop < AnimMatRetired32 || prop > AnimMatRetired34);   // (ver el enum)
+    return prop == AnimMatTextureOffset ||
+           (prop >= AnimMatColor && prop <= AnimMatFlag && (prop < AnimMatRetired32 || prop > AnimMatRetired34));   // (ver el enum)
 }
 float W3dMatChannelGet(const Material* m, int prop, int comp) {
     if (prop == AnimMatFlag) { const bool* b = W3dMatFlagPtr(const_cast<Material*>(m), comp); return (b && *b) ? 1.0f : 0.0f; }
@@ -1310,6 +1317,7 @@ int W3dMatChannelComps(int prop, int comp, int* out) {
     if (prop == AnimMatColor || prop == AnimMatEmission || prop == AnimMatSpecular) {
         out[0] = AnimX; out[1] = AnimY; out[2] = AnimZ; return 3;
     }
+    if (prop == AnimMatTextureOffset) { out[0] = AnimX; out[1] = AnimY; return 2; }
     out[0] = comp; return 1;
 }
 const char* W3dMatChannelBase(int prop) {
@@ -1323,6 +1331,7 @@ const char* W3dMatChannelBase(int prop) {
         case AnimMatMetallic:     return "Metallic";
         case AnimMatTransmission: return "Transmission";
         case AnimMatLayerForce:   return "Layer";
+        case AnimMatTextureOffset: return "Texture Offset";
         case AnimMatIOR:          return "IOR";
         case AnimMatAlphaTest:    return "Alpha Test";
         case AnimMatLineWidth:    return "Line Width";
@@ -1333,6 +1342,7 @@ const char* W3dMatChannelBase(int prop) {
 const char* W3dMatChannelSuffix(int prop, int comp) {
     static const char* const kRGB[3] = { "R", "G", "B" };
     if ((prop == AnimMatColor || prop == AnimMatEmission || prop == AnimMatSpecular) && comp >= 0 && comp < 3) return kRGB[comp];
+    if (prop == AnimMatTextureOffset) return comp == AnimX ? "U" : "V";
     return "";
 }
 
@@ -1384,6 +1394,7 @@ void W3dMatRest::Read(Material* mt) {
     emiK = mt->emissionStrength; rug = mt->rtRoughness; met = mt->rtMetallic; trans = mt->transmission;
     ior = mt->ior; alphaTest = mt->alphaTest; lineWidth = mt->thicknessLine;
     for (int k = 0; k < AnimMatFlags; k++) { const bool* b = W3dMatFlagPtr(mt, k); flags[k] = b && *b; }
+    for (int k = 0; k < 2; ++k) textureOffset[k] = mt->textureOffset[k];
     layers.resize(mt->layers.size());
     for (size_t c = 0; c < mt->layers.size(); c++) layers[c] = mt->layers[c].force;
 }
@@ -1394,6 +1405,7 @@ void W3dMatRest::Write() const {
     m->emissionStrength = emiK; m->rtRoughness = rug; m->rtMetallic = met; m->transmission = trans;
     m->ior = ior; m->alphaTest = alphaTest; m->thicknessLine = lineWidth;
     for (int k = 0; k < AnimMatFlags; k++) { bool* b = W3dMatFlagPtr(m, k); if (b) *b = flags[k]; }
+    for (int k = 0; k < 2; ++k) m->textureOffset[k] = textureOffset[k];
     for (size_t c = 0; c < layers.size() && c < m->layers.size(); c++) m->layers[c].force = layers[c];
 }
 void W3dMaterialsRestBegin(std::vector<W3dMatRest>& saved, const Material* only) {

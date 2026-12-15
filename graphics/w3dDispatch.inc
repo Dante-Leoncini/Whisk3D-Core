@@ -79,8 +79,8 @@ void MaterialPBR(float metal, float rug, float f0, float trans, bool ssr) { W3D_
 bool MaterialMaps(unsigned n, unsigned r, unsigned m, unsigned a, unsigned e) { return W3D_TABLE()->MaterialMaps(n, r, m, a, e); }
 void AmbientSH(const float* sh, const float* m) { W3D_TABLE()->AmbientSH(sh, m); }
 bool ShadowsSupported() { return W3D_TABLE()->ShadowsSupported(); }
-bool ShadowMapBegin(int w, int h) { return W3D_TABLE()->ShadowMapBegin(w, h); }
-void ShadowMapBox(int x, int y, int w, int h) { W3D_TABLE()->ShadowMapBox(x, y, w, h); }
+int ShadowMapBegin(int w, int h) { return W3D_TABLE()->ShadowMapBegin(w, h); }
+void ShadowMapBox(int x, int y, int w, int h, bool clear) { W3D_TABLE()->ShadowMapBox(x, y, w, h, clear); }
 void ShadowMapFinish() { W3D_TABLE()->ShadowMapFinish(); }
 void ShadowReceptors(const float* d) { W3D_TABLE()->ShadowReceptors(d); }
 void ShadowReceive(int mode) { W3D_TABLE()->ShadowReceive(mode); }
