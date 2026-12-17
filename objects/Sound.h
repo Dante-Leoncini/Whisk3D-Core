@@ -62,6 +62,7 @@ public:
 // el TICK de los sonidos del EDITOR (main loop): con el Play del timeline de una escena suenan donde va la linea de
 // tiempo; parado, callados. En modo Juego no hace nada (ahi va el tick del juego, por BindsJuego)
 void W3dSoundsTickEditor();
+extern bool g_soundScrub;
 bool W3dEditorAudioDrivesTimeline();
 // el tick del JUEGO (el Play del juego del editor y el juego compilado): lo engancha BindsGameSnapshotPointers
 void W3dSoundsTickGame();
@@ -76,11 +77,16 @@ extern bool (*W3dSoundListenerHook)(Vector3& pos, Vector3& right, Vector3& forwa
 float W3dSoundSecFromFrame(float frame);
 float W3dSoundFrameFromSec(float seg);
 // LA FORMA DE ONDA de un archivo (para el timeline): una textura de 4096 x 64 (blanco con alfa) del archivo entero,
-// normalizada a su pico.
+// con amplitud absoluta (1 = escala completa).
 // 0 = no se pudo. Se calcula una vez por archivo y queda en memoria
 unsigned int W3dSoundWave(const std::string& file);
 // el archivo cargado (compartido por todos los que lo usan; NULL = no se pudo)
 w3dEngine::W3dSound* W3dSoundLoad(const std::string& file);
+// Synchronous, uncached decode for editing. The caller owns the returned sound.
+w3dEngine::W3dSound* W3dSoundDecode(const std::string& file);
+// Optional editor processing, once when a decoded source enters the playback cache.
+extern void (*W3dSoundProcessDecoded)(const std::string&, w3dEngine::W3dSound*&);
+void W3dSoundClearCache();
 void W3dSoundInvalidate(const std::string& file);
 
 #endif

@@ -687,6 +687,7 @@ static int g_sessionAnimClip = -1;
 // escribio un rato el 2026-11-27, se sigue leyendo)
 static int g_sessionGizmo = -1, g_sessionAutoMerge = -1;
 static float g_sessionAutoMergeDist = -1.0f;
+static bool g_sessionAudioScrubbing = false;
 void (*W3dSessionGizmoHook)(int on) = 0;
 
 static void SessionReset() {
@@ -694,6 +695,7 @@ static void SessionReset() {
     g_sessionRoot.clear(); g_sessionRootType = W3D_ROOT_SCENE;
     g_sessionAnimType = 0; g_sessionAnimObject.clear(); g_sessionAnimClip = -1;
     g_sessionGizmo = -1; g_sessionAutoMerge = -1; g_sessionAutoMergeDist = -1.0f;
+    g_sessionAudioScrubbing = false;
     g_layoutGizmo = -1;
 }
 
@@ -3544,7 +3546,7 @@ static Object* JsonObjectCreate(JVal* j, Object* parent, const std::string& base
         Sound* so = new Sound(parent);
         CommonJson(j, so);
         const std::string file = JS(j, "file", "");
-        so->file       = W3dStripOf(so) ? JsonPath(file, base) : JsonPathField(file, base);
+        so->file       = (W3dStripOf(so) || file.compare(0, 4, "ext:") == 0) ? JsonPath(file, base) : JsonPathField(file, base);
         so->active     = JB(j, "active", true);
         so->volume     = JF(j, "volume", 1.0f);
         so->tone       = JF(j, "pitch", 1.0f);
@@ -5244,6 +5246,7 @@ static bool OpenSceneJson(const char* data, size_t n, const std::string& base) {
             if (session->obj.count("gizmo"))     g_sessionGizmo = JB(session, "gizmo", true) ? 1 : 0;
             if (session->obj.count("autoMerge")) g_sessionAutoMerge = JB(session, "autoMerge", false) ? 1 : 0;
             g_sessionAutoMergeDist = JF(session, "autoMergeDist", -1.0f);
+            g_sessionAudioScrubbing = JB(session, "audioScrubbing", false);
             g_sessionRoot = JS(session, "root", "");
             g_sessionRootType = W3dRootTypeByKey(JS(session, "rootType", "scene"), W3D_ROOT_SCENE);
             JVal* sel = JChild(session, "selection", 5);
@@ -6008,6 +6011,7 @@ void RestartScene() {
     W3dStreamingCloseProject();
     PlayAnimation = false;
     AnimIsGame = false;
+    g_soundScrub = false;
     // la ANIMACION ACTIVA (escena/armature/vertex) apunta a objetos que estamos por
     // BORRAR: soltarla ANTES o queda colgando (ActiveAnimMesh/ActiveAnimArm dangling ->
     // Properties::UpdateTabs crasheaba al abrir un proyecto con una vertex anim
@@ -6602,6 +6606,7 @@ void OpenW3D(const std::string& path) {
     SessionApply();
     // las opciones de trabajo del proyecto (el que no las trae vuelve a las de fabrica: no hereda las del anterior)
     g_autoMerge = (g_sessionAutoMerge == 1);
+    g_soundScrub = g_sessionAudioScrubbing;
     if (g_sessionAutoMerge == 1 && g_sessionAutoMergeDist > 0.0f) g_autoMergeThreshold = g_sessionAutoMergeDist;
     if (W3dSessionGizmoHook) W3dSessionGizmoHook(g_layoutGizmo >= 0 ? g_layoutGizmo : g_sessionGizmo);
 

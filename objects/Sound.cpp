@@ -59,23 +59,38 @@ bool W3dSetEditorAudioAsync(bool enable) {
 }
 bool W3dEditorAudioAsync() { return gAsyncEditorSound && gReadEditorSound; }
 
-w3dEngine::W3dSound* W3dSoundLoad(const std::string& file) {
-    if (file.empty()) return NULL;
-    std::map<std::string, w3dEngine::W3dSound*>::iterator it = gFiles.find(file);
-    if (it != gFiles.end()) return it->second;
+static w3dEngine::W3dSound* DecodeSound(const std::string& file, bool async, bool& pending) {
+    pending = false;
     w3dEngine::W3dSound* s = NULL;
     std::vector<unsigned char> b;
-    const bool async = W3dEditorAudioAsync();
     if (async) {
         const int status = gReadEditorSound(file, b);
-        if (status == 1) return NULL; // the worker will wake the editor when the first decode finishes
+        if (status == 1) { pending = true; return NULL; } // the worker will wake the editor when the first decode finishes
         if (status == 2 && !b.empty()) s = w3dEngine::W3dSoundLoadMemory(&b[0], b.size());
     }
     if (!s && w3dFileSystem::ReadFileBytes(file, b) && !b.empty()) s = w3dEngine::W3dSoundLoadMemory(&b[0], b.size());
     // The editor worker owns the FFmpeg attempt. Keep the native WAV/MP3 fallback on decode failure.
     if (!s && !async && W3dStripReadAudio && W3dStripReadAudio(file, b) && !b.empty())
         s = w3dEngine::W3dSoundLoadMemory(&b[0], b.size());
+    return s;
+}
+
+w3dEngine::W3dSound* W3dSoundDecode(const std::string& file) {
+    bool pending;
+    return file.empty() ? NULL : DecodeSound(file, false, pending);
+}
+
+void (*W3dSoundProcessDecoded)(const std::string&, w3dEngine::W3dSound*&) = NULL;
+
+w3dEngine::W3dSound* W3dSoundLoad(const std::string& file) {
+    if (file.empty()) return NULL;
+    std::map<std::string, w3dEngine::W3dSound*>::iterator it = gFiles.find(file);
+    if (it != gFiles.end()) return it->second;
+    bool pending;
+    w3dEngine::W3dSound* s = DecodeSound(file, W3dEditorAudioAsync(), pending);
+    if (pending) return NULL;
     if (!s) w3dLogfW("[sonido] no se pudo cargar '%s'", file.c_str());
+    if (s && W3dSoundProcessDecoded) W3dSoundProcessDecoded(file, s);
     gFiles[file] = s;   // (tambien el NULL: no se reintenta en cada cuadro)
     return s;
 }
@@ -100,6 +115,14 @@ void W3dSoundInvalidate(const std::string& file) {
         gWaves.erase(wave);
     }
 }
+void W3dSoundClearCache() {
+    // Paths inside a container can name completely different audio in the next project.
+    while (!gFiles.empty()) {
+        const std::string file = gFiles.begin()->first;
+        W3dSoundInvalidate(file);
+    }
+}
+
 // el TRAMO recortado como sonido propio (solo hace falta para el BUCLE: el mixer da la vuelta al final de lo que
 // tiene, exacto en la muestra). Sin recortes es el archivo
 static w3dEngine::W3dSound* Segment(const Sound* o) {
@@ -124,9 +147,7 @@ unsigned int W3dSoundWave(const std::string& file) {
         const int W = 4096, H = 64;
         std::vector<float> p(W);
         w3dEngine::W3dSoundPeaks(s, W, &p[0]);
-        // NORMALIZADA al pico del archivo: un audio bajo tambien se ve (es para ubicarse, no para medir)
-        float mx = 0.0f; for (int x = 0; x < W; x++) if (p[x] > mx) mx = p[x];
-        if (mx > 1e-4f) for (int x = 0; x < W; x++) p[x] /= mx;
+        // Keep the same full-scale reference before and after gain changes.
         std::vector<unsigned char> px((size_t)W * H * 4, 0);
         for (int x = 0; x < W; x++) {
             const int a = (int)(p[x] * (H / 2 - 1) + 0.5f);
