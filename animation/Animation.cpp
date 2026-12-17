@@ -1,5 +1,6 @@
 #include "objects/Particles.h"
 #include "Animation.h"
+#include "script/W3dScript.h"
 #include "W3dNames.h"   // LA regla de nombres unicos (compartida)
 #include "VertexAnimation.h"   // guardar el rango en la animacion propia (kind 3)
 #include <algorithm>   // std::sort (fuera el quicksort a mano)
@@ -66,12 +67,21 @@ const char* ActiveSceneName() {
 // las curvas de objeto CAMBIARON por fuera del cabezal (ver Animation.h)
 unsigned int g_animCurvesGen = 0;
 
+static void ClearLeavingScriptPreviews() {
+    for (size_t i = 0; i < AnimationObjects.size(); ++i) {
+        Object* o = AnimationObjects[i].obj;
+        if (!o || !W3dObjectLive(o) || !o->scriptData) continue;
+        for (size_t j = 0; j < o->scriptData->channels.size(); ++j) o->scriptData->channels[j].previewing = false;
+    }
+}
+
 void SetActiveScene(int idx) {
     InitSceneAnimations();
     if (idx < 0 || idx >= (int)SceneAnimations.size() || idx == ActiveSceneAnim) return;
     // la VISTA de un clip de jerarquia que se deja: sus curvas vuelven a su clip (compartido)
     if (W3dClipViewLive(ActiveSceneAnim)) W3dClipViewWrite(ActiveSceneAnim);
     // guardar las curvas de la escena que estaba activa; cargar las de la nueva (swap: sin copias)
+    ClearLeavingScriptPreviews();
     SceneAnimations[ActiveSceneAnim]->objects.swap(AnimationObjects);
     ActiveSceneAnim = idx;
     AnimationObjects.swap(SceneAnimations[ActiveSceneAnim]->objects);
@@ -86,6 +96,7 @@ int NewScene() {
     // (la VISTA de un clip de jerarquia que se deja vuelve a su clip, como en SetActiveScene)
     if (W3dClipViewLive(ActiveSceneAnim)) W3dClipViewWrite(ActiveSceneAnim);
     // guardar las curvas de la escena activa (AnimationObjects queda vacio = curvas de la escena nueva)
+    ClearLeavingScriptPreviews();
     SceneAnimations[ActiveSceneAnim]->objects.swap(AnimationObjects);
     AnimationObjects.clear();
     // nombre unico con LA regla comun: "Scene", "Scene.001", ... (antes era "Scene N",
@@ -1170,6 +1181,7 @@ void (*g_animStepHook)(Object* routine, int component, float value) = 0;
 void (*g_animSoundHook)(Object* sound, int component, float value) = 0;
 void (*g_animElement2DHook)(Object*, int component, float value) = 0;
 void (*g_animBackgroundHook)(int property, int component, float value) = 0;
+#include "script/ScriptChannels.h"
 void W3dApplyShapes(Object* o, std::vector<AnimProperty>& props, int frame) {
     if (!o) return;
     if (g_animElement2DHook)
@@ -1445,7 +1457,7 @@ void W3dMaterialsRestEnd(std::vector<W3dMatRest>& saved) {
 // 'transform': mascara de los canales de transformacion que se aplican (kCanal*): el reproductor de clips
 // de jerarquia con retarget "rotaciones" deja a los descendientes solo con su rotacion
 enum { kChannelPos = 1, kChannelRot = 2, kChannelEsc = 4, kChannelAll = 7 };
-static void ApplyCurvesGameChannels(Object* o, std::vector<AnimProperty>& props, float fr, int transform) {
+static void ApplyCurvesGameChannels(Object* o, std::vector<AnimProperty>& props, float fr, int transform, const W3dHierTrack* track = NULL) {
     if (o->getType() == ObjectType::particles) W3dApplyParticleCurves(*static_cast<Particles*>(o), props, fr);
     const int frame = (int)fr;
     bool hasP = false, hasR = false, hasS = false, hasV = false, hasRnd = false;
@@ -1453,6 +1465,14 @@ static void ApplyCurvesGameChannels(Object* o, std::vector<AnimProperty>& props,
     for (size_t p = 0; p < props.size(); p++) {
         if (props[p].keyframes.empty()) continue;
         int P = props[p].Property;
+        if (P == AnimScript) {
+            const int id = props[p].component;
+            const float sample = props[p].EvalF(fr, 0);
+            if (track) {
+                std::map<int, W3dScriptChannel>::const_iterator target = track->scriptFields.find(id);
+                if (target != track->scriptFields.end()) W3dScriptTargetApply(o, target->second, sample);
+            } else W3dScriptChannelApply(o, id, sample);
+        }
         if      (P == AnimPosition) hasP = true;
         else if (P == AnimRotation) hasR = true;
         else if (P == AnimScale)    hasS = true;
@@ -1689,6 +1709,13 @@ void W3dClipViewRead(int idx) {
         AnimationObject ao;
         ao.obj = n; ao.FirstKeyFrame = 0; ao.LastKeyFrame = 0;
         ao.Properties = c->tracks[p].props;
+        for (size_t i = 0; i < ao.Properties.size(); ++i) {
+            AnimProperty& curve = ao.Properties[i];
+            if (curve.Property != AnimScript) continue;
+            const std::map<int, W3dScriptChannel>& fields = c->tracks[p].scriptFields;
+            std::map<int, W3dScriptChannel>::const_iterator it = fields.find(curve.component);
+            if (it != fields.end()) W3dScriptBindClipCurve(n, curve, it->second);
+        }
         if (n == root) {
             e->rootOffPos = OffsetRoot(ao.Properties, AnimPosition, c->start, basePos);
             e->rootOffRot = OffsetRoot(ao.Properties, AnimRotation, c->start, baseRot);
@@ -1756,11 +1783,22 @@ bool W3dClipViewWrite(int idx) {
         }
         if (!np.props.empty()) newValue.push_back(np);
     }
+    for (size_t t = 0; t < newValue.size(); ++t) {
+        W3dHierTrack& track = newValue[t];
+        Object* obj = W3dHierNode(root, track.path);
+        if (!obj) continue;
+        for (size_t k = 0; k < track.props.size(); ++k) {
+            const AnimProperty& curve = track.props[k];
+            if (curve.Property != AnimScript) continue;
+            const W3dScriptChannel* field = W3dScriptChannelOf(obj, curve.component);
+            if (field) track.scriptFields[curve.component] = *field;
+        }
+    }
     // el nombre (el Rename de la tarjeta escribe el de la vista): unico entre los clips de su biblioteca
     if (e->name != c->name) e->name = W3dHierClipRename(W3dHierAnimSet(root), c, e->name);
     bool change = (newValue.size() != c->tracks.size());
     for (size_t p = 0; p < newValue.size() && !change; p++)
-        if (newValue[p].path != c->tracks[p].path || !PropsEqual(newValue[p].props, c->tracks[p].props)) change = true;
+        if (newValue[p].path != c->tracks[p].path || newValue[p].scriptFields != c->tracks[p].scriptFields || !PropsEqual(newValue[p].props, c->tracks[p].props)) change = true;
     if (c->start != e->startFrame || c->end != e->endFrame || c->fps != e->fps) change = true;
     if (change) {
         c->tracks.swap(newValue);
@@ -1909,9 +1947,10 @@ static void PickRetarget(W3dAnimObjectPlaying& s) {
 // la pista de la RAIZ: el delta desde el primer frame del clip, sumado a donde estaba al arrancar.
 // 'seguir' (bits de W3dPosedChannels): los canales que un ANCESTRO que suena le acaba de posar en este tick;
 // en esos la base pasa a ser esa pose (la raiz anidada se mueve SOBRE lo que le hace su ancestro)
-static void ApplyRoot(W3dAnimObjectPlaying& s, std::vector<AnimProperty>& props, float fr, unsigned keepGoing) {
+static void ApplyRoot(W3dAnimObjectPlaying& s, W3dHierTrack& track, float fr, unsigned keepGoing) {
+    std::vector<AnimProperty>& props = track.props;
     Object* o = s.o;
-    ApplyCurvesGameChannels(o, props, fr, 0);   // lo que no es transformacion (visible, fov, luz, formas)
+    ApplyCurvesGameChannels(o, props, fr, 0, &track);   // lo que no es transformacion (visible, fov, luz, formas)
     const float start = (float)s.clip->start;
     bool rot = false;
     Vector3 e = o->rotEuler;
@@ -1974,8 +2013,8 @@ static void ApplyClip(W3dAnimObjectPlaying& s, unsigned keepGoing = 0, W3dPosedC
     for (size_t p = 0; p < c->tracks.size() && p < s.nodes.size(); p++) {
         Object* n = s.nodes[p];
         if (!n) continue;
-        if (n == s.o) { ApplyRoot(s, c->tracks[p].props, s.frame, keepGoing); continue; }
-        ApplyCurvesGameChannels(n, c->tracks[p].props, s.frame, channels);
+        if (n == s.o) { ApplyRoot(s, c->tracks[p], s.frame, keepGoing); continue; }
+        ApplyCurvesGameChannels(n, c->tracks[p].props, s.frame, channels, &c->tracks[p]);
         if (posed) PosedChannelsAdd(*posed, n, c->tracks[p].props, channels);
     }
 }
@@ -2334,7 +2373,7 @@ bool W3dMixScenesApply(int frameMix, bool game){
                 const float f = (float)clip->start + c.gameFrame;
                 for (size_t p = 0; p < clip->tracks.size(); p++){
                     Object* n = W3dHierNode(root, clip->tracks[p].path);
-                    if (n) ApplyCurvesGameChannels(n, const_cast<std::vector<AnimProperty>&>(clip->tracks[p].props), f, 0);
+                    if (n) ApplyCurvesGameChannels(n, const_cast<std::vector<AnimProperty>&>(clip->tracks[p].props), f, 0, &clip->tracks[p]);
                 }
             }
         }

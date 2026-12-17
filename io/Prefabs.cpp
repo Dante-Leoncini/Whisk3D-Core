@@ -262,18 +262,18 @@ static void RemoveCurves(std::vector<AnimationObject>& v, const std::set<Object*
 // otros objetos, undo, contextos de otras raices, clips que sonaban)
 static void ReleaseGenerated(InstancePrefab* ip) {
     ip->base.clear();
-    if (ip->Childrens.empty()) return;
+    Object* generated = ip->RootGenerated();
+    if (!generated) return;
     std::vector<Object*> sub;
-    for (size_t i = 0; i < ip->Childrens.size(); i++) CollectSubtree(ip->Childrens[i], sub);
+    CollectSubtree(generated, sub);
     std::set<Object*> all(sub.begin(), sub.end());
     for (size_t i = ObjSelects.size(); i-- > 0; ) if (all.count(ObjSelects[i])) ObjSelects.erase(ObjSelects.begin() + (long)i);
     if (all.count(ActiveObj)) ActiveObj = NULL;
     if (all.count(CollectionActive)) CollectionActive = SceneCollection;
     RemoveCurves(AnimationObjects, all);
     for (size_t e = 0; e < SceneAnimations.size(); e++) if (SceneAnimations[e]) RemoveCurves(SceneAnimations[e]->objects, all);
-    std::vector<Object*> children;
-    children.swap(ip->Childrens);
-    for (size_t i = 0; i < children.size(); i++) W3dFreeSubtree(children[i]);
+    ip->Childrens.erase(std::find(ip->Childrens.begin(), ip->Childrens.end(), generated));
+    W3dFreeSubtree(generated);
 }
 
 // la SELECCION del usuario no cambia porque se genere algo (los constructores eligen a cada objeto nuevo)
@@ -437,19 +437,20 @@ static bool PathByNestedUnloaded(Object* root, const std::string& path) {
     while ((p = path.find('/', p)) != std::string::npos) {
         Object* n = W3dHierNode(root, path.substr(0, p));
         if (!n) return false;
-        if (W3dIsInstanceType(n->getType()) && n->Childrens.empty()) return true;
+        if (W3dIsInstanceType(n->getType()) && !((InstancePrefab*)n)->RootGenerated()) return true;
         p++;
     }
     return false;
 }
 // tiene adentro (en lo generado) alguna instancia anidada DESCARGADA?
 static bool HasNestedUnloaded(Object* o) {
-    for (size_t i = 0; o && i < o->Childrens.size(); i++) {
-        Object* h = o->Childrens[i];
-        if (!h) continue;
-        if (W3dIsInstanceType(h->getType()) && h->Childrens.empty() && !((InstancePrefab*)h)->notGenerated) return true;
-        if (HasNestedUnloaded(h)) return true;
+    if (!o) return false;
+    if (W3dIsInstanceType(o->getType())) {
+        InstancePrefab* ip = static_cast<InstancePrefab*>(o);
+        if (!ip->RootGenerated() && !ip->notGenerated) return true;
     }
+    for (size_t i = 0; i < o->Childrens.size(); ++i)
+        if (HasNestedUnloaded(o->Childrens[i])) return true;
     return false;
 }
 
@@ -464,7 +465,7 @@ void W3dPrefabApplyOverrides(InstancePrefab* ip) {
             w3dLogfW("[prefabs] '%s': el override de visible de '%s' no encuentra ese hijo", ip->name.c_str(), it->first.c_str());
     }
     for (std::map<std::string, std::string>::const_iterator it = ip->overProps.begin(); it != ip->overProps.end(); ++it)
-        for (size_t i = 0; i < ip->Childrens.size(); i++) SetPropRec(ip->Childrens[i], it->first, it->second);
+        SetPropRec(root, it->first, it->second);
     // los CAMPOS (posicion, rotacion, escala, las casillas) cambiados en este proyecto
     for (std::map<std::string, std::map<std::string, float> >::const_iterator it = ip->overFields.begin(); it != ip->overFields.end(); ++it) {
         Object* n = W3dHierNode(root, it->first);
@@ -478,20 +479,9 @@ void W3dPrefabOverrideProp(InstancePrefab* ip, const std::string& prop, const st
     if (!ip || prop.empty()) return;
     if (value.empty()) { ip->overProps.erase(prop); W3dPrefabGenerate(ip); return; }   // (vuelve el del prefab)
     ip->overProps[prop] = value;
-    for (size_t i = 0; i < ip->Childrens.size(); i++) SetPropRec(ip->Childrens[i], prop, value);
+    SetPropRec(ip->RootGenerated(), prop, value);
 }
 
-// TODO lo generado de 'o' hacia abajo, INCLUIDO lo que generan las instancias anidadas: el prefab de afuera los
-// trae adentro, asi que un cambio ahi (el ojo de un hijo, un valor de su script) es un override de ESTA instancia
-// (la anidada es a su vez un objeto generado: no se escribe y sus overrides propios no tendrian donde guardarse)
-static void CollectScope(Object* o, std::vector<Object*>& out) {
-    for (size_t i = 0; i < o->Childrens.size(); i++) {
-        Object* h = o->Childrens[i];
-        if (!h) continue;
-        out.push_back(h);
-        CollectScope(h, out);
-    }
-}
 // la foto de UN objeto generado como esta ahora (ver InstanceBase); 'raiz' = el objeto raiz generado de la instancia
 static InstanceBase BaseOf(Object* o, Object* root) {
     InstanceBase b;
@@ -509,14 +499,15 @@ static InstanceBase BaseOf(Object* o, Object* root) {
 static void TakeBase(InstancePrefab* ip) {
     ip->base.clear();
     std::vector<Object*> v;
-    CollectScope(ip, v);
-    for (size_t i = 0; i < v.size(); i++) ip->base.push_back(BaseOf(v[i], ip->RootGenerated()));
+    Object* generated = ip->RootGenerated();
+    CollectSubtree(generated, v);
+    for (size_t i = 0; i < v.size(); i++) ip->base.push_back(BaseOf(v[i], generated));
 }
 
 void W3dPrefabNestedGenerated(InstancePrefab* nested) {
     if (!nested || !W3dInstanceOf(nested)) return;
     std::vector<Object*> newValue;
-    CollectScope(nested, newValue);   // (lo que genero; la anidada misma ya era de la base de las de afuera)
+    CollectSubtree(nested->RootGenerated(), newValue);   // (lo que genero; la anidada misma ya era de la base de las de afuera)
     // de la mas cercana a la de afuera de todo: la base de cada una es lo generado con los overrides de las de adentro
     // ya puestos (como cuando la de afuera genera todo junto), y despues mandan los suyos
     for (Object* a = W3dInstanceOf(nested); a; a = W3dInstanceOf(a)) {
@@ -639,7 +630,7 @@ bool W3dPrefabSyncOverrides(InstancePrefab* ip) {
             if (!vis.count(it->first) && PathByNestedUnloaded(root, it->first)) vis[it->first] = it->second;
         for (std::map<std::string, std::map<std::string, float> >::const_iterator it = ip->overFields.begin(); it != ip->overFields.end(); ++it)
             if (!fields.count(it->first) && PathByNestedUnloaded(root, it->first)) fields[it->first] = it->second;
-        if (HasNestedUnloaded(ip))
+        if (HasNestedUnloaded(root))
             for (std::map<std::string, std::string>::const_iterator it = ip->overProps.begin(); it != ip->overProps.end(); ++it)
                 if (!props.count(it->first)) props[it->first] = it->second;
     }
@@ -659,11 +650,10 @@ static void CollectInstances(Object* o, const std::string& name, bool onlyOfOuts
     if (!o) return;
     for (size_t i = 0; i < o->Childrens.size(); i++) {
         Object* h = o->Childrens[i];
-        if (!h) continue;
+        if (!h || (onlyOfOutside && h->IsPrefabRoot())) continue;
         if (W3dIsInstanceType(h->getType())) {   // (una instancia o un proxy: los dos generan)
             InstancePrefab* ip = (InstancePrefab*)h;
             if (name.empty() || ip->prefab == name) out.push_back(ip);
-            if (onlyOfOutside) continue;
         }
         CollectInstances(h, name, onlyOfOutside, out);
     }

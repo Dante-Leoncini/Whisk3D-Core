@@ -163,6 +163,9 @@ class Object {
         // los defaults estan en la lista de inicializacion del constructor
         // (Objects.cpp); los inicializadores en la clase son C++11
         Object* Parent;
+        unsigned generatedBySerial;  // Runtime identity of the instance that created this subtree root.
+        bool IsPrefabRoot() const { return Parent && generatedBySerial && Parent->serial == generatedBySerial; }
+        bool IsLocalPrefabContent() const { return IsPrefabRoot() && Parent->getType() == ObjectType::prefab; }
         std::vector<Object*> Childrens;
         bool visible;
         // se VE en el viewport pero puede NO salir en el render final (la foto/

@@ -78,6 +78,8 @@
 #include <string>
 #include <vector>
 #include <cstddef>
+#include "script/ScriptChannels.h"
+#include <map>
 #include "animation/Animation.h"    // AnimProperty: las curvas de un clip de jerarquia
 #include "animation/W3dLayerAnim.h" // las CAPAS de clips de jerarquia de una raiz (el Mix)
 
@@ -117,6 +119,7 @@ struct W3dResource;
 //  ANIDADAS" en Animation.cpp.
 // ---------------------------------------------------------------------------
 struct W3dHierTrack {
+    std::map<int, W3dScriptChannel> scriptFields;
     std::string path;                    // "." = la raiz del clip; si no, "Hijo/Nieto" (ver W3dHierPath)
     std::vector<AnimProperty> props;     // sus curvas (propiedad, componente, keyframes)
 };

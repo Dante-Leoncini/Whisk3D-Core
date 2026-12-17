@@ -101,7 +101,7 @@ public:
     ~InstancePrefab();
     ObjectType getType() W3D_OVERRIDE { return ObjectType::prefab; }
     void RenderObject() W3D_OVERRIDE;
-    // el objeto RAIZ generado (el primer hijo; NULL = sin generar)
+    // Raíz generada por la definición, independiente de los hijos propios de la escena.
     Object* RootGenerated() const;
 };
 

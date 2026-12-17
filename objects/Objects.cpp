@@ -379,7 +379,7 @@ std::vector<SaveState> objectState;
 #endif
 
 Object::Object(Object* parent, const std::string& newName, Vector3 Pos, Vector3 Rot, Vector3 Scale)
-    : Parent(parent),
+    : Parent(parent), generatedBySerial(0),
       visible(true),
       renderable(true),
       listingRail(255),
@@ -859,19 +859,19 @@ bool W3dIsBoundaryScope(const Object* o) {
 }
 Object* W3dInstanceOf(const Object* o) {
     if (!o) return NULL;
-    for (Object* p = o->Parent; p; p = p->Parent)
-        if (W3dIsInstanceType(p->getType())) return p;
+    for (const Object* child = o; child; child = child->Parent)
+        if (child->IsPrefabRoot()) return child->Parent;
     return NULL;
 }
 // preorden por el SCOPE de 'inst' (sus hijos generados): no entra a las instancias anidadas (su contenido es
 // de ellas) pero si ve su nombre (una instancia anidada es un objeto de este scope)
-static Object* FindInScopeInstance(Object* node, const std::string& name) {
+static Object* FindInScopeInstance(Object* node, const std::string& name, bool inside = true) {
     for (size_t i = 0; i < node->Childrens.size(); i++) {
         Object* h = node->Childrens[i];
-        if (!h) continue;
+        if (!h || (inside != h->IsPrefabRoot())) continue;
         if (h->name == name) return h;
-        if (W3dIsBoundaryScope(h)) continue;
-        Object* r = FindInScopeInstance(h, name);
+        if (h->getType() == ObjectType::ui) continue;
+        Object* r = FindInScopeInstance(h, name, false);
         if (r) return r;
     }
     return NULL;
@@ -893,8 +893,9 @@ Object* W3dScopeNameOf(Object* o) {
     // es del scope de la FRONTERA mas cercana que lo contiene (una UI o una instancia de prefab)
     const bool isUI = (o->getType() == ObjectType::ui);
     Object* limit = o;
-    for (Object* p = o->Parent; p; p = p->Parent) {
-        if (!isUI && W3dIsBoundaryScope(p)) return p;
+    for (Object* child = o; child->Parent; child = child->Parent) {
+        Object* p = child->Parent;
+        if (!isUI && (p->getType() == ObjectType::ui || child->IsPrefabRoot())) return p;
         limit = p;
     }
     // el scope global de un objeto de OTRA raiz cargada (una escena o un prefab que no es el
@@ -923,18 +924,18 @@ static void IndexScopeGlobal(Object* obj, const Object* me, W3dIndexName& ix, bo
     if (!obj) return;
     for (size_t i = 0; i < obj->Childrens.size(); i++) {
         Object* h = obj->Childrens[i];
+        if (h->IsPrefabRoot()) continue;
         const bool isUI = (h->getType() == ObjectType::ui);
         if ((isUI || !insideUI) && h != me) ix.Show(h->name);
-        IndexScopeGlobal(h, me, ix, insideUI || W3dIsBoundaryScope(h));
+        IndexScopeGlobal(h, me, ix, insideUI || isUI);
     }
 }
-static void IndexScopeUI(Object* obj, const Object* me, W3dIndexName& ix) {
+static void IndexScopeUI(Object* obj, const Object* me, W3dIndexName& ix, bool generated = false) {
     if (!obj) return;
     for (size_t i = 0; i < obj->Childrens.size(); i++) {
         Object* h = obj->Childrens[i];
-        if (h->getType() == ObjectType::ui) continue;   // otro scope (el suyo y el global)
+        if (generated != h->IsPrefabRoot() || h->getType() == ObjectType::ui) continue;   // otro scope (el suyo y el global)
         if (h != me) ix.Show(h->name);
-        if (W3dIsBoundaryScope(h)) continue;             // una instancia anidada: su nombre es de aca, su contenido no
         IndexScopeUI(h, me, ix);
     }
 }
@@ -956,7 +957,7 @@ std::string Object::FreeName(const std::string& base) {
     // afuera y la busqueda adentro de ella arranca en sus hijos (W3dFindNameFrom)
     const bool isInst = W3dIsInstanceType(root->getType());
     if (root != this && !isInst) ix.Show(root->name);
-    if (root->getType() == ObjectType::ui || isInst) IndexScopeUI(root, this, ix);
+    if (root->getType() == ObjectType::ui || isInst) IndexScopeUI(root, this, ix, isInst);
     else                                             IndexScopeGlobal(root, this, ix, false);
     return ix.Resolve();
 }
@@ -1044,7 +1045,7 @@ bool Object::SelectComplete(bool IncludeCollections){
     }
 
     for(size_t o=0; o < Childrens.size(); o++){
-        if (Childrens[o]->SelectComplete(IncludeCollections)) return true;
+        if (!Childrens[o]->IsLocalPrefabContent() && Childrens[o]->SelectComplete(IncludeCollections)) return true;
     }
     //nada seleccionado
     return false;
@@ -1060,7 +1061,7 @@ void Object::InvertCompleteSelection(bool IncludeCollections){
         }
     }
     for(size_t o=0; o < Childrens.size(); o++){
-        Childrens[o]->InvertCompleteSelection(IncludeCollections);
+        if (!Childrens[o]->IsLocalPrefabContent()) Childrens[o]->InvertCompleteSelection(IncludeCollections);
     }
 }
 

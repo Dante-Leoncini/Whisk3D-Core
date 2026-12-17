@@ -489,8 +489,8 @@ const char* W3dCategoryByExtension(const std::string& r) {
     if (e == "png" || e == "jpg" || e == "jpeg" || e == "webp" || e == "gif" ||
         e == "svg" || e == "bmp" || e == "tga") return "textures";
     if (e == "ttf" || e == "otf" || e == "w3dfnt") return "fonts";
-    if (e == "ogg" || e == "wav" || e == "mp3") return "sounds";
-    if (e == "mp4" || e == "webm" || e == "mov" || e == "avi") return "videos";
+    if (e == "ogg" || e == "wav" || e == "mp3" || e == "opus" || e == "flac" || e == "m4a") return "sounds";
+    if (e == "mp4" || e == "webm" || e == "mov" || e == "avi" || e == "mkv" || e == "m4v") return "videos";
     // "w3db" (binario, el default) y "w3dm" (texto por lineas) son el formato de
     // geometria PROPIO; glb/gltf quedan por los proyectos guardados antes de que existiera
     if (e == "w3db" || e == "w3dm" || e == "glb" || e == "gltf" || e == "w3dmesh") return "meshes";

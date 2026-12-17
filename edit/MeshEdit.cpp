@@ -45,7 +45,8 @@
 namespace gfx = w3dEngine;
 
 void W3dBuildSculptNormalGroups(Mesh& mesh, std::vector<int>& groups);
-static void WriteCornerGroupNormals(Mesh& mesh, const std::vector<int>& groups, std::vector<Vector3>& sums);
+static void RebuildWithEditedFaceNormals(Mesh& mesh, const std::vector<char>& faces);
+static void WriteCornerGroupNormals(Mesh& mesh, const std::vector<int>& groups, std::vector<Vector3>& sums, const std::vector<char>* facesToUpdate = NULL);
 
 // ============================================================================
 //  Logica de EDICION de la malla (Edit Mode) — movido de Mesh.cpp (Fase A del
@@ -1537,9 +1538,6 @@ static void CollectEdgesSel(EditMesh* e, std::vector<int>& out) {
     }
 }
 
-// marca/desmarca la arista 'eg' (indice en lineIdx) en el set 'edges' (sharpEdges o seamEdges),
-// usando la POSICION de los 2 extremos como clave (estable al re-split). Devuelve true si la toco.
-//
 // INVARIANTE DE POSE, LA PUERTA QUE *CREA* LAS CLAVES: la clave se ancla contra
 // Mesh::RestPositions(), no contra vertex[]. Con la malla POSADA por una vertex anim
 // vertex[] tiene la pose del cuadro, y anclar ahi hacia nacer la clave en el espacio de la
@@ -1549,7 +1547,7 @@ static void CollectEdgesSel(EditMesh* e, std::vector<int>& out) {
 // el usuario espera: marca mirando la pose que le resulta comoda y la marca queda en el
 // modelo, que es donde vive. Es EL MISMO invariante que respetan la poda
 // (Mesh::PruneMarksNoEdge) y el escritor del .w3dm: las tres puertas del mismo dato.
-static bool MarkOneEdge(Mesh* m, EditMesh* e, int eg, std::set<std::string>& edges, bool set) {
+static bool EditEdgeKey(Mesh* m, EditMesh* e, int eg, std::string& key) {
     if (eg < 0 || (size_t)(eg*2 + 1) >= e->lineIdx.size()) return false;
     int ka = e->lineIdx[eg*2], kb = e->lineIdx[eg*2 + 1];
     if (ka < 0 || ka >= (int)e->editVerts.size() || kb < 0 || kb >= (int)e->editVerts.size()) return false;
@@ -1557,39 +1555,79 @@ static bool MarkOneEdge(Mesh* m, EditMesh* e, int eg, std::set<std::string>& edg
     if (gva < 0 || gva >= m->vertexSize || gvb < 0 || gvb >= m->vertexSize) return false;
     const GLfloat* P = m->RestPositions();   // = vertex[] salvo POSADA por una vertex anim
     if (!P) return false;
-    std::string key = Mesh::SharpEdgeKey(&P[gva*3], &P[gvb*3]);
-    if (set) edges.insert(key); else edges.erase(key);
+    key = Mesh::SharpEdgeKey(&P[gva*3], &P[gvb*3]);
     return true;
+}
+
+// Guardar un solo paso de undo al encontrar el primer cambio real. Repetir
+// una marca no debe recalcular normales que se hayan editado despues.
+static bool MarkSelectedEdges(Mesh* m, std::set<std::string>& marks, bool set,
+                              std::vector<char>* changed) {
+    EditMesh* e = m->edit;
+    std::vector<int> selected;
+    CollectEdgesSel(e, selected);
+    bool modified = false;
+    for (size_t i = 0; i < selected.size(); ++i) {
+        const int edge = selected[i];
+        std::string key;
+        if (e->Hidden(SelEdge, edge) || !EditEdgeKey(m, e, edge, key)) continue;
+        if ((marks.count(key) != 0) == set) continue;
+        if (!modified) {
+            UndoCaptureMeshGeo(m);
+            if (changed) changed->assign(e->NumEdges(), 0);
+            modified = true;
+        }
+        if (set) marks.insert(key); else marks.erase(key);
+        if (changed) (*changed)[edge] = 1;
+    }
+    return modified;
 }
 
 void Mesh::MarkSharpEdit(bool sharp) {
     EnsureEdit();
     if (!edit || !vertex) return;
-    UndoCaptureMeshGeo(this); // Ctrl+Z: snapshot pre-sharp (sharpEdges + normales del re-shade)
-    EditMesh* e = edit;
-    std::vector<int> selEdges; CollectEdgesSel(e, selEdges);
-    int marked = 0;
-    for (size_t i = 0; i < selEdges.size(); i++)
-        if (MarkOneEdge(this, e, selEdges[i], sharpEdges, sharp)) marked++;
-    if (marked > 0) {
-        EditSelSnap keep; e->SaveSelection(keep);   // la MISMA seleccion despues (antes quedaba elegida toda la malla)
-        GenerateRender(); // recomputa las normales con los bordes nuevos
-        EnsureEdit(); if (edit) edit->RestoreSelection(keep);
+    std::vector<char> changed;
+    if (!MarkSelectedEdges(this, sharpEdges, sharp, &changed)) return;
+
+    EditSelSnap keep;
+    edit->SaveSelection(keep);
+    if (!normals || g_w3dLockNormals) {
+        GenerateRender(!normals);
+    } else {
+        // Para el promedio hacen falta las caras vecinas, pero solo se escribe
+        // en las dos esquinas de cada borde cambiado. En modo cara se respeta
+        // tambien el lado elegido del borde, incluso si comparte vertice GPU.
+        SyncCornerNormal();
+        std::vector<GLbyte> result;
+        result.swap(cornerNormal);
+        CornerNormalWithSharp();
+        size_t source = 0, offset = 0;
+        for (size_t f = 0; f < edit->faceSrc.size(); ++f) {
+            if (edit->Hidden(SelFace, (int)f)) continue;
+            if (EditSelectMode == SelFace && !edit->faceSel[f]) continue;
+            const size_t face = edit->faceSrc[f];
+            if (face >= faces3d.size()) continue;
+            const IntRows::Row ring = edit->faceEdges[f];
+            if (ring.size() != faces3d[face].idx.size()) continue;
+            while (source < face) offset += faces3d[source++].idx.size();
+            for (size_t c = 0; c < ring.size(); ++c) {
+                const size_t prev = c ? c - 1 : ring.size() - 1;
+                if (!changed[ring[c]] && !changed[ring[prev]]) continue;
+                const size_t k = (offset + c) * 3;
+                memcpy(&result[k], &cornerNormal[k], 3 * sizeof(GLbyte));
+            }
+        }
+        GenerateRenderWithNormals(result);
     }
+    EnsureEdit();
+    if (edit) edit->RestoreSelection(keep);
 }
 
-// SEAM (costura UV): igual que sharp pero edita seamEdges. NO toca el shading (no GenerateRender);
-// solo refresca el color (los seams se ven magenta en Edit Mode, ver EditMesh::Recolorear).
+// Una costura UV solo cambia el color del borde en el editor.
 void Mesh::MarkSeamEdit(bool seam) {
     EnsureEdit();
     if (!edit || !vertex) return;
-    UndoCaptureMeshGeo(this); // Ctrl+Z: snapshot pre-seam (seamEdges)
-    EditMesh* e = edit;
-    std::vector<int> selEdges; CollectEdgesSel(e, selEdges);
-    int marked = 0;
-    for (size_t i = 0; i < selEdges.size(); i++)
-        if (MarkOneEdge(this, e, selEdges[i], seamEdges, seam)) marked++;
-    if (marked > 0) e->Recolor();
+    if (MarkSelectedEdges(this, seamEdges, seam, NULL)) edit->Recolor();
 }
 
 // escribe el UV proyectado (2 floats/corner, en orden de faces3d) en la capa activa SOLO en las
@@ -2117,7 +2155,7 @@ bool Mesh::CreateFaceEdit(const float* eyeLocal, const float* fwdLocal, bool ort
     if (reps.size() == 2) {
         UndoCaptureMeshGeo(this);
         looseEdges.push_back(reps[0]); looseEdges.push_back(reps[1]);
-        ComputeBorders(); RecalculateNormals(); // registra el loose edge (sin tocar faces3d)
+        ComputeBorders(); // un borde suelto no cambia la normal de ninguna cara
     } else {
         std::vector<int> ring = reps;
         if (ring.size() > 3 && !SelectedFaceRing(*e, EditSelectMode, seen, ring)) {
@@ -2200,8 +2238,9 @@ bool Mesh::CreateFaceEdit(const float* eyeLocal, const float* fwdLocal, bool ort
         PopulateLayers();
         faces3d.push_back(mf);
         for (size_t c=0;c<ring.size();c++){ int v=ring[c]; AddCornerLayers(this,(v>=0&&v<nV)?vertCorner[v]:-1); }
-        RecalculateNormals(); // normales frescas (incluye la cara nueva)
-        GenerateRender();     // re-merge + render (re-triangula + materialsGroup + ComputeBorders)
+        std::vector<char> added(faces3d.size(), 0);
+        added.back() = 1;
+        RebuildWithEditedFaceNormals(*this, added);
     }
     RebuildEditSelByPos(posSel); // mantener la MISMA seleccion (por posicion)
     return true;
@@ -3103,8 +3142,11 @@ bool W3dFinishFaceExtrude(Mesh* mesh, const Vector3& delta) {
     if (mesh->edit) mesh->edit->SaveSelection(selection);
     mesh->PopulateLayers();
     ReverseMeshFaces(mesh, flip);
-    mesh->RecalculateNormals();
-    mesh->GenerateRender();
+    std::vector<char> dirty = flip;
+    for (size_t i = 0; i < shells.size(); ++i)
+        for (size_t j = 0; j < shells[i].moved.size(); ++j)
+            dirty[shells[i].moved[j]] = 1;
+    RebuildWithEditedFaceNormals(*mesh, dirty);
     mesh->EnsureEdit();
     if (mesh->edit) mesh->edit->RestoreSelection(selection);
     return true;
@@ -3230,8 +3272,7 @@ bool Mesh::RecalculateOrientationEdit(bool inside) {
     edit->SaveSelection(keep);
     PopulateLayers();
     ReverseMeshFaces(this, flip);
-    RecalculateNormals(); // normales del nuevo winding (posiciones sin cambiar -> posRep OK)
-    GenerateRender();     // re-merge + render (re-triangula + materialsGroup + ComputeBorders)
+    RebuildWithEditedFaceNormals(*this, target);
     EnsureEdit(); if (edit) edit->RestoreSelection(keep);
     return true;
 }
@@ -3246,6 +3287,7 @@ bool Mesh::OrientFacesToward(const std::vector<int>& list, const Vector3& eye, c
     if (list.empty() || !vertex || faces3d.empty()) return false;
     PopulateLayers();
     std::vector<int> off(faces3d.size()); { int L = 0; for (size_t f = 0; f < faces3d.size(); f++) { off[f] = L; L += (int)faces3d[f].idx.size(); } }
+    std::vector<char> flipped(faces3d.size(), 0);
     bool any = false;
     for (size_t i = 0; i < list.size(); i++) {
         const int f = list[i]; if (f < 0 || f >= (int)faces3d.size()) continue;
@@ -3260,12 +3302,12 @@ bool Mesh::OrientFacesToward(const std::vector<int>& list, const Vector3& eye, c
         if (toEye >= 0.0f) continue;
         for (int a = 0, b = m - 1; a < b; a++, b--) { const int t = idx[(size_t)a]; idx[(size_t)a] = idx[(size_t)b]; idx[(size_t)b] = t; }
         ReverseCornerLayers(this, off[(size_t)f], m);
+        flipped[f] = 1;
         any = true;
     }
     if (!any) return false;
     EditSelSnap keep; bool hadEdit = (edit != NULL); if (hadEdit) edit->SaveSelection(keep);
-    RecalculateNormals();
-    GenerateRender();
+    RebuildWithEditedFaceNormals(*this, flipped);
     EnsureEdit(); if (hadEdit && edit) edit->RestoreSelection(keep);
     return true;
 }
@@ -3280,8 +3322,7 @@ bool Mesh::FlipNormalsEdit() {
     PopulateLayers();
     ReverseMeshFaces(this, target);
     EditSelSnap keep; edit->SaveSelection(keep);
-    RecalculateNormals();
-    GenerateRender();
+    RebuildWithEditedFaceNormals(*this, target);
     EnsureEdit(); if (edit) edit->RestoreSelection(keep);
     return true;
 }
@@ -3318,7 +3359,8 @@ bool Mesh::ShadeEdit(bool smooth) {
     UndoCaptureMeshGeo(this); // Ctrl+Z: snapshot ANTES de tocar los flags (el swap revierte faces3d entero)
     for (size_t f=0;f<faces3d.size();f++) if (selFace[f]) faces3d[f].smooth = smooth ? 1 : 0; // shading POR CARA
     EditSelSnap keep; e->SaveSelection(keep);   // la MISMA seleccion
-    GenerateRender();                  // recalcula normales por-cara (ConSharp) + re-mergea/splittea segun el flag
+    if (g_w3dLockNormals) GenerateRender(false);
+    else RebuildWithEditedFaceNormals(*this, selFace);
     EnsureEdit(); if (edit) edit->RestoreSelection(keep);
     return true;
 }
@@ -6449,28 +6491,16 @@ bool EditPositions(Mesh* m, std::set<PosK>& sel, std::set<PosK>& all) {
 }
 }   // namespace
 
-// moviendo (el confirm de G/R/S, los campos X/Y/Z): las normales de las caras que tocan lo elegido; el resto se queda.
-// force = el pedido explicito (Recalculate Vertex Normals): tambien con el candado
-void W3dRecalcNormalsEdited(Mesh* m, bool force) {
-    if (!m || !m->normals || m->vertexSize <= 0 || (g_w3dLockNormals && !force)) return;
-    std::set<PosK> sel, all;
-    if (!EditPositions(m, sel, all)) { if (force) m->RecalculateNormals(); return; }
-    if (sel.empty()) return;
-    const int nV = m->vertexSize;
-    std::vector<GLbyte> old(m->normals, m->normals + (size_t)nV * 3);
-    m->RecalculateNormals();
-    std::vector<char> touched((size_t)nV, 0);
-    for (size_t f = 0; f < m->faces3d.size(); f++) {
-        const std::vector<int>& idx = m->faces3d[f].idx;
-        bool ed = false;
-        for (size_t c = 0; c < idx.size() && !ed; c++) if (idx[c] >= 0 && idx[c] < nV && sel.count(KeyOf(&m->vertex[(size_t)idx[c] * 3]))) ed = true;
-        if (ed) for (size_t c = 0; c < idx.size(); c++) if (idx[c] >= 0 && idx[c] < nV) touched[(size_t)idx[c]] = 1;
-    }
-    for (int i = 0; i < nV; i++) if (!touched[(size_t)i]) { m->normals[i*3] = old[(size_t)i*3]; m->normals[i*3+1] = old[(size_t)i*3+1]; m->normals[i*3+2] = old[(size_t)i*3+2]; }
-    m->SyncCornerNormal();
+void Mesh::GenerateRender(bool recomputeNormals) {
+    BuildRenderMesh(recomputeNormals, NULL);
 }
 
-void Mesh::GenerateRender(bool recomputeNormals) {
+void Mesh::GenerateRenderWithNormals(const std::vector<GLbyte>& byCorner) {
+    if (byCorner.size() != (size_t)CountCorners() * 3) return;
+    BuildRenderMesh(false, &byCorner);
+}
+
+void Mesh::BuildRenderMesh(bool recomputeNormals, const std::vector<GLbyte>* byCorner) {
     EnsureEditMesh(this);           // reconstruye DESDE las caras: tienen que estar en memoria
     geoVersion++;                   // idem RefreshRender: cualquier rebuild es un cambio de geometria
     { extern bool g_meshesEdited; g_meshesEdited = true; }
@@ -6490,7 +6520,9 @@ void Mesh::GenerateRender(bool recomputeNormals) {
     // Path rapido PorCara SOLO si es flat global y NINGUNA cara tiene override per-cara (Face>Shade sobre seleccion);
     // si hay override o es smooth -> ConSharp (respeta el flag smooth POR CARA de cada faces3d).
     std::vector<int> sculptGroups;
-    if (recomputeNormals && InteractionMode == SculptMode && this == ActiveObj) {
+    if (byCorner) {
+        cornerNormal = *byCorner;
+    } else if (recomputeNormals && InteractionMode == SculptMode && this == ActiveObj) {
         W3dBuildSculptNormalGroups(*this, sculptGroups);
         std::vector<Vector3> sums;
         WriteCornerGroupNormals(*this, sculptGroups, sums);
@@ -7223,11 +7255,27 @@ void W3dBuildSculptNormalGroups(Mesh& mesh, std::vector<int>& groups) {
     BuildCornerNormalGroups(mesh, groups, true);
 }
 
-static void WriteCornerGroupNormals(Mesh& mesh, const std::vector<int>& groups, std::vector<Vector3>& sums) {
+static void WriteCornerGroupNormals(Mesh& mesh, const std::vector<int>& groups, std::vector<Vector3>& sums, const std::vector<char>* facesToUpdate) {
     sums.assign(groups.size(), Vector3());
+    std::vector<char> needed;
     size_t corner = 0;
+    if (facesToUpdate) {
+        needed.assign(groups.size(), 0);
+        for (size_t f = 0; f < mesh.faces3d.size(); ++f) {
+            const size_t end = corner + mesh.faces3d[f].idx.size();
+            if ((*facesToUpdate)[f])
+                for (size_t k = corner; k < end; ++k) needed[groups[k]] = 1;
+            corner = end;
+        }
+        corner = 0;
+    }
     for (size_t f = 0; f < mesh.faces3d.size(); ++f) {
         const std::vector<int>& ring = mesh.faces3d[f].idx;
+        if (facesToUpdate && !(*facesToUpdate)[f]) {
+            size_t k = 0;
+            while (k < ring.size() && !needed[groups[corner+k]]) ++k;
+            if (k == ring.size()) { corner += k; continue; }
+        }
         Vector3 normal;
         for (size_t k = 0; k < ring.size(); ++k) {
             const int a = ring[k], b = ring[(k + 1) % ring.size()];
@@ -7248,10 +7296,96 @@ static void WriteCornerGroupNormals(Mesh& mesh, const std::vector<int>& groups, 
         sums[i] = length > 1e-6f ? sums[i] * (127.0f / length) : Vector3(0, 127, 0);
     }
     mesh.cornerNormal.resize(groups.size() * 3);
-    for (size_t i = 0; i < groups.size(); ++i) {
-        const Vector3& n = sums[groups[i]];
-        for (int k = 0; k < 3; ++k) mesh.cornerNormal[i * 3 + k] = (GLbyte)n[k];
+    corner = 0;
+    for (size_t f = 0; f < mesh.faces3d.size(); ++f) {
+        const size_t end = corner + mesh.faces3d[f].idx.size();
+        if (!facesToUpdate || (*facesToUpdate)[f]) {
+            for (size_t i = corner; i < end; ++i) {
+                const Vector3& n = sums[groups[i]];
+                for (int k = 0; k < 3; ++k) mesh.cornerNormal[i * 3 + k] = (GLbyte)n[k];
+            }
+        }
+        corner = end;
     }
+}
+
+static void CalculateEditedFaceNormals(Mesh& mesh, const std::vector<char>& faces) {
+    std::vector<int> groups;
+    std::vector<Vector3> sums;
+    mesh.SyncCornerNormal();
+    BuildCornerNormalGroups(mesh, groups, false);
+    WriteCornerGroupNormals(mesh, groups, sums, &faces);
+}
+
+// Para un cambio de topologia el render ya necesita reconstruirse.
+static void RebuildWithEditedFaceNormals(Mesh& mesh, const std::vector<char>& faces) {
+    if (!mesh.normals) { mesh.GenerateRender(); return; }
+    CalculateEditedFaceNormals(mesh, faces);
+    std::vector<GLbyte> result;
+    result.swap(mesh.cornerNormal);
+    mesh.GenerateRenderWithNormals(result);
+}
+
+// Solo escribir las esquinas de caras afectadas. Dos caras pueden compartir
+// un indice GPU incluso si ahora les corresponden normales distintas.
+static bool UpdateEditedFaceNormals(Mesh& mesh, const std::vector<char>& dirty, bool captureSplit) {
+    if (std::find(dirty.begin(), dirty.end(), 1) == dirty.end()) return false;
+    CalculateEditedFaceNormals(mesh, dirty);
+    std::vector<int> first(mesh.vertexSize, -1);
+    size_t corner = 0;
+    for (size_t f = 0; f < mesh.faces3d.size(); ++f) {
+        const std::vector<int>& ring = mesh.faces3d[f].idx;
+        for (size_t k = 0; k < ring.size(); ++k, ++corner) {
+            const int v = ring[k];
+            if (v < 0 || v >= mesh.vertexSize) continue;
+            if (first[v] < 0) first[v] = (int)corner;
+            else if (memcmp(&mesh.cornerNormal[3*first[v]], &mesh.cornerNormal[3*corner], 3)) {
+                std::vector<GLbyte> result;
+                result.swap(mesh.cornerNormal);
+                mesh.SyncCornerNormal();
+                if (captureSplit) UndoCaptureMeshGeo(&mesh);
+                EditSelSnap keep;
+                mesh.edit->SaveSelection(keep);
+                mesh.GenerateRenderWithNormals(result);
+                mesh.EnsureEdit();
+                if (mesh.edit) mesh.edit->RestoreSelection(keep);
+                return true;
+            }
+        }
+    }
+    mesh.UninstantiateData(W3DMD_NOR);
+    for (int v = 0; v < mesh.vertexSize; ++v)
+        if (first[v] >= 0) memcpy(mesh.normals + v*3, &mesh.cornerNormal[3*first[v]], 3);
+    mesh.overlayLcache = -1;
+    mesh.chromeUVValid = mesh.tangentsValid = false;
+    ++mesh.skinGeomVersion;
+    return false;
+}
+
+static bool RecalcCageNormals(Mesh* mesh, const std::vector<char>* moved, bool captureSplit) {
+    if (!mesh || !mesh->edit || !mesh->normals) return false;
+    const EditMesh& e = *mesh->edit;
+    std::vector<char> dirty(mesh->faces3d.size(), 0);
+    for (size_t f = 0; f < e.faces.size(); ++f) {
+        const IntRows::Row ring = e.faces[f];
+        bool affected = !moved && EditSelectMode == SelFace && e.faceSel[f];
+        for (size_t k = 0; !affected && k < ring.size(); ++k) {
+            if (moved) affected = (*moved)[ring[k]] != 0;
+            else if (EditSelectMode == SelVertex) affected = e.vertSel[ring[k]] != 0;
+            else if (EditSelectMode == SelEdge) affected = e.edgeSel[e.faceEdges[f][k]] != 0;
+        }
+        if (affected) dirty[e.faceSrc[f]] = 1;
+    }
+    return UpdateEditedFaceNormals(*mesh, dirty, captureSplit);
+}
+
+bool W3dRecalcMovedNormals(Mesh* mesh, const std::vector<char>& moved, bool captureSplit) {
+    if (g_w3dLockNormals || !mesh || !mesh->edit || moved.size() != mesh->edit->editVerts.size()) return false;
+    return RecalcCageNormals(mesh, &moved, captureSplit);
+}
+
+void W3dRecalcNormalsEdited(Mesh* mesh, bool force) {
+    if (force || !g_w3dLockNormals) RecalcCageNormals(mesh, NULL, false);
 }
 
 void Mesh::CornerNormalWithSharp() {

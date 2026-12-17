@@ -20,13 +20,15 @@ InstancePrefab::InstancePrefab(Object* parent, Vector3 pos)
 InstancePrefab::~InstancePrefab() { W3dStreamingForgetInstance(this); }
 
 Object* InstancePrefab::RootGenerated() const {
-    return Childrens.empty() ? NULL : Childrens[0];
+    for (size_t i = 0; i < Childrens.size(); ++i)
+        if (Childrens[i]->IsPrefabRoot()) return Childrens[i];
+    return NULL;
 }
 
 // lo generado se dibuja solo (son hijos de verdad). La instancia misma solo se ve en el editor cuando
 // NO genero nada (un prefab que falta): una cruz como la de un vacio, para poder encontrarla y elegirla
 void InstancePrefab::RenderObject() {
-    if (!Childrens.empty() || !g_showEmpty || !w3dRenderOverlays) return;
+    if (RootGenerated() || !g_showEmpty || !w3dRenderOverlays) return;
     static const float cross[] = {   // (tipos del motor, no de GL: w3dGraphics.h no trae los de GL)
         -0.5f,-0.5f,0,  0.5f,0.5f,0,   -0.5f,0.5f,0,  0.5f,-0.5f,0,   0,0,-0.5f,  0,0,0.5f };
     const bool lightWas = w3dEngine::IsEnabled(w3dEngine::Lighting);

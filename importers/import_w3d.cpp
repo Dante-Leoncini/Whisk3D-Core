@@ -43,6 +43,7 @@
 //  La puerta de entrada del juego es W3dProjectLoadScene3D (mas abajo).
 // ============================================================================
 #ifndef W3D_NO_EDITOR
+#include "config/W3dLayouts.h"
 #include "ViewPorts/Editor2D.h"  // layouts con Editor2D/Timeline (proyectos de juego)
 #include "ViewPorts/LayoutInput.h" // LayoutDefault: el fallback de un .w3d sin bloque Layout
 #include "ViewPorts/Timeline.h"
@@ -1932,19 +1933,36 @@ static void CommonJson(JVal* j, Object* o) {
 
 // los scripts lua del objeto: [{archivo, refs{}}]
 static void JsonScripts(JVal* j, Object* o, const std::string& base) {
+    JVal* channels = JChild(j, "scriptChannels", 5);
+    if (channels) for (size_t i = 0; i < channels->list.size(); ++i) {
+        JVal* item = channels->list[i];
+        int id = JI(item, "id", -1), type = JI(item, "type", -1);
+        if (id < 0 || id >= 65536 || type < ScriptNumber || type > ScriptObject) continue;
+        if (!o->scriptData) o->scriptData = new W3dScriptData();
+        if ((size_t)id >= o->scriptData->channels.size()) o->scriptData->channels.resize(id + 1);
+        W3dScriptChannel& c = o->scriptData->channels[id];
+        c.attachment = JI(item, "attachment", 0);
+        c.keyed = true; c.type = type; c.inherited = JB(item, "inherited", false);
+        c.file = JsonPath(JS(item, "file", ""), base); c.name = JS(item, "name", "");
+        c.initial = JS(item, "default", "");
+        JVal* choices = JChild(item, "choices", 5);
+        if (choices) for (size_t k = 0; k < choices->list.size(); ++k) c.choices.push_back(choices->list[k]->str);
+    }
     JVal* js = JChild(j, "scripts", 5);
     if (!js) return;
+    const size_t preloaded = o->scriptData ? o->scriptData->scripts.size() : 0;
     for (size_t i = 0; i < js->list.size(); i++) {
         JVal* e = js->list[i];
         if (e->type != 4) continue;
         if (!o->scriptData) o->scriptData = new W3dScriptData();
         W3dScriptEntry ent;
         ent.path = JsonPath(JS(e, "file", ""), base);
+        ent.attachment = JI(e, "attachment", -1);
         ent.off = JB(e, "off", false);   // el ojo de la lista de scripts (ausente = prendido)
         // una UI trae sus scripts en su .w3dui Y el guardado los repite en el nodo del proyecto: sin esto el mismo
         // script quedaba cargado DOS veces (dos instancias corriendo a la par)
         bool repeated = false;
-        for (size_t k = 0; k < o->scriptData->scripts.size(); k++)
+        for (size_t k = 0; k < preloaded; k++)
             if (o->scriptData->scripts[k].path == ent.path) repeated = true;
         if (repeated) continue;
         JVal* refs = JChild(e, "refs", 4);
@@ -2318,13 +2336,13 @@ static Armature* FindArmatureByName(Object* node, const std::string& n) {
 }
 // el scope de una INSTANCIA DE PREFAB (sus hijos generados, sin entrar a las anidadas): el armature del
 // enemigo 7 es el SUYO, no el del primero (ver W3dIsBoundaryScope en Objects.h)
-static Armature* FindArmatureInScope(Object* node, const std::string& n) {
+static Armature* FindArmatureInScope(Object* node, const std::string& n, bool inside = true) {
     for (size_t i = 0; i < node->Childrens.size(); i++) {
         Object* h = node->Childrens[i];
-        if (!h) continue;
+        if (!h || (inside != h->IsPrefabRoot())) continue;
         if (h->getType() == ObjectType::armature && h->name == n) return (Armature*)h;
-        if (W3dIsBoundaryScope(h)) continue;
-        Armature* r = FindArmatureInScope(h, n);
+        if (h->getType() == ObjectType::ui) continue;
+        Armature* r = FindArmatureInScope(h, n, false);
         if (r) return r;
     }
     return NULL;
@@ -2881,7 +2899,7 @@ static bool RetopologizeFromTopology(JVal* j, Mesh* m) {
     return true;
 }
 
-static void JsonObject(JVal* j, Object* parent, const std::string& base);
+static void JsonObject(JVal* j, Object* parent, const std::string& base, bool generatedRoot = false);
 
 // ---------------------------------------------------------------------------
 //  CREA el objeto de UN nodo del .w3d y lo devuelve; los HIJOS NO se leen aca
@@ -4033,12 +4051,13 @@ static void ReadClipsObject(JVal* j, Object* o);   // los "clips" del nodo (defi
 // (la generacion de una instancia de prefab desde una definicion de MEMORIA pide, por cada objeto creado, el
 //  "_origen" de su nodo: el serial del objeto de la plantilla del que salio. NULL = nadie lo pide)
 static std::vector<std::pair<Object*, unsigned> >* gOrigins = NULL;
-static void JsonObject(JVal* j, Object* parent, const std::string& base) {
+static void JsonObject(JVal* j, Object* parent, const std::string& base, bool generatedRoot) {
     if (!j || j->type != 4) return;
     const double tMed = LoadNow();   // medicion por fase (0 = nadie mide)
     std::vector<std::pair<Object*, unsigned> >* origins = gOrigins;
     gOrigins = NULL;   // (una instancia anidada genera con su propia definicion: no es de esta plantilla)
     Object* created = JsonObjectCreate(j, parent, base);
+    if (created && generatedRoot) created->generatedBySerial = parent->serial;
     gOrigins = origins;
     if (gOrigins && created) gOrigins->push_back(std::make_pair(created, JU(j, "_origin", 0u)));
     // el nodo SOLO (los hijos se miden en su propia vuelta): mallas y armatures por separado
@@ -4089,9 +4108,6 @@ static void JsonObject(JVal* j, Object* parent, const std::string& base) {
     const std::string parent2d = JS(j, "parent2d", "");
     if (created && !parent2d.empty() && parent && parent->getType() == ObjectType::ui)
         ReHangFromParent2D(created, parent, parent2d);
-    // una INSTANCIA DE PREFAB no tiene hijos propios en el archivo: los genera su prefab. Unos "hijos"
-    // escritos a mano se ignoran (si no, quedarian mezclados con lo generado y se borrarian al regenerar)
-    if (created && W3dIsInstanceType(created->getType())) return;   // (un proxy tampoco: los genera su libreria)
     JVal* h = JChild(j, "children", 5);
     if (!h) return;
     Object* p = created ? created : parent;
@@ -4496,9 +4512,10 @@ static Object* AnimFindScopeGlobal(Object* node, const std::string& n, bool insi
     if (!node) return NULL;
     for (size_t i = 0; i < node->Childrens.size(); i++) {
         Object* h = node->Childrens[i];
+        if (h->IsPrefabRoot()) continue;
         const bool isUI = (h->getType() == ObjectType::ui);
         if ((isUI || !insideUI) && h->name == n) return h;
-        Object* r = AnimFindScopeGlobal(h, n, insideUI || W3dIsBoundaryScope(h));
+        Object* r = AnimFindScopeGlobal(h, n, insideUI || isUI);
         if (r) return r;
     }
     return NULL;
@@ -4507,9 +4524,8 @@ static Object* AnimFindScopeUI(Object* node, const std::string& n) {
     if (!node) return NULL;
     for (size_t i = 0; i < node->Childrens.size(); i++) {
         Object* h = node->Childrens[i];
-        if (h->getType() == ObjectType::ui) continue;   // otro scope (el suyo)
+        if (h->IsPrefabRoot() || h->getType() == ObjectType::ui) continue;
         if (h->name == n) return h;
-        if (W3dIsBoundaryScope(h)) continue;             // una instancia de prefab: lo suyo es de ella
         Object* r = AnimFindScopeUI(h, n);
         if (r) return r;
     }
@@ -5792,7 +5808,7 @@ Object* W3dPrefabBuildChildren(Object* parent, JVal* j, std::vector<std::pair<Ob
     std::vector<std::pair<Object*, unsigned> >* orig = gOrigins;
     gOrigins = origins;
     const size_t prev = parent->Childrens.size();
-    JsonObject(j, parent, gBaseProject);
+    JsonObject(j, parent, gBaseProject, true);
     gOrigins = orig;
     gGeneratingPrefab = genPrefab;
     ResolvePendingModArmature();
@@ -5826,7 +5842,7 @@ static void ResourcesJsonRec(JVal* j, std::vector<W3dLoadsItem>& out, std::vecto
     // una INSTANCIA o un PROXY anidado: se genera con la de afuera (sus recursos tambien, por su CLAVE), salvo que
     // sea DIFERIDO: a ese lo pide su propio streaming. El guardado no escribe hijos de una instancia
     if (type == "prefab" || type == "proxy") {
-        if (JS(j, "load", "always") == "distance") return;
+        const bool immediate = JS(j, "load", "always") != "distance";
         std::string key;
         if (type == "prefab") {   // (la misma clave que InstancePrefabReadFields + la rama "prefab" de JsonObject)
             key = JS(j, "prefab", "");
@@ -5837,8 +5853,7 @@ static void ResourcesJsonRec(JVal* j, std::vector<W3dLoadsItem>& out, std::vecto
             key = W3dLibsKey(lib, JS(j, "elementType", "prefab") == "scene" ? W3D_LIB_SCENE : W3D_LIB_PREFAB,
                                  JS(j, "element", ""));
         }
-        if (!key.empty()) nested.push_back(key);
-        return;
+        if (immediate && !key.empty()) nested.push_back(key);
     }
     // la MALLA del objeto (un recurso del registro del proyecto o de una libreria)
     const std::string nm = ResourceNameJson(JS(j, "mesh", ""));
@@ -5978,6 +5993,7 @@ bool W3dProjectLoadScene3D(const void* data, size_t n) {
 //  REINICIAR la escena (cerrar el proyecto actual) para abrir otro EN CALIENTE
 // ---------------------------------------------------------------------------
 void RestartScene() {
+    LayoutClearOrientationCache();
     // un RENOMBRADO en curso escribe en un nombre del proyecto que se va (un material, una malla): se descarta antes
     // de soltarlo (sino el Enter siguiente escribia en memoria liberada)
     { extern bool RenameActive(); extern void RenameCancel(); if (RenameActive()) RenameCancel(); }
@@ -6234,7 +6250,9 @@ static void NewPendingProject() {
     g_newPendingProj = true;
     g_redraw = true;
 }
-void NewProjectWithLayout(const std::string& layout) {
+static bool g_newVideoProject = false;
+static void RequestNewProject(const std::string& layout, bool video) {
+    g_newVideoProject = video;
     extern void (*W3dChangesNewHook)();
     extern bool W3dChangesAsk(int, const std::string&);
     g_newProjLayout = layout;
@@ -6242,6 +6260,8 @@ void NewProjectWithLayout(const std::string& layout) {
     if (W3dChangesAsk(2 /*W3D_CHANGES_NEW*/, std::string())) return;
     NewPendingProject();
 }
+void NewVideoEditingProject() { RequestNewProject(std::string(), true); }
+void NewProjectWithLayout(const std::string& layout) { RequestNewProject(layout, false); }
 void NewProjectFrom() { NewProjectWithLayout(std::string()); }
 void NewProjectNow() {
     { extern void HomePopupClose(); HomePopupClose(); }   // (la pantalla de inicio, si seguia abierta)
@@ -6251,12 +6271,26 @@ void NewProjectNow() {
     w3dPath.clear();
     W3dCompileReset();   // la tarjeta Juego vuelve a los valores de fabrica (abrir los toma del archivo)
     W3dAssetOriginsClear();   // (los origenes de los assets eran del proyecto de antes)
-    { extern void W3dCreateDefaultScene(); W3dCreateDefaultScene(); }
     extern int MenuScreenW, MenuScreenH;
+    if (g_newVideoProject) {
+        const bool portrait = MenuScreenH > MenuScreenW;
+        g_render.w = portrait ? 720 : 1280;
+        g_render.h = portrait ? 1280 : 720;
+        UI* canvas = new UI(SceneCollection);
+        canvas->width = g_render.w;
+        canvas->height = g_render.h;
+        canvas->sameAsRender = true;
+        DeselectAll();
+        ActiveObj = NULL;
+    } else {
+        extern void W3dCreateDefaultScene();
+        W3dCreateDefaultScene();
+    }
     Viewport3D* vp3d = NULL;
     rootViewport = NULL;
 #ifndef W3D_NO_EDITOR
-    if (!g_newProjLayout.empty()) {   // uno guardado: como elegirlo en el menu Layout (LayoutInput.cpp, LayoutInstall)
+    if (g_newVideoProject) rootViewport = LayoutVideoEditing(MenuScreenW, MenuScreenH);
+    else if (!g_newProjLayout.empty()) {   // uno guardado: como elegirlo en el menu Layout (LayoutInput.cpp, LayoutInstall)
         extern std::string W3dLayoutText(const std::string&);
         rootViewport = W3dLayoutFromText(W3dLayoutText(g_newProjLayout));
         if (!rootViewport) { extern void Notify(const std::string&, bool);
@@ -6264,6 +6298,7 @@ void NewProjectNow() {
         else { extern Viewport3D* LayoutFirst3DOf(ViewportBase*); vp3d = LayoutFirst3DOf(rootViewport); }
     }
 #endif
+    g_newVideoProject = false;
     g_newProjLayout.clear();
     if (!rootViewport) { rootViewport = LayoutDefault(MenuScreenW, MenuScreenH, &vp3d);
                          extern void W3dDefaultSceneView(Viewport3D*); W3dDefaultSceneView(vp3d); }   // (mira al cubo)
@@ -6272,8 +6307,8 @@ void NewProjectNow() {
     // (lo mismo que OpenProjectNow con el arbol nuevo: soltar el viejo y re-anclar los activos)
     { extern void LayoutResetMaximized(); LayoutResetMaximized();
       if (layoutOld != rootViewport) ViewportDeleteTree(layoutOld);
+      viewPortActive = vp3d;
       LayoutAnchorActive();
-      viewPortActive = vp3d ? (ViewportBase*)vp3d : rootViewport;   // (un layout sin Vista 3D: el arbol entero)
       extern void (*LayoutChangedTree)(); if (LayoutChangedTree) LayoutChangedTree(); }
     extern void ProjectSyncFields();
     ProjectSyncFields();

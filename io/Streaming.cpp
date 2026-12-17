@@ -292,8 +292,7 @@ static void Unload(InstancePrefab* ip, std::set<Material*>& mats) {
         // sus curvas se van y se LIBERA (la partida lo saca antes de sus listas y fotos). En el Play del editor tambien
         // lo que el usuario tenia generado desde antes (una de siempre que lua descargo): se anota para que el Stop la
         // vuelva a generar
-        std::vector<Object*> children = ip->Childrens;
-        for (size_t i = 0; i < children.size(); i++) if (W3dObjectLive(children[i])) W3dScriptFreeNow(children[i]);
+        if (Object* generated = ip->RootGenerated()) W3dScriptFreeNow(generated);
         // (la foto de lo generado se va con lo generado: sus overrides quedan anotados en la instancia)
         std::vector<InstanceBase>().swap(ip->base);
         ip->generatedVersion = 0;
@@ -447,10 +446,9 @@ static void CollectDeferedOfOutside(Object* o, std::vector<InstancePrefab*>& out
     if (!o) return;
     for (size_t i = 0; i < o->Childrens.size(); i++) {
         Object* h = o->Childrens[i];
-        if (!h) continue;
+        if (!h || (h->IsPrefabRoot() && ((InstancePrefab*)o)->load == W3D_LOAD_DISTANCE)) continue;
         if (W3dIsInstanceType(h->getType()) && ((InstancePrefab*)h)->load == W3D_LOAD_DISTANCE) {
             out.push_back((InstancePrefab*)h);
-            continue;
         }
         CollectDeferedOfOutside(h, out);
     }
@@ -460,7 +458,8 @@ static void CollectInstancesOfOutside(Object* o, std::vector<InstancePrefab*>& o
     for (size_t i = 0; i < o->Childrens.size(); i++) {
         Object* h = o->Childrens[i];
         if (!h) continue;
-        if (W3dIsInstanceType(h->getType())) { out.push_back((InstancePrefab*)h); continue; }
+        if (h->IsPrefabRoot()) continue;
+        if (W3dIsInstanceType(h->getType())) out.push_back((InstancePrefab*)h);
         CollectInstancesOfOutside(h, out);
     }
 }
@@ -546,11 +545,11 @@ void W3dStreamingSessionEnd() {
                 ip->pinnedStream = 0;
                 if (ip->streamState == W3D_STREAM_REQUESTING) ip->streamState = W3D_STREAM_UNLOADED;
                 // (lo que el streaming genero jugando era creado en el Play: el Stop ya lo libero)
-                if (ip->Childrens.empty() && !ip->notGenerated) ip->streamState = W3D_STREAM_UNLOADED;
+                if (!ip->RootGenerated() && !ip->notGenerated) ip->streamState = W3D_STREAM_UNLOADED;
                 // (lo generado que el Play descolgo -un unload() de lua sobre una de siempre- y el Stop devolvio: vuelve
                 //  a estar cargada. Si jugando se volvio a generar, su base es la de lo que el Stop libero: se regenera,
                 //  asi lo que el usuario cambie despues se sigue viendo como override)
-                if (!ip->Childrens.empty()) {
+                if (ip->RootGenerated()) {
                     ip->streamState = W3D_STREAM_LOADED;
                     bool baseLive = ip->base.empty();
                     for (size_t b = 0; b < ip->base.size() && !baseLive; b++)

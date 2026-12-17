@@ -2,7 +2,10 @@
 //  W3dScript.cpp — ver W3dScript.h. Dialecto C++03 (Symbian compila esto).
 // ============================================================================
 #include "script/W3dScript.h"
+#include "W3dScene.h"
+#include "io/W3dContainer.h"
 #include "objects/Objects.h"
+#include "objects/InstancePrefab.h"
 #include "objects/W3dConstraint.h" // W3dEulerFromMatrix
 #include "animation/VertexAnimation.h"   // animate(): FindTargetAnim / nextAnim
 #include "animation/Animation.h"         // w3dGetTicks(): reloj self-contained del Core (sembrar el random)
@@ -509,6 +512,13 @@ static void PushVec3Lua(lua_State* L, float x, float y, float z) {
 // alrededor del eje VERTICAL (la Z de Lua, la Y del motor: el mismo numero, no se
 // convierte). nil = no existe el prefab (o el recurso todavia no esta LISTO):
 // reintentar el proximo frame.
+static int LPrefabInstance(lua_State* L) {
+    Object* obj = W3dScriptParamObject(L, 1);
+    Object* instance = obj ? W3dInstanceOf(obj) : NULL;
+    if (instance) lua_pushlightuserdata(L, instance); else lua_pushnil(L);
+    return 1;
+}
+
 static int LInstantiate(lua_State* L) {
     const char* n = luaL_checkstring(L, 1);
     float pos[3]; const float* pp = 0;
@@ -703,7 +713,8 @@ static int LAnimScene(lua_State* L) {
 // le hablan a su objeto raiz generado (el que trae los clips) y las de esqueleto a su primer armature
 static Object* ObjectAnimable(lua_State* L, int i) {
     Object* o = W3dScriptParamObject((void*)L, i);
-    if (o && W3dIsInstanceType(o->getType()) && !o->Childrens.empty() && o->Childrens[0]) return o->Childrens[0];
+    if (o && W3dIsInstanceType(o->getType()))
+        if (Object* generated = static_cast<InstancePrefab*>(o)->RootGenerated()) return generated;
     return o;
 }
 static Object* FirstArmature(Object* o) {
@@ -2371,6 +2382,7 @@ static void RegisterAPI(lua_State* L) {
     lua_pushcfunction(L, LSetPos3);lua_setglobal(L, "setPos3");
     lua_pushcfunction(L, LRotateTowards); lua_setglobal(L, "rotateTowards");
     lua_pushcfunction(L, LAnimate); lua_setglobal(L, "animate");
+    lua_pushcfunction(L, LPrefabInstance); lua_setglobal(L, "getPrefabInstance");
     lua_pushcfunction(L, LInstantiate); lua_setglobal(L, "instantiate");
     lua_pushcfunction(L, LDestroy); lua_setglobal(L, "destroy");
     lua_pushcfunction(L, LLoad);    lua_setglobal(L, "streamLoad");      // el streaming de una instancia / proxy
@@ -2617,6 +2629,8 @@ void W3dScriptResolveValue(Object* owner, int idx, const std::string& prop, cons
     W3dScriptInst* inst = InstOf(owner, idx);
     if (inst) inst->values[prop] = value;
 }
+
+#include "ScriptChannels.inl"
 
 // llama una funcion global sin argumentos o con dt; false si no existe o fallo
 // las llamadas del motor a lua (inicio/actualizar): el perfil por muestreo (luaProfile, script/BindsGame.cpp) tira la

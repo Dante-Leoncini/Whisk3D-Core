@@ -809,6 +809,12 @@ class Mesh : public Object {
         // filosos, y recalcularlas (promediando) los REDONDEA. Al anexar no cambia la forma de cada malla, asi
         // que sus normales siguen siendo validas -> se preservan.
         void GenerateRender(bool recomputeNormals = true);
+        // Editar normales puede separar esquinas que antes compartian un vertice.
+        // En este caso la fuente es la capa por esquina, no el array GPU anterior.
+        void GenerateRenderWithNormals(const std::vector<GLbyte>& byCorner);
+    private:
+        void BuildRenderMesh(bool recomputeNormals, const std::vector<GLbyte>* byCorner);
+    public:
 
         // JOIN (Ctrl+J): anexa la geometria de 'otra' a ESTA malla, transformando cada vertice por M (lleva el
         // espacio LOCAL de 'otra' al LOCAL de esta). Preserva UV/color (via capas) + materiales (mesh parts nuevos).

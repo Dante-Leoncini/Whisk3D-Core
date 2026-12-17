@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 #include <utility>
+#include "script/ScriptChannels.h"
 
 // ---- LOS EJES DE LUA: Z ARRIBA (desde el 2026-11-11) -------------------------------------------------------------------
 // Lua usa los mismos ejes que ve la persona en el panel de Propiedades: X a la derecha, Y hacia adelante y Z ARRIBA. El
@@ -200,13 +201,15 @@ struct W3dScriptEntry {
     // APAGADO (el ojo de la lista de scripts, en la tarjeta Control): el script sigue en el objeto y se carga, pero el
     // motor no llama a ninguna de sus funciones (inicio, actualizar, los eventos). Se guarda en el .w3d ("apagado").
     bool off;
-    W3dScriptEntry() : off(false) {}
+    int attachment;  // stable among attachments of the same Lua file; 0 for a single script
+    W3dScriptEntry() : off(false), attachment(-1) {}
 };
 
 // datos de script GUARDADOS en el objeto (puntero opcional: casi nadie lo usa).
 // Un objeto puede tener VARIOS scripts: corren en orden.
 struct W3dScriptData {
     std::vector<W3dScriptEntry> scripts;
+    std::vector<W3dScriptChannel> channels;
     // cual esta SELECCIONADO en el panel (estado de UI, no se guarda en el .w3d):
     // la tarjeta de abajo muestra las propiedades de ESTE. Mismo rol que
     // Mesh::activeModifier para el stack de modificadores.

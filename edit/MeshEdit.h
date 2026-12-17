@@ -92,6 +92,8 @@ bool W3dEditHiddenRemembered(const Mesh* m);      // hay algo oculto guardado (l
 // W3dRecalcNormalsEdited: las de lo elegido (moviendo; force = el pedido explicito, tambien con el candado)
 extern bool g_w3dLockNormals;
 void W3dRecalcNormalsEdited(Mesh* m, bool force = false);
+// Un byte por vertice de la jaula. true si hubo que separar vertices GPU.
+bool W3dRecalcMovedNormals(Mesh* m, const std::vector<char>& moved, bool captureSplit);
 
 // CONNECT VERTEX PATH (tecla J / menu Vertex). Con 2 vertices seleccionados (el activo es el
 // destino) traza la linea RECTA entre los dos EN PANTALLA y la corta sobre la superficie: cada

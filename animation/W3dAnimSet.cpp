@@ -4,6 +4,7 @@
 #include "objects/Mesh.h"        // el tamano de una jerarquia cuenta las cajas de sus mallas
 #include "math/Matrix4.h"
 #include "W3dNames.h"            // W3dNameNormalize: los nombres que la reparacion del editor tocaria
+#include "io/W3dContainer.h"
 #include "io/W3dResources.h"    // el animset es un recurso del almacen (tipo ANIMSET)
 #include "io/w3dFilesystem.h"   // la op Cargar lee la entrada por el Core (contenedor / pak / APK)
 #include "base/w3dlog.h"
@@ -385,6 +386,17 @@ bool ReadClipHier(const BlockA& b, W3dClipHier*& out, std::string& reason) {
         for (unsigned k = 0; k < nCurves; k++)
             if (!ReadCurve(c, p.props[k], reason)) { delete clip; return false; }
     }
+    // Optional trailer. Older clips end immediately after their tracks.
+    while (c.ok && c.Remain()) {
+        unsigned track = c.U32(); int id = c.I32();
+        if (!c.ok || track >= clip->tracks.size() || id < 0) { c.ok = false; break; }
+        W3dScriptChannel& field = clip->tracks[track].scriptFields[id];
+        field.file = c.Str(); field.name = c.Str(); field.initial = c.Str();
+        field.attachment = c.I32(); field.type = c.I32(); field.inherited = c.U8() != 0; field.keyed = true;
+        const unsigned count = c.U32();
+        if (!c.ok || field.type < ScriptNumber || field.type > ScriptObject || count > c.Remain() / 4) { c.ok = false; break; }
+        for (unsigned i = 0; i < count && c.ok; ++i) field.choices.push_back(c.Str());
+    }
     if (!c.ok || c.Remain() != 0) { reason = "el clip de jerarquia '" + name + "' no cierra con el largo de su bloque"; delete clip; return false; }
     out = clip;
     return true;
@@ -430,6 +442,24 @@ void W3dAnimSetClipHierBlock(const W3dClipHier& c, std::string& out) {
         SetStr(out, p.path);
         SetU32(out, (unsigned)p.props.size());
         for (size_t k = 0; k < p.props.size(); k++) SetCurve(out, p.props[k]);
+    }
+    for (size_t t = 0; t < c.tracks.size(); ++t) {
+        const std::map<int, W3dScriptChannel>& fields = c.tracks[t].scriptFields;
+        for (std::map<int, W3dScriptChannel>::const_iterator it = fields.begin(); it != fields.end(); ++it) {
+            const W3dScriptChannel& field = it->second;
+            SetU32(out, (unsigned)t); SetI32(out, it->first);
+            std::string file = field.file;
+            if (w3dFileSystem::IsAbsolutePath(file)) {
+                const std::string project = W3dContainerMountedPath();
+                if (!project.empty()) file = w3dFileSystem::RelativeDiskPath(file, w3dFileSystem::ParentPath(project));
+                if (w3dFileSystem::IsAbsolutePath(file)) file = file.substr(file.find_last_of("/\\") + 1);
+                file = "ext:" + file;
+            }
+            SetStr(out, file); SetStr(out, field.name); SetStr(out, field.initial);
+            SetI32(out, field.attachment); SetI32(out, field.type); out.push_back(field.inherited ? 1 : 0);
+            SetU32(out, (unsigned)field.choices.size());
+            for (size_t k = 0; k < field.choices.size(); ++k) SetStr(out, field.choices[k]);
+        }
     }
     CloseBlock(out, pb);
 }

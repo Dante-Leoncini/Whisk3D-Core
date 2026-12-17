@@ -2232,6 +2232,8 @@ struct PaintedMeshView {
 private:
     PaintedMeshView(const PaintedMeshView&); PaintedMeshView& operator=(const PaintedMeshView&);
 };
+bool (*g_w3dMeshPreview)(Mesh*, bool) = NULL;
+
 void Mesh::RenderObject() {
     PaintedMeshView paintedView(this);
     // la dibuja una rutina (ver onlyRoutine en Mesh.h); en el pase de un espejo, el reflejo de su pose
@@ -2274,6 +2276,11 @@ void Mesh::RenderObject() {
     // o si hay loose edges (wireframe suelto que se ve como overlay). Sino en modo objeto una malla sin caras
     // propias quedaba INVISIBLE aunque tuviera geometria generada/suelta -> "no se ve la botella".
     if (!vertex || vertexSize <= 0) return;
+    struct PreviewScope {
+        Mesh* mesh;
+        explicit PreviewScope(Mesh* m) : mesh(m && g_w3dMeshPreview && g_w3dMeshPreview(m, true) ? m : NULL) {}
+        ~PreviewScope() { if (mesh) g_w3dMeshPreview(mesh, false); }
+    } previewScope(editActive && !w3dEngine::w3dRenderFinal && !w3dEngine::w3dPassProbe ? this : NULL);
     const bool hasGen = (genValid && genVertex && genFaces);
     if ((!faces || facesSize < 3) && !editActive && !hasGen && looseEdges.empty()) return;
     GuardProbe guardProbe(this);   // (la luz indirecta de una sonda de luz, si hay una que alcance a la malla)
