@@ -2328,6 +2328,8 @@ const char* W3dTypeName(ObjectType t){
         case ObjectType::lod:        return "lod";
         case ObjectType::culling:    return "culling";
         case ObjectType::particles: return "particles";
+        case ObjectType::viszona:   return "viszona";
+        case ObjectType::gridcull:  return "gridcull";
         case ObjectType::fog:     return "fog";
         case ObjectType::clearz:   return "clearz";
         case ObjectType::clip:    return "clip";

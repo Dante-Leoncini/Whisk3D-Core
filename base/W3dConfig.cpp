@@ -87,10 +87,10 @@ void ConfigSetStr(const char* key, const char* value) {
     copy(gTab[i].v, W3D_CFG_VAL, value);
 }
 void ConfigSetFloat(const char* key, float value) {
-    char b[32]; sprintf(b, "%.6g", (double)value); ConfigSetStr(key, b);
+    char b[32]; snprintf(b, sizeof(b), "%.6g", (double)value); ConfigSetStr(key, b);
 }
 void ConfigSetInt(const char* key, int value) {
-    char b[24]; sprintf(b, "%d", value); ConfigSetStr(key, b);
+    char b[24]; snprintf(b, sizeof(b), "%d", value); ConfigSetStr(key, b);
 }
 
 const char* ConfigGetStr(const char* key, const char* defaultValue) {

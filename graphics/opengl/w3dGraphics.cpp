@@ -282,6 +282,7 @@ static GLenum CapGL(Cap c) {
         case Dither:            return GL_DITHER;
         case Light0:            return GL_LIGHT0;
         case Multisample:       return GL_MULTISAMPLE;
+        case CapCount_:          return 0;
     }
     return 0;
 }
@@ -2541,7 +2542,27 @@ int AuditState() {
         W3D_GLC(glGetIntegerv(kType[a], &type));
         W3D_GLC(glGetIntegerv(kStep[a], &step));
         W3D_GLC(glGetPointerv(kPtr[a], &p));
-        if ((w3d_vboOk && (unsigned)buf != q.buf) || p != q.ptr || size != q.size || (unsigned)type != q.type || step != q.step) {
+        bool sameStep = step == q.step;
+        if (!sameStep && (step == 0 || q.step == 0)) {
+            // Apple GL puede devolver el stride efectivo de un array compacto.
+            int componentBytes = 0;
+            switch (q.type) {
+                case GL_BYTE:
+                case GL_UNSIGNED_BYTE:  componentBytes = 1; break;
+                case GL_SHORT:
+                case GL_UNSIGNED_SHORT: componentBytes = 2; break;
+                case GL_INT:
+                case GL_UNSIGNED_INT:
+                case GL_FLOAT:          componentBytes = 4; break;
+#ifdef GL_DOUBLE
+                case GL_DOUBLE:         componentBytes = 8; break;
+#endif
+                default: break;
+            }
+            const int packedStep = q.size * componentBytes;
+            sameStep = packedStep > 0 && (step == packedStep || q.step == packedStep);
+        }
+        if ((w3d_vboOk && (unsigned)buf != q.buf) || p != q.ptr || size != q.size || (unsigned)type != q.type || !sameStep) {
             printf("      [glaudit] DESYNC puntero del array %d: motor=(vbo %u, %p, %d, 0x%x, %d) GL=(vbo %d, %p, %d, 0x%x, %d)\n",
                    a, q.buf, q.ptr, q.size, q.type, q.step, (int)buf, p, (int)size, (unsigned)type, (int)step);
             bad++;

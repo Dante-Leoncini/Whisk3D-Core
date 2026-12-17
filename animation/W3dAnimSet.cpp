@@ -14,7 +14,7 @@
 #include <cstring>
 #include <math.h>    // sqrtf (el tamano de una jerarquia)
 #include <stdlib.h>  // atoi (el "#k" de un tramo de ruta)
-#include <stdio.h>   // sprintf GLOBAL: en Symbian/STLport <cstdio> puede dejarlo solo en std::
+#include <stdio.h>   // snprintf GLOBAL tambien en Symbian/STLport
 
 // ============================================================================
 //  LOS BLOQUES QUE ESTA VERSION ENTIENDE (ver W3dAnimSet.h). Un fourcc son 4
@@ -307,7 +307,7 @@ bool Locate(const unsigned char* d, size_t n, std::vector<BlockA>& out, std::str
     if (n < 20) { reason = "cabecera cortada"; return false; }
     const unsigned version = LeeU32(d + 4);
     if (version > (unsigned)W3DA_VERSION) {
-        char b[96]; sprintf(b, "es de una version mas nueva del formato (%u; esta lee hasta %d)", version, (int)W3DA_VERSION);
+        char b[96]; snprintf(b, sizeof(b), "es de una version mas nueva del formato (%u; esta lee hasta %d)", version, (int)W3DA_VERSION);
         reason = b; return false;
     }
     if (version == 0) { reason = "version 0 invalida"; return false; }
@@ -595,13 +595,13 @@ bool W3dAnimSetList(const unsigned char* d, size_t n, std::vector<std::string>& 
             Cursor c(bl[i].data, bl[i].bytes);
             std::string name = c.Str();
             if (name.size() > 60) name.resize(60);
-            sprintf(b, "CLIP '%s' %u pistas %u B", name.c_str(), bl[i].count, bl[i].bytes);
+            snprintf(b, sizeof(b), "CLIP '%s' %u pistas %u B", name.c_str(), bl[i].count, bl[i].bytes);
         } else if (bl[i].id == "JCLP") {
             Cursor c(bl[i].data, bl[i].bytes);
             std::string name = c.Str();
             if (name.size() > 60) name.resize(60);
-            sprintf(b, "JCLP '%s' %u pistas %u B", name.c_str(), bl[i].count, bl[i].bytes);
-        } else sprintf(b, "%s %u %u B", bl[i].id.c_str(), bl[i].count, bl[i].bytes);
+            snprintf(b, sizeof(b), "JCLP '%s' %u pistas %u B", name.c_str(), bl[i].count, bl[i].bytes);
+        } else snprintf(b, sizeof(b), "%s %u %u B", bl[i].id.c_str(), bl[i].count, bl[i].bytes);
         lines.push_back(b);
     }
     return true;
@@ -753,8 +753,10 @@ bool W3dAnimSetUnhook(W3dResource* r, const char* reason, int n) {
     if (r->refTotal <= 0 && r->state != W3DREC_READY) return W3dResourceForget(W3DREC_ANIMSET, r->id);
     // con usuarios: a una clave que no es una entrada, armada sobre la ENTRADA (sin los prefijos
     // de un desenganche anterior). Cuando el ultimo usuario lo suelte, el almacen lo libera.
-    char b[64]; sprintf(b, "#%s%d:", reason ? reason : "", n);
-    W3dResourceRename(W3DREC_ANIMSET, r->id, std::string(b) + W3dAnimSetIdEntry(r->id));
+    char suffix[32];
+    snprintf(suffix, sizeof(suffix), "%d:", n);
+    W3dResourceRename(W3DREC_ANIMSET, r->id,
+                      std::string("#") + (reason ? reason : "") + suffix + W3dAnimSetIdEntry(r->id));
     return false;
 }
 
@@ -862,7 +864,7 @@ bool W3dArmatureAssignAnimSet(Armature* a, const std::string& name, const std::v
         for (size_t i = 0; i < indices->size(); i++)
             if ((*indices)[i] < 0 || (*indices)[i] >= (int)nClips) {
                 char b[160];
-                sprintf(b, "el clip %d no existe en el animset (tiene %d)", (*indices)[i], (int)nClips);
+                snprintf(b, sizeof(b), "el clip %d no existe en el animset (tiene %d)", (*indices)[i], (int)nClips);
                 if (reason) *reason = b;
                 W3dResourceRelease(r, W3DREC_PERMANENT);
                 return false;
@@ -1013,7 +1015,7 @@ static bool AnimSetInMemory(Armature* a) {
     W3dAnimSetFootprint((const unsigned char*)bytes.data(), bytes.size(), set->footprint1, set->footprint2);
     set->fileSize = bytes.size();
     set->data.clips = a->animations;
-    char b[48]; sprintf(b, "#memoria%d:", ++gInMemory);
+    char b[48]; snprintf(b, sizeof(b), "#memoria%d:", ++gInMemory);
     W3dResource* r = W3dResourceRegisterExternal(W3DREC_ANIMSET, std::string(b) + set->name, set, MemoryOf(set));
     if (!r) { set->data.clips.clear(); delete set; return false; }   // (los clips siguen siendo de 'a')
     a->animsRec = r;   // RegisterExternal deja refTotal = 1: la de 'a'
@@ -1260,7 +1262,7 @@ bool W3dHierNewLibrary(Object* o, const std::string& name) {
     W3dAnimSetsEnsureOps();
     W3dAnimSet* set = new W3dAnimSet();
     set->name = W3dHierFreeLibraryName(name);
-    char b[48]; sprintf(b, "#memoria%d:", ++gInMemory);
+    char b[48]; snprintf(b, sizeof(b), "#memoria%d:", ++gInMemory);
     W3dResource* r = W3dResourceRegisterExternal(W3DREC_ANIMSET, std::string(b) + set->name, set, MemoryOf(set));
     if (!r) { delete set; return false; }
     W3dHierRoot* j = HierOf(o);
@@ -1440,7 +1442,7 @@ static std::string Segment(const Object* p, const Object* x) {
         n++;
     }
     if (n <= 1) return base;
-    char b[24]; sprintf(b, "#%d", k);
+    char b[24]; snprintf(b, sizeof(b), "#%d", k);
     return base + b;
 }
 std::string W3dHierPath(const Object* root, const Object* n) {

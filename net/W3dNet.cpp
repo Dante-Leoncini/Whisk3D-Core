@@ -165,7 +165,7 @@ struct Direction {
 std::string Text(const Direction& d) {
     const unsigned char* b = (const unsigned char*)&d.ip;
     char s[32];
-    sprintf(s, "%u.%u.%u.%u:%u", b[0], b[1], b[2], b[3], (unsigned)ntohs(d.port));
+    snprintf(s, sizeof(s), "%u.%u.%u.%u:%u", b[0], b[1], b[2], b[3], (unsigned)ntohs(d.port));
     return s;
 }
 
@@ -231,7 +231,7 @@ SocketNet OpenSocket(unsigned short port, std::string& error) {
     a.sin_port = htons(port);
     if (bind(s, (struct sockaddr*)&a, sizeof(a)) != 0) {
         char m[96];
-        sprintf(m, "el puerto %u esta ocupado (otra partida en este equipo?)", (unsigned)port);
+        snprintf(m, sizeof(m), "el puerto %u esta ocupado (otra partida en este equipo?)", (unsigned)port);
         error = port ? m : "no se pudo abrir un puerto";
 #if defined(W3D_NET_WINSOCK)
         closesocket(s);
@@ -772,7 +772,7 @@ std::string DefaultName() {
 #endif
     if (defaultValue.empty() || defaultValue == "localhost") {
         char s[32];
-        sprintf(s, "Whisk3D-%04u", Random32() % 10000);
+        snprintf(s, sizeof(s), "Whisk3D-%04u", Random32() % 10000);
         defaultValue = s;
     }
     return defaultValue;
@@ -798,7 +798,7 @@ std::string DirectionLocal() {
     const netif_t* n = net_default_dev;
     if (!n || !n->ip_addr[0]) return std::string();
     char s[20];
-    sprintf(s, "%d.%d.%d.%d", n->ip_addr[0], n->ip_addr[1], n->ip_addr[2], n->ip_addr[3]);
+    snprintf(s, sizeof(s), "%d.%d.%d.%d", n->ip_addr[0], n->ip_addr[1], n->ip_addr[2], n->ip_addr[3]);
     return s;
 #elif !defined(W3D_NET_NONE)
     // (sin la lista de interfaces: la que usaria para salir; conectar un socket UDP no manda nada)

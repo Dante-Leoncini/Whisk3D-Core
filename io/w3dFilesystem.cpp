@@ -22,6 +22,10 @@
     #if !defined(W3D_SYMBIAN)
         #include <limits.h>
     #endif
+    #if defined(__APPLE__)
+        #include <mach-o/dyld.h>
+        #include <stdlib.h> // realpath
+    #endif
 #endif
 
 #include "w3dFilesystem.h"
@@ -349,6 +353,22 @@ namespace w3dFileSystem {
         char cwd[PATH_MAX];
         if (getcwd(cwd, sizeof(cwd))) return std::string(cwd);
         return "ms0:/PSP/GAME/Whisk3D";
+    #elif defined(__APPLE__)
+        // Finder no garantiza que el directorio de trabajo sea el del bundle.
+        char buffer[PATH_MAX];
+        uint32_t size = sizeof(buffer);
+        std::string path;
+        if (_NSGetExecutablePath(buffer, &size) == 0) {
+            path = buffer;
+        } else if (size > sizeof(buffer)) {
+            std::vector<char> storage(size);
+            if (_NSGetExecutablePath(&storage[0], &size) == 0) path = &storage[0];
+        }
+        if (path.empty()) return path;
+        char resolved[PATH_MAX];
+        if (realpath(path.c_str(), resolved)) path = resolved;
+        const size_t slash = path.find_last_of('/');
+        return slash == std::string::npos ? std::string() : Normalizes(path.substr(0, slash));
     #else
         char result[PATH_MAX];
         ssize_t count = readlink("/proc/self/exe", result, PATH_MAX);
