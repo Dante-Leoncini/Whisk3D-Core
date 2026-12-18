@@ -14,7 +14,7 @@
 // --- header de gráficos del backend ---
 #ifdef W3D_SYMBIAN
     #include <GLES/gl.h>            // N95: OpenGL ES 1.1
-#elif defined(__EMSCRIPTEN__)
+#elif defined(__EMSCRIPTEN__) || defined(W3D_IOS)
     #include <GLES2/gl2.h>          // WebGL / OpenGL ES 2.0 (sin GLU)
     #ifdef W3D_STB_IMPL
         #define STB_IMAGE_IMPLEMENTATION
@@ -49,7 +49,7 @@
 // GL_GENERATE_MIPMAP de ES 1.1 / GL 1.4 no existe ahi (GL_INVALID_ENUM) y la textura quedaba sin niveles -> incompleta
 // con un filtro de mipmaps -> se muestreaba NEGRA (el N8: la UI salia gris con manchas negras).
 // (Android con el pipeline fijo -W3D_GLES1, OpenGL ES 1.1- arma la piramide como el N95: GL_GENERATE_MIPMAP)
-#if (defined(__ANDROID__) && !defined(W3D_GLES1)) || defined(__EMSCRIPTEN__) || (defined(W3D_SYMBIAN) && defined(W3D_GLES2))
+#if (defined(__ANDROID__) && !defined(W3D_GLES1)) || defined(__EMSCRIPTEN__) || defined(W3D_IOS) || (defined(W3D_SYMBIAN) && defined(W3D_GLES2))
     #define W3D_MIPS_ES2
 #endif
 #if defined(W3D_SYMBIAN) && defined(W3D_GLES2)
@@ -66,7 +66,7 @@ extern "C" GL_API void GL_APIENTRY glGenerateMipmap(GLenum target);
 // FILTRADO ANISOTROPICO (solo PC de escritorio, GL_EXT_texture_filter_anisotropic): con mipmaps el piso y los caminos
 // vistos en angulo rasante se borroneaban (el trilineal promedia en cuadrado). Con 8x se ven nitidos casi gratis en
 // cualquier GPU de PC. El N95 (ES 1.1), Android y la web quedan como estaban.
-#if !defined(W3D_SYMBIAN) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+#if !defined(W3D_SYMBIAN) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__) && !defined(W3D_IOS)
 #ifndef GL_TEXTURE_MAX_ANISOTROPY_EXT
 #define GL_TEXTURE_MAX_ANISOTROPY_EXT 0x84FE
 #define GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT 0x84FF
@@ -982,7 +982,7 @@ bool LoadTexture(const char* path, unsigned int& outId, int* outW, int* outH) {
 #endif
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filterMin);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filterPix);
-#elif defined(__EMSCRIPTEN__)
+#elif defined(__EMSCRIPTEN__) || defined(W3D_IOS)
     // WebGL: POT -> piramide con glGenerateMipmap; NPOT -> sin mips + CLAMP (WebGL1
     // pide POT para mipmaps/REPEAT).
     if (type != GL_UNSIGNED_BYTE) glPixelStorei(GL_UNPACK_ALIGNMENT, 2);

@@ -960,6 +960,9 @@ namespace w3dFileSystem {
         char cwd[PATH_MAX];
         if (getcwd(cwd, sizeof(cwd)) && std::string(cwd).compare(0, 4, "ef0:") == 0) return "ef0:/";
         return "ms0:/";
+    #elif defined(W3D_IOS)
+        const char* home = std::getenv("HOME");
+        return (home && *home) ? Normalizes(std::string(home) + "/Documents") : gUserDataDir;
     #elif defined(__ANDROID__)
         // almacenamiento COMPARTIDO del usuario (Descargas, DCIM, etc.), NO el
         // sandbox de la app. El permiso de lectura lo pide la app; sin permiso

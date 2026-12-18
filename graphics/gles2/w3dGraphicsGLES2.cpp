@@ -41,7 +41,7 @@
 // W3D_ES2_NATIVE: la plataforma trae ES 2.0 de verdad (headers + lib), sin cargar funciones a mano ni GLSL de escritorio.
 // W3D_VKGL: este archivo compilado como el backend VULKAN (graphics/vulkan/w3dGraphicsVk.cpp): sus glFoo son vkglFoo, un ES 2.0
 // hecho con Vulkan (graphics/vulkan/w3dVkGL.cpp), y los shaders van como en ES (los traduce el)
-#if defined(__EMSCRIPTEN__) || defined(__ANDROID__) || defined(W3D_SYMBIAN) || defined(W3D_VKGL)
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__) || defined(W3D_IOS) || defined(W3D_SYMBIAN) || defined(W3D_VKGL)
     #define W3D_ES2_NATIVE
 #endif
 
@@ -1615,6 +1615,8 @@ static int WindowHeight(){
     return 0;
 }
 #endif
+// UIKit dibuja sobre un framebuffer de la vista, cuyo identificador puede ser distinto de cero.
+static GLuint windowFramebuffer = 0;
 #if defined(W3D_ES2_NATIVE)
 static const char* ColorOf(const unsigned char* p){
     const bool r = p[0] > 128, g = p[1] > 128, b = p[2] > 128;
@@ -1628,7 +1630,7 @@ static void TestScreenCopy(){
     const int height = vp[3] > 4 ? vp[1] + vp[3] : 4;   // (al empezar, el viewport es la ventana)
     static const struct { int y; float r, g, b; } kPaint[4] = {
         {0, 1,0,0}, {1, 0,0,1}, {-2, 0,1,0}, {-1, 1,1,0} };   // (negativos: desde arriba)
-    W3D_GLC(glBindFramebuffer(GL_FRAMEBUFFER,0));
+    W3D_GLC(glBindFramebuffer(GL_FRAMEBUFFER,windowFramebuffer));
     W3D_GLC(glEnable(GL_SCISSOR_TEST));
     for(int i=0;i<4;i++){
         W3D_GLC(glScissor(0,kPaint[i].y >= 0 ? kPaint[i].y : height + kPaint[i].y,1,1));
@@ -1647,7 +1649,7 @@ static void TestScreenCopy(){
     unsigned char copy[8] = {0,0,0,0, 0,0,0,0};
     const bool fbo = glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE;
     if(fbo) W3D_GLC(glReadPixels(0,0,1,2,GL_RGBA,GL_UNSIGNED_BYTE,copy));
-    W3D_GLC(glBindFramebuffer(GL_FRAMEBUFFER,0)); W3D_GLC(glDeleteFramebuffers(1,&f));
+    W3D_GLC(glBindFramebuffer(GL_FRAMEBUFFER,windowFramebuffer)); W3D_GLC(glDeleteFramebuffers(1,&f));
     W3D_GLC(glDeleteTextures(1,&t)); W3D_GLC(glBindTexture(GL_TEXTURE_2D,boundTex));
     W3D_GLC(glScissor(box[0],box[1],box[2],box[3]));
     if(!clip) W3D_GLC(glDisable(GL_SCISSOR_TEST));
@@ -2129,7 +2131,7 @@ int ShadowMapBegin(int w, int h){
         W3D_GLC(glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, shadowTex, 0));
         W3D_GLC(glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, shadowRb));
         if(glGetError() != GL_NO_ERROR || W3D_GLC(glCheckFramebufferStatus(GL_FRAMEBUFFER)) != GL_FRAMEBUFFER_COMPLETE){
-            W3D_GLC(glBindFramebuffer(GL_FRAMEBUFFER, capActive ? capFbo : 0));
+            W3D_GLC(glBindFramebuffer(GL_FRAMEBUFFER, capActive ? capFbo : windowFramebuffer));
             ShadowMapDelete();
             shadowUnavailableSizes.insert(size);
             w3dLogfW("[w3dGLES2] no se pudo crear el atlas de sombras de %dx%d", w, h);
@@ -2174,7 +2176,7 @@ void ShadowMapFinish(){
     if(passEsp != 5) return;
     BatchEmpty();
     passEsp = 0;
-    W3D_GLC(glBindFramebuffer(GL_FRAMEBUFFER, capActive ? capFbo : 0));
+    W3D_GLC(glBindFramebuffer(GL_FRAMEBUFFER, capActive ? capFbo : windowFramebuffer));
     Viewport((int)shadowVpPrev[0], (int)shadowVpPrev[1], (int)shadowVpPrev[2], (int)shadowVpPrev[3]);
     if(shadowScPrev){ Scissor(shadowScRect[0], shadowScRect[1], shadowScRect[2], shadowScRect[3]); Enable(ScissorTest); }
 }
@@ -2209,7 +2211,7 @@ bool CaptureBegin(int w, int h){
         W3D_GLC(glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, capTex, 0));
         W3D_GLC(glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, capRb));
         if(W3D_GLC(glCheckFramebufferStatus(GL_FRAMEBUFFER)) != GL_FRAMEBUFFER_COMPLETE){
-            W3D_GLC(glBindFramebuffer(GL_FRAMEBUFFER, 0));
+            W3D_GLC(glBindFramebuffer(GL_FRAMEBUFFER, windowFramebuffer));
             CaptureDelete();
             w3dLogfW("[w3dGLES2] la imagen fuera de pantalla (%dx%d) no se puede armar en este GL", w, h);
             return false;
@@ -2227,7 +2229,7 @@ void CaptureFinish(){
     if(!capActive) return;
     BatchEmpty();
     capActive = false;
-    W3D_GLC(glBindFramebuffer(GL_FRAMEBUFFER, 0));
+    W3D_GLC(glBindFramebuffer(GL_FRAMEBUFFER, windowFramebuffer));
     Viewport((int)capVpPrev[0], (int)capVpPrev[1], (int)capVpPrev[2], (int)capVpPrev[3]);
     if(capScPrev){ Scissor(capScRect[0], capScRect[1], capScRect[2], capScRect[3]); Enable(ScissorTest); }
     else if(cap_scissor) Disable(ScissorTest);
@@ -4116,6 +4118,11 @@ void PointSpriteCoordReplace(bool on){ pointSprite=on; } // samplear la textura 
 //  Init: carga las funciones GL2.0 (desktop) y compila el shader
 // ============================================================================
 void GLES2Init(void* (*getProc)(const char*)){
+#ifdef W3D_IOS
+    GLint framebuffer = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &framebuffer);
+    windowFramebuffer = (GLuint)framebuffer;
+#endif
 #if !defined(W3D_ES2_NATIVE)
     glCreateShader=(PFcreateShader)getProc("glCreateShader");
     glShaderSource=(PFshaderSource)getProc("glShaderSource");
@@ -4179,7 +4186,7 @@ void GLES2Init(void* (*getProc)(const char*)){
 W3D_BACKEND_CLOSE   // (el namespace propio de este backend)
 } // namespace w3dEngine
 
-#if defined(__ANDROID__) && !defined(W3D_BACKEND_NS)   // (con varios backends lo define graphics/w3dGraphicsDispatch.cpp)
+#if (defined(__ANDROID__) || defined(W3D_IOS)) && !defined(W3D_BACKEND_NS)   // (con varios backends lo define graphics/w3dGraphicsDispatch.cpp)
 #include "w3dBase.h"
     void w3dSetColor(const ColorType c[4]) {
         w3dEngine::Color4f(c[0], c[1], c[2], c[3]);

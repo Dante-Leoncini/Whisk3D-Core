@@ -19,6 +19,11 @@ function(w3d_configure_graphics_backend TARGET)
         target_link_libraries(${TARGET} PRIVATE ws2_32)
         target_compile_definitions(${TARGET} PRIVATE SDL_MAIN_HANDLED)
 
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        find_library(W3D_OPENGLES_FRAMEWORK OpenGLES REQUIRED)
+        target_compile_definitions(${TARGET} PRIVATE W3D_IOS GL_SILENCE_DEPRECATION)
+        target_link_libraries(${TARGET} PRIVATE "${W3D_OPENGLES_FRAMEWORK}")
+
     elseif(APPLE)
         # OpenGL de escritorio (macOS). GL/GLU vienen en el framework OpenGL (deprecado pero funcional).
         find_package(OpenGL REQUIRED)
