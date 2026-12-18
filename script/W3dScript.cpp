@@ -1664,17 +1664,23 @@ static int PushTransformLua(lua_State* L, const Vector3& v, int axisLua) {
 }
 
 // ---- POSICION -------------------------------------------------------------
-template<int axisLua>
-static int LPosition(lua_State* L) {
+static int PositionLua(lua_State* L, int axisLua) {
     Object* o = W3dScriptParamObject(L, 1);
     return PushTransformLua(L, o ? o->pos : Vector3(), axisLua);
 }
 
-template<int axisLua>
-static int LGlobalPosition(lua_State* L) {
+static int GlobalPositionLua(lua_State* L, int axisLua) {
     Object* o = W3dScriptParamObject(L, 1);
     return PushTransformLua(L, o ? o->GetGlobalPosition() : Vector3(), axisLua);
 }
+static int LPosition(lua_State* L) { return PositionLua(L, -1); }
+static int LPositionX(lua_State* L) { return PositionLua(L, 0); }
+static int LPositionY(lua_State* L) { return PositionLua(L, 1); }
+static int LPositionZ(lua_State* L) { return PositionLua(L, 2); }
+static int LGlobalPosition(lua_State* L) { return GlobalPositionLua(L, -1); }
+static int LGlobalPositionX(lua_State* L) { return GlobalPositionLua(L, 0); }
+static int LGlobalPositionY(lua_State* L) { return GlobalPositionLua(L, 1); }
+static int LGlobalPositionZ(lua_State* L) { return GlobalPositionLua(L, 2); }
 // setPosition(o, x, y, z): TELETRANSPORTAR. Set ABSOLUTO, salto instantaneo, sin recorrido y sin
 // fisica (no choca con nada en el camino). Para el movimiento del juego se usa move().
 static int LSetPosition(lua_State* L) {
@@ -1702,14 +1708,12 @@ static int LMove(lua_State* L) {
 // ---- ROTACION (grados) ----------------------------------------------------
 // getRotation(o) -> x, y, z en GRADOS (el euler de display: conserva las vueltas enteras). Los mismos tres
 // numeros que muestra el panel: la 'z' de Lua es el giro alrededor de la vertical (la Y del motor).
-template<int axisLua>
-static int LRotation(lua_State* L) {
+static int RotationLua(lua_State* L, int axisLua) {
     Object* o = W3dScriptParamObject(L, 1);
     return PushTransformLua(L, o ? o->rotEuler : Vector3(), axisLua);
 }
 
-template<int axisLua>
-static int LGlobalRotation(lua_State* L) {
+static int GlobalRotationLua(lua_State* L, int axisLua) {
     Object* o = W3dScriptParamObject(L, 1);
     if (!o) { lua_pushnil(L); return 1; }
     Matrix4 world;
@@ -1731,6 +1735,14 @@ static int LGlobalRotation(lua_State* L) {
     // Orden 5 = Rx*Ry*Rz del motor, el mismo orden de getRotation.
     return PushTransformLua(L, W3dEulerFromMatrix(world, 5), axisLua);
 }
+static int LRotation(lua_State* L) { return RotationLua(L, -1); }
+static int LRotationX(lua_State* L) { return RotationLua(L, 0); }
+static int LRotationY(lua_State* L) { return RotationLua(L, 1); }
+static int LRotationZ(lua_State* L) { return RotationLua(L, 2); }
+static int LGlobalRotation(lua_State* L) { return GlobalRotationLua(L, -1); }
+static int LGlobalRotationX(lua_State* L) { return GlobalRotationLua(L, 0); }
+static int LGlobalRotationY(lua_State* L) { return GlobalRotationLua(L, 1); }
+static int LGlobalRotationZ(lua_State* L) { return GlobalRotationLua(L, 2); }
 // setRotation(o, x, y, z): orientacion ABSOLUTA en grados, el euler del PANEL (lo mismo que devuelve
 // getRotation(): van y vuelven sin perderse). Usa SetRotEuler para que el euler mande y el quaternion se
 // derive: asi no se pierden las vueltas ni se desincroniza el panel. OJO: ese euler es el XYZ del MOTOR
@@ -2421,27 +2433,27 @@ static void RegisterAPI(lua_State* L) {
     lua_pushcfunction(L, LType);        lua_setglobal(L, "getType");
     lua_pushcfunction(L, LName);      lua_setglobal(L, "getName");
     // posicion: setPosition = teletransporte (absoluto) / mover = relativo por frame (con fisica)
-    lua_pushcfunction(L, LPosition<-1>); lua_setglobal(L, "getPosition");
-    lua_pushcfunction(L, LPosition<-1>); lua_setglobal(L, "getLocalPosition");
-    lua_pushcfunction(L, LPosition<0>);  lua_setglobal(L, "getPositionX");
-    lua_pushcfunction(L, LPosition<1>);  lua_setglobal(L, "getPositionY");
-    lua_pushcfunction(L, LPosition<2>);  lua_setglobal(L, "getPositionZ");
-    lua_pushcfunction(L, LGlobalPosition<-1>); lua_setglobal(L, "getGlobalPosition");
-    lua_pushcfunction(L, LGlobalPosition<0>);  lua_setglobal(L, "getGlobalPositionX");
-    lua_pushcfunction(L, LGlobalPosition<1>);  lua_setglobal(L, "getGlobalPositionY");
-    lua_pushcfunction(L, LGlobalPosition<2>);  lua_setglobal(L, "getGlobalPositionZ");
+    lua_pushcfunction(L, LPosition); lua_setglobal(L, "getPosition");
+    lua_pushcfunction(L, LPosition); lua_setglobal(L, "getLocalPosition");
+    lua_pushcfunction(L, LPositionX); lua_setglobal(L, "getPositionX");
+    lua_pushcfunction(L, LPositionY); lua_setglobal(L, "getPositionY");
+    lua_pushcfunction(L, LPositionZ); lua_setglobal(L, "getPositionZ");
+    lua_pushcfunction(L, LGlobalPosition); lua_setglobal(L, "getGlobalPosition");
+    lua_pushcfunction(L, LGlobalPositionX); lua_setglobal(L, "getGlobalPositionX");
+    lua_pushcfunction(L, LGlobalPositionY); lua_setglobal(L, "getGlobalPositionY");
+    lua_pushcfunction(L, LGlobalPositionZ); lua_setglobal(L, "getGlobalPositionZ");
     lua_pushcfunction(L, LSetPosition); lua_setglobal(L, "setPosition");
     lua_pushcfunction(L, LMove);       lua_setglobal(L, "move");
     // rotacion en grados: setRotation = absoluta / girar = relativa por frame
-    lua_pushcfunction(L, LRotation<-1>); lua_setglobal(L, "getRotation");
+    lua_pushcfunction(L, LRotation); lua_setglobal(L, "getRotation");
     lua_pushcfunction(L, LSetRotation); lua_setglobal(L, "setRotation");
-    lua_pushcfunction(L, LRotation<0>);  lua_setglobal(L, "getRotationX");
-    lua_pushcfunction(L, LRotation<1>);  lua_setglobal(L, "getRotationY");
-    lua_pushcfunction(L, LRotation<2>);  lua_setglobal(L, "getRotationZ");
-    lua_pushcfunction(L, LGlobalRotation<-1>); lua_setglobal(L, "getGlobalRotation");
-    lua_pushcfunction(L, LGlobalRotation<0>);  lua_setglobal(L, "getGlobalRotationX");
-    lua_pushcfunction(L, LGlobalRotation<1>);  lua_setglobal(L, "getGlobalRotationY");
-    lua_pushcfunction(L, LGlobalRotation<2>);  lua_setglobal(L, "getGlobalRotationZ");
+    lua_pushcfunction(L, LRotationX); lua_setglobal(L, "getRotationX");
+    lua_pushcfunction(L, LRotationY); lua_setglobal(L, "getRotationY");
+    lua_pushcfunction(L, LRotationZ); lua_setglobal(L, "getRotationZ");
+    lua_pushcfunction(L, LGlobalRotation); lua_setglobal(L, "getGlobalRotation");
+    lua_pushcfunction(L, LGlobalRotationX); lua_setglobal(L, "getGlobalRotationX");
+    lua_pushcfunction(L, LGlobalRotationY); lua_setglobal(L, "getGlobalRotationY");
+    lua_pushcfunction(L, LGlobalRotationZ); lua_setglobal(L, "getGlobalRotationZ");
     lua_pushcfunction(L, LSetRotationX); lua_setglobal(L, "setRotationX");
     lua_pushcfunction(L, LSetRotationY); lua_setglobal(L, "setRotationY");
     lua_pushcfunction(L, LSetRotationZ); lua_setglobal(L, "setRotationZ");

@@ -265,10 +265,10 @@ static LocalShadowTile gLocalTiles[MAX_LIGHTS * 6 + 4];
 
 static uint64_t ShadowHash(uint64_t seed, const void* data, size_t size) {
     const unsigned char* bytes = static_cast<const unsigned char*>(data);
-    for (size_t i = 0; i < size; ++i) seed = (seed ^ bytes[i]) * UINT64_C(1099511628211);
+    for (size_t i = 0; i < size; ++i) seed = (seed ^ bytes[i]) * 1099511628211ULL;
     return seed;
 }
-static const uint64_t kShadowSeed = UINT64_C(14695981039346656037);
+static const uint64_t kShadowSeed = 14695981039346656037ULL;
 
 struct LocalCaster {
     V3 center, extent;
@@ -386,7 +386,10 @@ void DrawLocalShadows(Light** lights, const std::vector<Piece>& pieces, const Ma
         const V3 origin = Point(world, Mk(light->position[0], light->position[1], light->position[2]));
         const V3 originToEye = Mk(eye.x-origin.x, eye.y-origin.y, eye.z-origin.z);
         // El margen cambia en escalones para no reconstruir los mapas al mover la cámara.
-        float far = powf(2.0f, ceilf(log2f(distance + sqrtf(Dot(originToEye, originToEye)))));
+        const float reach = distance + sqrtf(Dot(originToEye, originToEye));
+        int exponent = 0;
+        const double fraction = frexp(reach, &exponent);
+        float far = reach > 0.0f ? (float)ldexp(1.0, exponent - (fraction == 0.5 ? 1 : 0)) : 0.0f;
         if (light->distance > 0.0f && light->distance < far && !light->area) far = light->distance;
         const float near = (std::min)(0.05f, far * 0.02f);
         float* data = &gData[gfx::ShadowLocal + slot * 4];

@@ -325,6 +325,27 @@ double W3dAudioClock() {
     return t;
 }
 
+double W3dAudioPlaybackClock(double* mixedClock) {
+    if (!s_ready) {
+        if (mixedClock) *mixedClock = 0.0;
+        return 0.0;
+    }
+    W3dAudioBackendLock();
+    const double mixed = (double)s_clock / (double)s_rate;
+    double played = mixed;
+#ifdef W3D_SYMBIAN
+    static double last = 0.0;
+    played = mixed - W3dAudioBackendQueuedSeconds();
+    // Hardware feedback can have buffer-sized granularity.
+    if (played < last) played = last;
+    if (played > mixed) played = mixed;
+    last = played;
+#endif
+    if (mixedClock) *mixedClock = mixed;
+    W3dAudioBackendUnlock();
+    return played;
+}
+
 int W3dSoundPlayAt(W3dSound* s, float volume, bool loop, float pitch, float pan, double inSeg) {
     return W3dSoundPlayEnv(s, volume, loop, pitch, pan, inSeg, 0, 0.0f);
 }
@@ -937,6 +958,7 @@ void W3dSoundStopFade(int, float) {}
 void W3dSoundStopFadeAt(int, float, double) {}
 int  W3dSoundPlayAt(W3dSound*, float, bool, float, float, double) { return 0; }
 double W3dAudioClock() { return 0.0; }
+double W3dAudioPlaybackClock(double* mixedClock) { if (mixedClock) *mixedClock = 0.0; return 0.0; }
 void W3dSoundStopAll() {}
 int  W3dSoundPlayEnv(W3dSound*, float, bool, float, float, double, const W3dEnvelope*, float, float) { return 0; }
 void W3dSoundRelease(int) {}

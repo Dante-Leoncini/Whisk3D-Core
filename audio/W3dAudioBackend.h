@@ -16,6 +16,10 @@ bool W3dAudioBackendInit(int sampleRate);   // abre el dispositivo y arranca a p
 void W3dAudioBackendShutdown();
 void W3dAudioBackendLock();                 // exclusion con el hilo de audio
 void W3dAudioBackendUnlock();
+#ifdef W3D_SYMBIAN
+// Called with the mixer locked; no calls into the audio thread's stream.
+double W3dAudioBackendQueuedSeconds();
+#endif
 
 } // namespace w3dEngine
 

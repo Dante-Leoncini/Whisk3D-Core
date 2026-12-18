@@ -13,6 +13,7 @@
 
 #include "W3dAudio.h"
 #include "W3dAudioBackend.h"   // contrato con el dispatcher: firma verificada al compilar
+#include <algorithm>
 #include <e32base.h>
 #include <e32std.h>
 #include <MdaAudioOutputStream.h>
@@ -30,6 +31,19 @@ static TInt    s_rate = 22050;
 static const TInt KBufBytes = 4096;
 static TUint8  s_buf[2][KBufBytes];
 static TInt    s_bufIdx = 0;
+static TUint s_submittedBytes = 0, s_pendingBytes = 0, s_pendingTick = 0;
+
+// The stream's BufferCopied callback acknowledges a copy, not playback.
+// Interpolate from its hardware byte counter between feedback samples.
+static TUint QueuedBytes(TUint now) {
+#ifdef __WINS__
+    const double ticksPerSecond = 200.0;
+#else
+    const double ticksPerSecond = 1000.0;
+#endif
+    const double played = (now - s_pendingTick) * (double)s_rate * 4.0 / ticksPerSecond;
+    return played >= s_pendingBytes ? 0 : s_pendingBytes - (TUint)played;
+}
 
 class CW3dAudioStream : public CBase, public MMdaAudioOutputStreamCallback {
 public:
@@ -88,7 +102,18 @@ void CW3dAudioStream::WriteNext() {
     if (s_stop) { CActiveScheduler::Stop(); return; } // shutdown limpio: cortamos el pump
     TUint8* buf = s_buf[s_bufIdx];
     s_bufIdx ^= 1;
+    const TUint played = (TUint)iStream->GetBytes();
+    const TUint now = User::NTickCount();
     s_mutex.Wait();
+    const TUint queued = s_submittedBytes - played;
+    // Unsigned subtraction also handles the hardware counter wrapping.
+    // If a stream reset leaves the counter temporarily unusable, retain a
+    // bounded estimate until hardware feedback becomes valid again.
+    s_pendingBytes = queued <= (TUint)s_rate * 4u * 10u
+        ? queued : (std::min)(QueuedBytes(now), (TUint)KBufBytes);
+    s_pendingBytes += KBufBytes;
+    s_pendingTick = now;
+    s_submittedBytes += KBufBytes;
     W3dAudioMix((short*)buf, KBufBytes / 4);
     s_mutex.Signal();
     iDes.Set(buf, KBufBytes);
@@ -114,6 +139,8 @@ static TInt AudioThreadFunc(TAny*) {
 
 bool W3dAudioBackendInit(int rate) {
     s_rate = rate; s_stop = 0; s_bufIdx = 0;
+    s_submittedBytes = s_pendingBytes = 0;
+    s_pendingTick = User::NTickCount();
     if (s_mutex.CreateLocal() != KErrNone) return false;
     _LIT(KName, "W3dAudioThread");
     if (s_thread.Create(KName, AudioThreadFunc, 32768, NULL, NULL) != KErrNone) {
@@ -157,6 +184,9 @@ void W3dAudioBackendShutdown() {
 
 void W3dAudioBackendLock()   { s_mutex.Wait(); }
 void W3dAudioBackendUnlock() { s_mutex.Signal(); }
+double W3dAudioBackendQueuedSeconds() {
+    return (double)QueuedBytes(User::NTickCount()) / (s_rate * 4.0);
+}
 
 } // namespace w3dEngine
 

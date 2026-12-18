@@ -74,6 +74,9 @@ void W3dSoundStopFade(int voice, float fadeSeg);
 // anticipacion (W3dAudioClock() + unos ms) y el ritmo no depende de cuando corre el frame del juego.
 //   lua: t = relojAudio(); h = sound(wav, vol, pitch, loop, pan, t + 0.05); pararSonido(h, rampa, t + 0.05 + dur)
 double W3dAudioClock();
+// The playback clock accounts for queued output. mixedClock, if supplied,
+// receives the scheduling clock sampled under the same mixer lock.
+double W3dAudioPlaybackClock(double* mixedClock = 0);
 int  W3dSoundPlayAt(W3dSound* s, float volume, bool loop, float pitch, float pan, double inSeg);
 void W3dSoundStopFadeAt(int voice, float fadeSeg, double inSeg);
 void W3dSoundStopAll();

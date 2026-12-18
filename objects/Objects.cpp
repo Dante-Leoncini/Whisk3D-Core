@@ -2277,6 +2277,10 @@ void Object::Render(){
     w3dEngine::PopMatrix();
 }
 
+static bool StripChannelLess(const W3dStripRow& a, const W3dStripRow& b) {
+    return a.strip.channel < b.strip.channel;
+}
+
 // default del traversal: TODOS los hijos, en su orden del arbol
 void Object::RenderChildren(){
     if (W3dStripAny()) {
@@ -2288,10 +2292,7 @@ void Object::RenderChildren(){
                 if (W3dStripVisible(child)) inChannelOrder.push_back(W3dStripRow(child, *strip));
             } else child->Render();
         }
-        struct Compare {
-            bool operator()(const W3dStripRow& a, const W3dStripRow& b) const { return a.strip.channel < b.strip.channel; }
-        };
-        std::stable_sort(inChannelOrder.begin(), inChannelOrder.end(), Compare());
+        std::stable_sort(inChannelOrder.begin(), inChannelOrder.end(), StripChannelLess);
         for (size_t c = 0; c < inChannelOrder.size(); ++c) inChannelOrder[c].object->Render();
         return;
     }

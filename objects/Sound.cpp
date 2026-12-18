@@ -144,7 +144,11 @@ unsigned int W3dSoundWave(const std::string& file) {
     w3dEngine::W3dSound* s = W3dSoundLoad(file);
     if (!s && W3dEditorAudioAsync()) return 0;
     if (s) {
+#ifdef W3D_SYMBIAN
+        const int W = 1024, H = 32;
+#else
         const int W = 4096, H = 64;
+#endif
         std::vector<float> p(W);
         w3dEngine::W3dSoundPeaks(s, W, &p[0]);
         // Keep the same full-scale reference before and after gain changes.
@@ -157,7 +161,7 @@ unsigned int W3dSoundWave(const std::string& file) {
                 q[0] = q[1] = q[2] = q[3] = 255;
             }
         }
-        id = gfx::UploadRGBA(&px[0], W, H, true, false, true, false);
+        id = gfx::UploadRGBA(&px[0], W, H, true, false, true, true);
     }
     gWaves[file] = id;
     return id;
@@ -472,6 +476,10 @@ void W3dSoundsTickEditor() {
     // One master clock. main.cpp and Symbian leave CurrentFrame alone while
     // the mixer runs, so a changed playhead really is a seek, even by one frame.
     static double origin = 0.0;
+#ifdef W3D_SYMBIAN
+    static double presentationStart = 0.0;
+    static int presentationFrame = 0;
+#endif
     static int fps = 0;
     static unsigned owner = 0;
     const unsigned current = SceneCollection ? SceneCollection->serial : 0;
@@ -485,7 +493,12 @@ void W3dSoundsTickEditor() {
         // Prime the first audible clips before starting the clock. Queue later cuts
         // early on the independent decoder, without pausing an existing soundtrack.
         bool waiting = false;
-        if (W3dEditorAudioAsync()) for (size_t i = 0; i < list.size(); ++i) {
+        bool prime = W3dEditorAudioAsync();
+#ifdef W3D_SYMBIAN
+        // Load the first sound before anchoring the mixer and presentation clocks.
+        prime = prime || gJumpScene;
+#endif
+        if (prime) for (size_t i = 0; i < list.size(); ++i) {
             Sound* sound = list[i];
             if (!SoundStripAudible(sound) || !Visible(sound) || gFiles.count(sound->file)) continue;
             const W3dStrip* strip = SoundStrip(sound);
@@ -500,7 +513,16 @@ void W3dSoundsTickEditor() {
             fps = -1;
             return;
         }
+#ifdef W3D_SYMBIAN
+        double clock = 0.0;
+        const double played = w3dEngine::W3dAudioPlaybackClock(&clock);
+        if (gJumpScene) {
+            presentationStart = clock;
+            presentationFrame = CurrentFrame;
+        }
+#else
         const double clock = w3dEngine::W3dAudioClock();
+#endif
         if (gJumpScene) origin = clock - t;
         fps = AnimFPS;
         owner = current;
@@ -513,7 +535,20 @@ void W3dSoundsTickEditor() {
             gJumpScene = true;
         }
         t = (float)(clock - origin);
+#ifdef W3D_SYMBIAN
+        // Sound scheduling uses the mixer clock; the playhead follows audio
+        // that has actually reached the speaker. Keep a seek parked until
+        // previously queued output has drained.
+        const double elapsed = played > presentationStart ? played - presentationStart : 0.0;
+        double visibleFrame = presentationFrame + elapsed * rate;
+        if (EndFrame >= StartFrame && visibleFrame >= (double)EndFrame + 1.0) {
+            const double range = (double)EndFrame - StartFrame + 1.0;
+            visibleFrame -= floor((visibleFrame - StartFrame) / range) * range;
+        }
+        const int f = (int)floor(visibleFrame);
+#else
         const int f = (int)floor(frame + 1e-4);
+#endif
         if (f != CurrentFrame) { CurrentFrame = f; extern bool g_redraw; g_redraw = true; }
     } else {
         gJumpScene = (CurrentFrame - lastFrame) > 2 || CurrentFrame < lastFrame;
