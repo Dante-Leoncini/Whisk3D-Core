@@ -108,10 +108,6 @@ W3dRenderOpt g_render;
 unsigned g_renderGen = 0;
 float g_renderAspect = 640.0f / 480.0f; // 4:3 por defecto (igual que el default del render 640x480)
 
-GLfloat MaterialPreviewAmbient[4]  = { 0.3f, 0.3f, 0.3f, 1.0f };
-GLfloat MaterialPreviewDiffuse[4]  = { 1.0f, 1.0f, 1.0f, 1.0f };
-GLfloat MaterialPreviewSpecular[4] = { 0.2f, 0.2f, 0.2f, 1.0f };
-GLfloat MaterialPreviewPosition[4] = { -0.45f, 0.55f, 1.0f, 0.0f };
 
 bool g_showOverlays = true; // master de overlays (false = limpieza de pantalla, oculta TODO)
 int g_pureGame = 0;         // MODO JUEGO PURO (VERDE+0): 0 editor / 1 bandas / 2 cover

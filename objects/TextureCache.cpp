@@ -29,12 +29,15 @@
 // ============================================================================
 
 #include "Textures.h"
+
 #include "Materials.h"       // limpiar los Texture* de los materiales al liberar
 #include "w3dTexture.h"      // TextureSize / DeleteTexture del motor
 #include "w3dGraphics.h"     // PixelatedGlobal (decide si hay piramide de mipmaps)
 #include "io/W3dResources.h" // el almacen: identidad + refcount + fallos + stats
 #include <set>
 #include <string>
+
+bool (*W3dPSXReadEditedPixels)(Texture*) = 0;
 
 // cuantas texturas del vector global son "de la UI" (font/origen/cursor3d/
 // relationshipLine/lamp). Medio editor las indexa por POSICION -- Textures[0],
@@ -295,6 +298,8 @@ bool TexturePurge(Texture* t) {
     // la GPU se libera YA (es lo que pesa); el objeto queda para los punteros viejos
     if (t->iID) w3dEngine::DeleteTexture((unsigned int)t->iID);
     t->iID = 0;
+    t->psxImageId = 0;
+    std::vector<unsigned char>().swap(t->psxPixels);
     // el almacen la olvida SIN liberarla (Olvidar no llama al op Liberar): nadie la vuelve a
     // obtener por su ruta, y un TextureTake posterior de esa ruta la carga como nueva
     W3dResource* r = W3dResourceFind(W3DREC_TEXTURE, TexKey(t->path));

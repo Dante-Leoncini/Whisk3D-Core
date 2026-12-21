@@ -113,7 +113,7 @@ unsigned W3dMsNow() { return 0; }
 // Si la escala entera mas cercana (2x, 3x...) queda cerca, se usa esa (pixeles parejos) y crece en los dos sentidos.
 // El diseno es el minimo: con una ventana mas chica que el, queda como siempre. Lo llaman el update (antes de los
 // scripts: ven el lienzo de este cuadro) y el render (con la zona segura del cuadro).
-static float g_fillSafeW = 0.0f, g_fillSafeH = 0.0f;   // la zona segura del ultimo cuadro (la fija W3dGameRender)
+static float g_fillSafeW = 0.0f, g_fillSafeH = 0.0f;   // el marco disponible para el HUD
 static void CanvasFill(UI* ug) {
     if (!ug || ug->sameAsRender || !ug->fillScreen || g_fillSafeW < 1.0f || g_fillSafeH < 1.0f) return;
     if (ug->fillBaseW < 1.0f || ug->fillBaseH < 1.0f) { ug->fillBaseW = ug->width; ug->fillBaseH = ug->height; }
@@ -142,8 +142,7 @@ static UI* UIGame() {
     return 0;
 }
 
-// mapeo del ULTIMO render (ventana -> lienzo) para el INPUT (WinToCanvas): escala + offset del letterbox /
-// zona segura. Lo fija W3dGameRender cada frame (y ademas se lo pasa a BindsJuego para safeArea/uiBox).
+// Mapeo ventana -> lienzo compartido por el input y el HUD.
 static float gLastEsc = 1.0f, gLastX0 = 0.0f, gLastY0 = 0.0f;
 
 // ---------------------------------------------------------------------------
@@ -280,7 +279,11 @@ static void RuntimeInitSubtree(Object* o, bool restart) {
 }
 // callback de init de UNA escena (lo registra W3dSceneSetInit): lo llama el motor
 // al arrancar la inicial y en el init perezoso de cada escena destino de changeScene().
-static void RuntimeInitScene(UI* u, bool restart) { RuntimeInitSubtree((Object*)u, restart); }
+static int gWindowW = 0, gWindowH = 0;
+static void RuntimeInitScene(UI* u, bool restart) {
+    if (gWindowW > 0) W3dGamePrepareViewport(gWindowW, gWindowH);
+    RuntimeInitSubtree((Object*)u, restart);
+}
 // instantiate() de lua (un prefab del proyecto, io/Prefabs.h): lo nuevo arranca como lo del principio del juego
 // (sus cuerpos rigidos se crean ANTES de sus start(), como en W3dGameStart: un physicsVel() en el start() de
 // lo instanciado encuentra su cuerpo; sus scripts cargan, resuelven sus refs e inician). destroy() no necesita
@@ -562,14 +565,40 @@ void W3dGameTimes(float* ms3d, float* ms2d) {
     if (ms2d) *ms2d = gMs2D;
 }
 
-static void RenderScene3D(int winW, int winH, float sl, float st, float safeW, float safeH,
-                           float* mx0, float* my0, float* mw, float* mh) {
-    *mx0 = sl; *my0 = st; *mw = safeW; *mh = safeH;
+struct GameFrame {
+    float left, top, width, height; // area segura
+    float imageAspect, frameNX, frameNY;
+};
+
+static GameFrame GameFrameForWindow(int winW, int winH) {
+    GameFrame f;
+    const bool insetX = g_safeL + g_safeR < winW;
+    const bool insetY = g_safeT + g_safeB < winH;
+    f.left = insetX ? g_safeL : 0.0f;
+    f.top = insetY ? g_safeT : 0.0f;
+    f.width = winW - f.left - (insetX ? g_safeR : 0.0f);
+    f.height = winH - f.top - (insetY ? g_safeB : 0.0f);
+    f.imageAspect = f.width / f.height;
+    f.frameNX = f.frameNY = 1.0f;
+#ifdef W3D_GAME_3D
+    if (gHas3D && SceneCollection && CameraActive) {
+        const float aspect = CameraActive->DeclaredAspect();
+        if (aspect > 0.01f) {
+            W3dFramingFrame(f.imageAspect, aspect, 1.0f, &f.frameNX, &f.frameNY);
+            f.imageAspect = aspect;
+        }
+    }
+#endif
+    return f;
+}
+
+static void RenderScene3D(int winH, const GameFrame& frame) {
 #ifndef W3D_GAME_3D
-    (void)winW; (void)winH;   // juego 2D puro: no hay pase 3D compilado
+    (void)winH; (void)frame;   // juego 2D puro: no hay pase 3D compilado
 #else
     if (!gHas3D || !SceneCollection) return;
 
+    const float sl = frame.left, st = frame.top, safeW = frame.width, safeH = frame.height;
     // el juego NO dibuja chrome del editor: ni contornos de seleccion, ni gizmos,
     // ni iconos de luces/camaras/empties. Se apaga una vez por frame, antes del pase.
     g_showOverlays    = false;
@@ -612,21 +641,18 @@ static void RenderScene3D(int winW, int winH, float sl, float st, float safeW, f
         v.nearC = CameraActive->nearClip;
         v.farC  = CameraActive->farClip;
         v.ortho = CameraActive->orthographic;
-        float decl = CameraActive->DeclaredAspect();
-        v.imageAspect = (decl > 0.01f) ? decl : aspView;
     } else {
         // sin camara en la escena: la vista por defecto (el juego igual se ve)
         v.cam.pos = Vector3(0, 1, 6);
-        v.imageAspect = aspView;
     }
     // EL ASPECTO DEL RENDER = el de la imagen que se dibuja de verdad. En el editor lo fija el panel de Propiedades
     // (ancho/alto del render); en el juego compilado no hay panel y g_renderAspect se quedaba en el 4:3 por defecto.
     // Con una ventana de otro aspecto (16:9, el celular parado) screenRay/screenPoint/screenOf (MatrixScreen) y el
     // culling de la camara (Culling.cpp) calculaban con otro encuadre que el dibujado: el rayo no pasaba por donde
     // se tocaba y lo de los costados se podia recortar. Se actualiza cada cuadro: la ventana cambia y el celular gira.
-    g_renderAspect = v.imageAspect;
+    g_renderAspect = v.imageAspect = frame.imageAspect;
     // margen 1.0 = el encuadre ocupa TODO lo que puede (sin aire): lo que ve el jugador
-    W3dFramingFrame(aspView, v.imageAspect, 1.0f, &v.frameNX, &v.frameNY);
+    v.frameNX = frame.frameNX; v.frameNY = frame.frameNY;
     // ORTOGRAFICA: el volumen visible no depende de la distancia, asi que hace falta
     // una MEDIDA. El viewport del editor usa su distancia de orbita (concepto suyo);
     // un juego no tiene orbita, asi que se usa la distancia de la camara a su TARGET
@@ -661,67 +687,20 @@ static void RenderScene3D(int winW, int winH, float sl, float st, float safeW, f
         gfx::Viewport((int)sl, glY, (int)safeW, (int)safeH);
         W3dScene3DBands(safeW, safeH, v.frameNX, v.frameNY, 1.0f, 0.0f, 0.0f, true);
     }
-    // el rect de la IMAGEN, en px de ventana: ahi va el HUD
-    *mw  = safeW * v.frameNX; *mh = safeH * v.frameNY;
-    *mx0 = sl + (safeW - *mw) * 0.5f;
-    *my0 = st + (safeH - *mh) * 0.5f;
 #endif // W3D_GAME_3D
 }
 
-// dibuja la escena 3D (si hay) y encima la UI 2D del juego (el HUD)
-void W3dGameRender(int winW, int winH) {
-    if (winW < 1) winW = 1; if (winH < 1) winH = 1;
-    gfx::StatsFrame();   // (el contador de llamadas GL: cierra el cuadro anterior; la escena y el HUD declaran la suya)
-    // el lienzo del juego: la ventana REAL si la UI es "igual que el render" (dinamico), o su tamaño
-    // FIJO si no. Lo leen TANTO el script (CanvasSize) como el overlay (UI2D_WindowSize) -> coinciden.
-    // zona SEGURA (descuenta notch/barras): la UI se dibuja adentro; el fondo (clear) llena TODA la ventana,
-    // asi el color de fondo se ve DETRAS del notch pero la UI no queda tapada.
-    float sl = g_safeL, st = g_safeT, sr = g_safeR, sb = g_safeB;
-    if (sl + sr >= winW) { sl = 0; sr = 0; }
-    if (st + sb >= winH) { st = 0; sb = 0; }
-    float safeW = (float)winW - sl - sr, safeH = (float)winH - st - sb;
-    W3dScreenHeight = winH;
-    gfx::Viewport(0, 0, winW, winH);
-    // (con escena 3D de un proyecto que limpia el solo, no: su "Clear" limpia la ventana entera -el notch tambien- con
-    //  su color, y sin "Clear" no se limpia nada)
-    bool clear = true;
-#ifdef W3D_GAME_3D
-    if (gHas3D && SceneCollection && W3dHasConstructor() && W3dScene3DActive()) clear = false;
-#endif
-    if (clear) {
-        gfx::ClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-        gfx::Clear(gfx::ColorBuffer | gfx::DepthBuffer);
-    }
+static float gHudWidth = 0.0f, gHudHeight = 0.0f;
 
-    // ---- PASE 3D (si el juego tiene escena): la imagen del juego ----
-    // El HUD se dibuja DENTRO del rect que devuelve (el encuadre), no sobre la
-    // ventana entera: asi queda alineado con la imagen, igual que en el editor.
-    float hx0, hy0, hW, hH;
-    extern double W3dNowMs();
-    const double t0 = W3dNowMs();
-    RenderScene3D(winW, winH, sl, st, safeW, safeH, &hx0, &hy0, &hW, &hH);
-    const double t1 = W3dNowMs();
-    gMs3D = (float)(t1 - t0);
-
-    // ---- PASE 2D (el HUD) ----
+static void PrepareGameHUD(const GameFrame& frame) {
+    const float sl = frame.left, st = frame.top, safeW = frame.width, safeH = frame.height;
+    const float hW = safeW * frame.frameNX, hH = safeH * frame.frameNY;
+    const float hx0 = sl + (safeW - hW) * 0.5f, hy0 = st + (safeH - hH) * 0.5f;
     UI* ug = UIGame();
     g_fillSafeW = hW; g_fillSafeH = hH; CanvasFill(ug);   // (el lienzo que llena la pantalla, ver CanvasFill)
     bool equal = (ug && ug->sameAsRender);
     if (equal) { g_gameRenderW = hW; g_gameRenderH = hH; }
     else if (ug) { g_gameRenderW = ug->width; g_gameRenderH = ug->height; }
-    gfx::Viewport(0, 0, winW, winH);
-
-    gfx::MatrixMode(gfx::Projection); gfx::LoadIdentity();
-    gfx::Ortho(0, winW, winH, 0, -1, 1);
-    gfx::MatrixMode(gfx::ModelView); gfx::LoadIdentity();
-    // estado 2D (el MISMO que el Editor2D antes del overlay): sin depth/luz/getFog/
-    // cull, y con el vertex array activo (los rects y el texto lo esperan asi)
-    gfx::Disable(gfx::DepthTest); gfx::Disable(gfx::Lighting);
-    gfx::Disable(gfx::Fog); gfx::Disable(gfx::CullFace);
-    gfx::Disable(gfx::Blend); gfx::Disable(gfx::Texture2D);
-    gfx::DisableArray(gfx::NormalArray); gfx::DisableArray(gfx::ColorArray);
-    gfx::DisableArray(gfx::TexCoordArray); gfx::EnableArray(gfx::VertexArray);
-
     float lw, lh; UI2D_CanvasSize(&lw, &lh);
     if (lw < 1) lw = 1; if (lh < 1) lh = 1;
     float esc, dw, dh, x0, y0;
@@ -754,14 +733,58 @@ void W3dGameRender(int winW, int winH) {
           g_hudFrame[2] = hW / esc; g_hudFrame[3] = hH / esc;
       } }
 
+    gHudWidth = dw; gHudHeight = dh;
+    BindsGameRender(esc, x0, y0, sl, st, safeW, safeH);
+}
+
+void W3dGamePrepareViewport(int winW, int winH) {
+    gWindowW = winW > 0 ? winW : 1;
+    gWindowH = winH > 0 ? winH : 1;
+    PrepareGameHUD(GameFrameForWindow(gWindowW, gWindowH));
+}
+
+// dibuja la escena 3D (si hay) y encima la UI 2D del juego (el HUD)
+void W3dGameRender(int winW, int winH) {
+    if (winW < 1) winW = 1; if (winH < 1) winH = 1;
+    gfx::StatsFrame();   // (el contador de llamadas GL: cierra el cuadro anterior; la escena y el HUD declaran la suya)
+    GameFrame frame = GameFrameForWindow(winW, winH);
+    W3dScreenHeight = winH;
+    gfx::Viewport(0, 0, winW, winH);
+    // (con escena 3D de un proyecto que limpia el solo, no: su "Clear" limpia la ventana entera -el notch tambien- con
+    //  su color, y sin "Clear" no se limpia nada)
+    bool clear = true;
+#ifdef W3D_GAME_3D
+    if (gHas3D && SceneCollection && W3dHasConstructor() && W3dScene3DActive()) clear = false;
+#endif
+    if (clear) {
+        gfx::ClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        gfx::Clear(gfx::ColorBuffer | gfx::DepthBuffer);
+    }
+
+    // ---- PASE 3D (si el juego tiene escena): la imagen del juego ----
+    extern double W3dNowMs();
+    const double t0 = W3dNowMs();
+    RenderScene3D(winH, frame);
+    const double t1 = W3dNowMs();
+    gMs3D = (float)(t1 - t0);
+
+    // ---- PASE 2D (el HUD) ----
+    PrepareGameHUD(frame);
+    gfx::Viewport(0, 0, winW, winH);
+
+    gfx::MatrixMode(gfx::Projection); gfx::LoadIdentity();
+    gfx::Ortho(0, winW, winH, 0, -1, 1);
+    gfx::MatrixMode(gfx::ModelView); gfx::LoadIdentity();
+    // estado 2D (el MISMO que el Editor2D antes del overlay): sin depth/luz/getFog/
+    // cull, y con el vertex array activo (los rects y el texto lo esperan asi)
+    gfx::Disable(gfx::DepthTest); gfx::Disable(gfx::Lighting);
+    gfx::Disable(gfx::Fog); gfx::Disable(gfx::CullFace);
+    gfx::Disable(gfx::Blend); gfx::Disable(gfx::Texture2D);
+    gfx::DisableArray(gfx::NormalArray); gfx::DisableArray(gfx::ColorArray);
+    gfx::DisableArray(gfx::TexCoordArray); gfx::EnableArray(gfx::VertexArray);
+
     UI2D_BaseClip(0, 0, winW, winH);
-    // pedirle al overlay las posiciones RESUELTAS (para que uiBox() las lea desde el lua)
-    static std::vector<UI2DPos> positions;   // (reusado: sin volver a pedir memoria en cada cuadro)
-    positions.clear();
-    UI2D_DrawOverlay(x0, y0, dw, dh, esc, &positions);
-    // alimentar a BindsJuego el mapeo + el rect SEGURO (px de ventana) + las posiciones resueltas,
-    // para que safeArea()/uiBox() lean lo mismo que se dibujo (IGUAL que en el editor via SimJuego)
-    BindsGameRender(esc, x0, y0, sl, st, safeW, safeH, &positions);
+    UI2D_DrawOverlay(gLastX0, gLastY0, gHudWidth, gHudHeight, gLastEsc);
 #ifdef W3D_GAME_3D
     // las capturas que pidio lua CON el HUD (captureScreen(nombre, true): los cortes con fundido), como el
     // viewport del editor despues de su RenderUI
@@ -797,7 +820,7 @@ static void CaptureTick(int winW, int winH) {
 }
 
 // ---- input ----
-// convierte px de VENTANA a px del LIENZO (centro en 0,0) con el escalado del ultimo render. Lo comparten
+// convierte px de VENTANA a px del LIENZO (centro en 0,0) con el mapeo de la ventana actual. Lo comparten
 // las 3 entradas de puntero (tap/finger/mouse): solo cambian a que funcion del script le pasan cx,cy.
 static void WinToCanvas(int winX, int winY, float* cx, float* cy) {
     float lw, lh; UI2D_CanvasSize(&lw, &lh);

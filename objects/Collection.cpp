@@ -89,8 +89,11 @@ static bool BatchEligible(Mesh* m) {
     if (!m->vertex || m->vertexSize <= 0 || !m->faces || m->facesSize < 3) return false;
     for (size_t g = 0; g < m->materialsGroup.size(); g++) {
         Material* mt = m->materialsGroup[g].material;
+        const std::vector<Material*>& layers = m->materialsGroup[g].layersMat;
+        for (size_t c = 0; c < layers.size(); ++c)
+            if (layers[c] && layers[c]->UsesPSX()) return false;
         if (!mt) continue;   // material default: simple
-        if (mt->transparent || mt->chrome || mt->normalMap || !mt->layers.empty()) return false;
+        if (mt->UsesPSX() || mt->transparent || mt->chrome || mt->normalMap || !mt->layers.empty()) return false;
         if (mt->order_pass != 0 || mt->depth_bias != 0.0f || mt->bias_meters != 0.0f) return false;
         if (!mt->depth_test || !mt->depth_write) return false;
     }

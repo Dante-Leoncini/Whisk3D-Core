@@ -231,6 +231,7 @@ bool ReadCurve(Cursor& c, AnimProperty& ap, std::string& reason) {
             float f[KfModifier::NFloats];
             for (int q = 0; q < KfModifier::NFloats; q++) f[q] = 0.0f;
             for (unsigned q = 0; q < nf; q++) { const float v = c.F32(); if (q < (unsigned)KfModifier::NFloats) f[q] = v; }
+            if (f[0] == 4.0f) continue; // Antiguo modificador Tiempo: conservar las claves originales.
             KfModifier m; m.FromFloats(f, nf < (unsigned)KfModifier::NFloats ? (int)nf : (int)KfModifier::NFloats);
             ap.mods.push_back(m);
         }

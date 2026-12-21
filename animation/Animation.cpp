@@ -907,68 +907,104 @@ float AnimProperty::EvalBezier(size_t i, float frame) const {
     return u*u*u*y0 + 3.0f*u*u*t*y1 + 3.0f*u*t*t*y2 + t*t*t*y3;
 }
 
-// ============================================================================
-//  BORRAR UN KEYFRAME MANTENIENDO LA FORMA de la curva ("simplificacion").
-//  Al sacar B de A-B-C, el tramo A->C tiene que parecerse lo mas posible a lo que hacian A->B->C.
-//  Se conservan las DIRECCIONES de los handles en A y en C (la curva sale y entra igual que antes) y se ajustan
-//  sus LARGOS por MINIMOS CUADRADOS contra la curva original, muestreada frame a frame. Es el ajuste clasico de
-//  bezier con tangentes fijas: quedan 2 incognitas (un largo por lado) y un sistema de 2x2.
-//  Solo tiene sentido si el tramo es BEZIER: en lineal/constante no hay forma que mantener (borrar deja la recta).
-// ============================================================================
-// aDF/aDV y cDF/cDV son las direcciones de los handles TAL COMO ESTABAN ANTES de borrar. Se pasan de afuera y no
-// se leen aca: con handleType automatico, EffectiveHandle las RECALCULA desde los vecinos, y despues del erase los
-// vecinos ya son otros -> se obtenia la direccion NUEVA y el ajuste no hacia nada (quedaba igual que borrar crudo).
-static void FitHandles(AnimProperty& ap, size_t iA, size_t iC, const std::vector<float>& fs,
-                       const std::vector<float>& vs,
-                       float aDF, float aDV, float cDF, float cDV){
-    keyFrame& A = ap.keyframes[iA];
-    keyFrame& C = ap.keyframes[iC];
-    const float x0 = (float)A.frame, y0 = A.value, x3 = (float)C.frame, y3 = C.value;
-    const float span = x3 - x0;
-    if (span <= 0.0f || fs.size() < 2) return;
+// Ajuste al borrar una clave interior. El error se mide en valor al MISMO tiempo
+// de la animación. Para conservar un arco con extremos planos, las manijas pueden cambiar de dirección.
+namespace {
+const int mergeSteps = 24; // muestras por tramo, aun si las claves son consecutivas
+struct MergeSample {
+    double time, value, weight;
+};
+struct MergeFit {
+    double x1, x2, outValue, inValue, error;
+};
 
-    float l0 = sqrtf(aDF*aDF + aDV*aDV), l1 = sqrtf(cDF*cDF + cDV*cDV);
-    if (l0 < 1e-9f || l1 < 1e-9f) return;
-    const float d0x = aDF/l0, d0y = aDV/l0;   // sale de A hacia adelante
-    const float d1x = cDF/l1, d1y = cDV/l1;   // entra a C desde atras (dF < 0)
-
-    // minimos cuadrados sobre las muestras. u = fraccion del tramo (parametrizacion uniforme: alcanza porque los
-    // extremos y las tangentes ya estan fijos, y lo que se ajusta es cuanto "panzea").
-    double c00=0, c01=0, c11=0, r0=0, r1=0;
-    for (size_t k = 0; k < fs.size(); k++){
-        float u = (fs[k] - x0) / span;
-        if (u <= 0.0f || u >= 1.0f) continue;
-        float t = 1.0f - u;
-        float B0 = t*t*t, B1 = 3.0f*t*t*u, B2 = 3.0f*t*u*u, B3 = u*u*u;
-        // lo que falta cubrir con los handles (el resto lo ponen los extremos)
-        float rx = (fs[k] - (B0+B1)*x0 - (B2+B3)*x3);
-        float ry = (vs[k]  - (B0+B1)*y0 - (B2+B3)*y3);
-        float a1x = B1*d0x, a1y = B1*d0y;     // aporte del handle de A (por unidad de largo)
-        float a2x = B2*d1x, a2y = B2*d1y;     // aporte del handle de C
-        c00 += a1x*a1x + a1y*a1y;
-        c01 += a1x*a2x + a1y*a2y;
-        c11 += a2x*a2x + a2y*a2y;
-        r0  += a1x*rx + a1y*ry;
-        r1  += a2x*rx + a2y*ry;
+// Para dos tiempos de control fijos, las dos alturas óptimas salen de un sistema lineal.
+void TryMergeFit(const MergeSample* samples, double endValue, double x1, double x2, MergeFit& best) {
+    if (best.error == 0 || x1 < 0 || x1 > 1 || x2 < 0 || x2 > 1) return;
+    double aa=0, ab=0, bb=0, ar=0, br=0, rr=0;
+    for (int k=0; k<2*mergeSteps-1; ++k) {
+        const MergeSample& sample = samples[k];
+        double lo=0, hi=1;
+        for (int j=0; j<20; ++j) {
+            const double t=(lo+hi)*0.5, u=1-t;
+            const double time=t*(3*u*(u*x1+t*x2)+t*t);
+            if (time < sample.time) lo=t; else hi=t;
+        }
+        const double t=(lo+hi)*0.5, u=1-t;
+        const double a=3*u*u*t, b=3*u*t*t;
+        // Los valores se miden desde la primera clave. Los dos coeficientes
+        // buscados son offsets desde la primera y la última, como en keyFrame.
+        const double residual=sample.value-(b+t*t*t)*endValue;
+        const double w=sample.weight;
+        aa+=w*a*a; ab+=w*a*b; bb+=w*b*b;
+        ar+=w*a*residual; br+=w*b*residual; rr+=w*residual*residual;
     }
-    double det = c00*c11 - c01*c01;
-    float n0, n1;
-    if (det > 1e-12 || det < -1e-12){
-        n0 = (float)((r0*c11 - r1*c01) / det);
-        n1 = (float)((c00*r1 - c01*r0) / det);
-    } else {
-        n0 = n1 = span / 3.0f;                // degenerado: el largo por defecto
+    const double det=aa*bb-ab*ab;
+    if (det<=0) return;
+    const double out=(ar*bb-br*ab)/det, in=(br*aa-ar*ab)/det;
+    const double error=rr-out*ar-in*br;
+    if (best.error < 0 || error < best.error) {
+        best.x1=x1; best.x2=x2; best.outValue=out; best.inValue=in;
+        best.error=(std::max)(0.0,error);
     }
-    // los handles no pueden cruzar al otro lado ni salirse del tramo: si lo hicieran, x dejaria de ser monotono y
-    // un frame tendria dos valores
-    const float maxL = span;
-    if (n0 < 0.0f) n0 = 0.0f; if (n0 > maxL) n0 = maxL;
-    if (n1 < 0.0f) n1 = 0.0f; if (n1 > maxL) n1 = maxL;
+}
 
-    A.handleType = HFree; C.handleType = HFree;   // los largos son propios: ya no los puede recalcular nadie
-    A.outDF = d0x*n0; A.outDV = d0y*n0;
-    C.inDF  = d1x*n1; C.inDV  = d1y*n1;
-    A.Interpolation = KfBezier;                   // el tramo A->C es el que queda
+void FitMergedBezier(const AnimProperty& ap, size_t i, Vector3& out, Vector3& in) {
+    const double start=ap.keyframes.Frame(i-1), middle=ap.keyframes.Frame(i), end=ap.keyframes.Frame(i+1);
+    const double span=end-start, startValue=ap.keyframes.Value(i-1);
+    const double endValue=ap.keyframes.Value(i+1)-startValue;
+    const double split=(middle-start)/span;
+    MergeSample samples[2*mergeSteps-1];
+    for (int k=1; k<2*mergeSteps; ++k) {
+        MergeSample& sample=samples[k-1];
+        sample.time = k<=mergeSteps ? split*k/mergeSteps : split+(1-split)*(k-mergeSteps)/mergeSteps;
+        sample.value=ap.EvalRange((float)(start+span*sample.time),0)-startValue;
+        // Integración por tiempo: el tramo más corto conserva sus muestras sin pesar como el largo.
+        sample.weight = k==mergeSteps ? 0.5 : k<mergeSteps ? split : 1-split;
+    }
+    MergeFit best;
+    best.error=-1;
+    TryMergeFit(samples,endValue,1.0/3,2.0/3,best);
+    for (int x=0; x<=4; ++x)
+        for (int y=0; y<=4; ++y)
+            TryMergeFit(samples,endValue,x*0.25,y*0.25,best);
+    for (double step=0.125; step>=1.0/128; step*=0.5) {
+        const double x=best.x1, y=best.x2;
+        for (int dx=-1; dx<=1; ++dx)
+            for (int dy=-1; dy<=1; ++dy)
+                if (dx || dy) TryMergeFit(samples,endValue,x+dx*step,y+dy*step,best);
+    }
+    out=Vector3((float)(span*best.x1),(float)best.outValue,0);
+    in=Vector3((float)(span*(best.x2-1)),(float)best.inValue,0);
+}
+} // namespace
+
+// Si B procede de una subdivision Bezier, recuperar los controles originales
+// de A->C exactamente (inversa de De Casteljau).
+static bool MergeSplitBezier(const AnimProperty& ap, size_t i, Vector3& out, Vector3& in){
+    const keyFrame a=ap.keyframes.Key(i-1), b=ap.keyframes.Key(i), c=ap.keyframes.Key(i+1);
+    if (a.Interpolation!=KfBezier || b.Interpolation!=KfBezier) return false;
+    const Vector3 p0((float)a.frame,a.value,0), m((float)b.frame,b.value,0), p3((float)c.frame,c.value,0);
+    float df,dv;
+    ap.EffectiveHandle(i-1,true,df,dv); const Vector3 q0=p0+Vector3(df,dv,0);
+    ap.EffectiveHandle(i,false,df,dv); const Vector3 r0=m+Vector3(df,dv,0);
+    ap.EffectiveHandle(i,true,df,dv); const Vector3 r1=m+Vector3(df,dv,0);
+    ap.EffectiveHandle(i+1,false,df,dv); const Vector3 q2=p3+Vector3(df,dv,0);
+    const Vector3 mid=r1-r0;
+    if(mid.LengthSq()<1e-12f) return false;
+    const float t=(m-r0).Dot(mid)/mid.LengthSq();
+    if(t<=1e-5f || t>=1-1e-5f) return false;
+    out=(q0-p0)*(1/t); in=(q2-p3)*(1/(1-t));
+    const float span=p3.x-p0.x;
+    if(out.x<0 || out.x>span || in.x>0 || in.x<-span) return false;
+    const Vector3 q1=(p0+out)*(1-t)+(p3+in)*t;
+    const Vector3 expected0=q0*(1-t)+q1*t, expected1=q1*(1-t)+q2*t;
+    // La duración en frames no es una tolerancia para la altura de la curva.
+    const float height = (std::max)(fabsf(p3.y-p0.y),(std::max)(fabsf(out.y),fabsf(in.y)));
+    const Vector3 errors[] = {expected0-r0,expected1-r1,r0*(1-t)+r1*t-m};
+    for (int k=0; k<3; ++k)
+        if (fabsf(errors[k].x)>1e-5f*span || fabsf(errors[k].y)>1e-5f*height) return false;
+    return true;
 }
 
 void DeleteKeyframeKeepingShape(AnimProperty& ap, int frame){
@@ -978,20 +1014,23 @@ void DeleteKeyframeKeepingShape(AnimProperty& ap, int frame){
     for (size_t k = 0; k < n; k++) if (ap.keyframes.Frame(k) == frame){ i = k; break; }
     if (i >= n) return;
     // sin vecinos de los dos lados, o el tramo no es bezier -> borrado comun (no hay forma que mantener)
-    bool bez = (i > 0 && i + 1 < n) &&
-               (ap.keyframes[i-1].Interpolation == KfBezier || ap.keyframes[i].Interpolation == KfBezier);
-    if (!bez){ ap.keyframes.erase(ap.keyframes.begin() + i); return; }
-    // las direcciones de los handles que se conservan: se capturan ANTES de borrar (despues, los automaticos se
-    // recalculan desde los vecinos nuevos y ya no son las de la curva original)
-    float aDF, aDV, cDF, cDV;
-    ap.EffectiveHandle(i-1, true,  aDF, aDV);   // como SALE de A
-    ap.EffectiveHandle(i+1, false, cDF, cDV);   // como ENTRA a C
-    // muestrear la curva ORIGINAL entre los vecinos, frame a frame (que es lo que la animacion pisa)
-    int fA = ap.keyframes[i-1].frame, fC = ap.keyframes[i+1].frame;
-    std::vector<float> fs, vs;
-    for (int f = fA; f <= fC; f++){ fs.push_back((float)f); vs.push_back(ap.EvalF((float)f, 0.0f)); }
-    ap.keyframes.erase(ap.keyframes.begin() + i);
-    FitHandles(ap, i-1, i, fs, vs, aDF, aDV, cDF, cDV);   // tras el erase, C quedo en el indice i
+    const bool interior = i>0 && i+1<n && ap.keyframes.Frame(i-1)<frame && frame<ap.keyframes.Frame(i+1);
+    if (!interior || (ap.keyframes.Interp(i-1)!=KfBezier && ap.keyframes.Interp(i)!=KfBezier)) {
+        ap.keyframes.erase(ap.keyframes.begin()+i);
+        return;
+    }
+    // Congelar las manijas que miran hacia afuera antes de que cambien los vecinos.
+    float aInDF,aInDV,cOutDF,cOutDV;
+    ap.EffectiveHandle(i-1,false,aInDF,aInDV);
+    ap.EffectiveHandle(i+1,true,cOutDF,cOutDV);
+    Vector3 out,in;
+    if (!MergeSplitBezier(ap,i,out,in)) FitMergedBezier(ap,i,out,in);
+    ap.keyframes.erase(ap.keyframes.begin()+i);
+    keyFrame& a=ap.keyframes[i-1]; keyFrame& c=ap.keyframes[i];
+    a.handleType=c.handleType=HFree;
+    a.Interpolation=KfBezier;
+    a.inDF=aInDF; a.inDV=aInDV; a.outDF=out.x; a.outDV=out.y;
+    c.outDF=cOutDF; c.outDV=cOutDV; c.inDF=in.x; c.inDV=in.y;
 }
 
 // las 3 curvas (X/Y/Z) de una propiedad: cada componente se evalua POR SEPARADO (puede tener sus propios frames)

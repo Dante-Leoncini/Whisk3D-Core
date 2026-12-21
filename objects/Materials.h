@@ -204,8 +204,11 @@ class Material {
         // de en cada vertice. Mas lindo (brillos redondos, luces cercanas) y mas caro. Clave del .w3d: "luzPorPixel"
         bool     perPixel;
         bool     fastShader;      // iluminación difusa por vértice, sin las funciones PBR
+        bool     psxShader;
+        float    psxSnap; // paso de la grilla en píxeles a 240 líneas; cero desactiva el snap
+        bool     UsesPSX() const { return psxShader && !shaderOn; }
         bool     UsesFastShader() const { return fastShader && !shaderOn; }
-        bool     UsesReflection() const { return chrome && !UsesFastShader(); }
+        bool     UsesReflection() const { return chrome && !UsesFastShader() && !UsesPSX(); }
         // el FACTOR de la capa de LUZ HORNEADA prendida (TexLayer::horneada), de 0 a 1 (0 = no hay)
         float FactorLightBaked() const {
             for (size_t c = 0; c < layers.size(); c++)

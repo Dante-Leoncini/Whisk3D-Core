@@ -117,7 +117,11 @@ struct W3dScriptInst {
     // apagado (el ojo de la lista de scripts): no se llama a ninguna de sus funciones. startDone: su start() ya
     // corrio (apagado al darle Play no corre; si despues lo prenden, corre ahi)
     bool off, startDone;
-    W3dScriptInst() : L(NULL), owner(NULL), off(false), startDone(false) {
+    bool editorPreview, editorUpdate, animationUpdate, editorStart, editorFailed;
+    std::string sourcePath;
+    std::map<std::string, std::string> editorApplied;
+    W3dScriptInst() : L(NULL), owner(NULL), off(false), startDone(false), editorPreview(false),
+        editorUpdate(false), animationUpdate(false), editorStart(false), editorFailed(false) {
         for (int i = 0; i < W3D_EVENTS_SCRIPT; i++) events[i] = -1;
     }
 };
@@ -134,8 +138,13 @@ struct W3dSharedVal {
     W3dSharedVal() : type(0), num(0.0), b(false) {}
 };
 static std::map<std::string, W3dSharedVal> gShared;
+static std::map<std::string, W3dSharedVal> gEditorShared;
 
-static std::map<Object*, std::vector<W3dScriptInst*> > gInstances;
+typedef std::map<Object*, std::vector<W3dScriptInst*> > ScriptInstanceMap;
+static ScriptInstanceMap gInstances;
+static ScriptInstanceMap gEditorInstances;
+static std::vector<std::pair<Object*,unsigned int> > gAnimationPending;
+static void CloseInstances(std::vector<W3dScriptInst*>& list);
 static std::map<std::string, bool> gKeys;
 // SNAPSHOT del frame ANTERIOR (para el FLANCO de keyPressed()/buttonPressed(): true solo en el frame en
 // que la key/button pasa de suelto a apretado). Mismo criterio que el gPunPrev del runtime (w3drun): se
@@ -602,6 +611,64 @@ static Object* FindRecName(Object* parent, const char* n) {
     }
     return NULL;
 }
+static Object* FindHierarchyPath(Object* root, const std::string& path) {
+    if (!root || path.empty()) return NULL;
+    size_t start = 0;
+    while (start < path.size() && path[start] == '/') ++start;
+    bool first = true;
+    while (start < path.size()) {
+        const size_t end = path.find('/', start);
+        const std::string name = path.substr(start, end == std::string::npos ? end : end-start);
+        if (name.empty()) return NULL;
+        if (!first || root->name != name) {
+            Object* child = NULL;
+            for (size_t i = 0; i < root->Childrens.size(); ++i) {
+                Object* o = root->Childrens[i];
+                if (o && o->name == name) { child = o; break; }
+            }
+            if (!child) return NULL;
+            root = child;
+        }
+        first = false;
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    return root;
+}
+static Object* LuaLookupRoot(lua_State* L, int index) {
+    if (!lua_isnoneornil(L, index)) return W3dScriptParamObject(L,index);
+    return SceneCollection;
+}
+static int LFindPath(lua_State* L) {
+    const char* name = luaL_checkstring(L,1);
+    Object* found = FindHierarchyPath(LuaLookupRoot(L,2),name);
+    if(found) lua_pushlightuserdata(L,found); else lua_pushnil(L);
+    return 1;
+}
+static void AppendFoundObjects(lua_State* L, Object* root, const char* name, bool recursive, int& index) {
+    if (!root) return;
+    for (size_t i=0;i<root->Childrens.size();++i) {
+        Object* child=root->Childrens[i];
+        if (!child) continue;
+        if (!name || child->name==name) { lua_pushlightuserdata(L,child);lua_rawseti(L,-2,index++); }
+        if (recursive) AppendFoundObjects(L,child,name,true,index);
+    }
+}
+static int LFindAll(lua_State* L) {
+    const char* name=luaL_checkstring(L,1);
+    Object* root=LuaLookupRoot(L,2);
+    lua_newtable(L);int index=1;
+    if(root&&root->name==name){lua_pushlightuserdata(L,root);lua_rawseti(L,-2,index++);}
+    AppendFoundObjects(L,root,name,true,index);
+    return 1;
+}
+static int LChildren(lua_State* L) {
+    Object* root=W3dScriptParamObject(L,1);
+    const bool recursive=lua_toboolean(L,2)!=0;
+    lua_newtable(L);int index=1;
+    AppendFoundObjects(L,root,NULL,recursive,index);
+    return 1;
+}
 // selected() -> { obj, obj, ... }: los objetos ELEGIDOS en el editor (el activo incluido), en orden de seleccion.
 // Para los botones de las propiedades usados como complementos del editor: "a lo que este elegido, hacele esto".
 static int LSelected(lua_State* L) {
@@ -623,7 +690,8 @@ static int LFind(lua_State* L) {
     Object* root = SceneCollection;
     if (lua_islightuserdata(L, 2)) {
         Object* r = W3dScriptParamObject((void*)L, 2);
-        if (r) root = r;
+        if (!r) { lua_pushnil(L); return 1; }
+        root = r;
     } else {
         // SIN raiz: como lo ve el objeto del script. Uno GENERADO por una instancia de prefab busca primero
         // adentro de SU instancia (su "Arma", no la del primer enemigo) y despues en toda la escena
@@ -631,10 +699,19 @@ static int LFind(lua_State* L) {
         Object* owner = lua_islightuserdata(L, -1) ? (Object*)lua_touserdata(L, -1) : NULL;
         lua_pop(L, 1);
         if (owner && W3dInstanceOf(owner)) {
+            if (strchr(n,'/')) {
+                Object* path = FindHierarchyPath(owner,n);
+                if (!path) path = FindHierarchyPath(SceneCollection,n);
+                if (path) {lua_pushlightuserdata(L,path);return 1;}
+            }
             Object* o = W3dFindNameFrom(owner, n, SceneCollection);
             if (o) lua_pushlightuserdata(L, o); else lua_pushnil(L);
             return 1;
         }
+    }
+    if (strchr(n,'/')) {
+        Object* found=FindHierarchyPath(root,n);
+        if (found) {lua_pushlightuserdata(L,found);return 1;}
     }
     if (root && root->name == n) { lua_pushlightuserdata(L, root); return 1; }
     Object* o = FindRecName(root, n);
@@ -992,10 +1069,16 @@ static void PropertiesAsVariables(lua_State* L) {
 
 // getShared("suma") -> el valor del mapa compartido entre scripts (nil si no
 // existe). Es la lectura del canal unico entre lua_States (ver W3dScript.h).
+static std::map<std::string,W3dSharedVal>& LuaSharedMap(lua_State* L) {
+    lua_getfield(L,LUA_REGISTRYINDEX,"w3d_inst");
+    W3dScriptInst* inst=(W3dScriptInst*)lua_touserdata(L,-1);lua_pop(L,1);
+    return inst&&inst->editorPreview?gEditorShared:gShared;
+}
 static int LShared(lua_State* L) {
     const char* n = luaL_checkstring(L, 1);
-    std::map<std::string, W3dSharedVal>::iterator it = gShared.find(n);
-    if (it == gShared.end()) { lua_pushnil(L); return 1; }
+    std::map<std::string,W3dSharedVal>& shared=LuaSharedMap(L);
+    std::map<std::string, W3dSharedVal>::iterator it = shared.find(n);
+    if (it == shared.end()) { lua_pushnil(L); return 1; }
     if (it->second.type == 0)      lua_pushnumber(L, (lua_Number)it->second.num);
     else if (it->second.type == 1) lua_pushboolean(L, it->second.b ? 1 : 0);
     else                           lua_pushstring(L, it->second.txt.c_str());
@@ -1005,13 +1088,14 @@ static int LShared(lua_State* L) {
 // nil borra la clave). Cualquier script del juego lo ve con getShared().
 static int LSetShared(lua_State* L) {
     const char* n = luaL_checkstring(L, 1);
+    std::map<std::string,W3dSharedVal>& shared=LuaSharedMap(L);
     int t = lua_type(L, 2);
-    if (t == LUA_TNIL || t == LUA_TNONE) { gShared.erase(n); return 0; }
+    if (t == LUA_TNIL || t == LUA_TNONE) { shared.erase(n); return 0; }
     W3dSharedVal v;
     if (t == LUA_TNUMBER)       { v.type = 0; v.num = (double)lua_tonumber(L, 2); }
     else if (t == LUA_TBOOLEAN) { v.type = 1; v.b = lua_toboolean(L, 2) != 0; }
     else                        { v.type = 2; v.txt = lua_tostring(L, 2) ? lua_tostring(L, 2) : ""; }
-    gShared[n] = v;
+    shared[n] = v;
     return 0;
 }
 
@@ -2402,6 +2486,9 @@ static void RegisterAPI(lua_State* L) {
     lua_pushcfunction(L, LLoadAuto); lua_setglobal(L, "streamAuto");
     lua_pushcfunction(L, LLoaded);   lua_setglobal(L, "isLoaded");
     lua_pushcfunction(L, LFind); lua_setglobal(L, "find");
+    lua_pushcfunction(L, LFindPath); lua_setglobal(L, "findPath");
+    lua_pushcfunction(L, LFindAll); lua_setglobal(L, "findAll");
+    lua_pushcfunction(L, LChildren); lua_setglobal(L, "children");
     lua_pushcfunction(L, LSelected); lua_setglobal(L, "selected");
     lua_pushcfunction(L, LPointWorld); lua_setglobal(L, "worldPoint");
     lua_pushcfunction(L, LAnimScene); lua_setglobal(L, "animScene");
@@ -2568,6 +2655,57 @@ static bool RunFile(lua_State* L, const std::string& path) {
     return true;
 }
 
+static bool HasScriptFunction(lua_State* L, const char* name) {
+    lua_getglobal(L,name);
+    const bool has=lua_isfunction(L,-1);
+    lua_pop(L,1);
+    return has;
+}
+
+static W3dScriptInst* CreateScriptInstance(Object* owner, const W3dScriptEntry& ent, bool editor) {
+    W3dScriptInst* inst = NULL;
+    if (!ent.path.empty()) {
+        inst = new W3dScriptInst();
+        inst->owner = owner;
+        inst->sourcePath = ent.path;
+        inst->editorPreview = editor;
+        inst->off = ent.off;
+        inst->L = luaL_newstate();
+        if (!inst->L) { delete inst; return NULL; }
+        OpenLibs(inst->L);
+        lua_pushlightuserdata(inst->L, inst);
+        lua_setfield(inst->L, LUA_REGISTRYINDEX, "w3d_inst");
+        lua_pushlightuserdata(inst->L, owner);
+        lua_setfield(inst->L, LUA_REGISTRYINDEX, "w3d_owner");
+        // SU LIBRERIA (si es de una): su .lua es una entrada de ella, o a su dueno lo genero un proxy de ella. Las
+        // rutas que nombra son primero de ella (W3dScriptLibPath)
+        {
+            std::string lib;
+            if (ent.path.compare(0, 4, "lib:") == 0) {
+                const size_t b = ent.path.find('/', 4);
+                if (b != std::string::npos && b > 4) lib = ent.path.substr(4, b - 4);
+            }
+            if (lib.empty() && W3dScriptLibHook) lib = W3dScriptLibHook(owner);
+            if (!lib.empty()) {
+                lua_pushstring(inst->L, lib.c_str());
+                lua_setfield(inst->L, LUA_REGISTRYINDEX, "w3d_lib");
+            }
+        }
+        RegisterAPI(inst->L);
+        if (!RunFile(inst->L, ent.path)) {
+            lua_close(inst->L);
+            delete inst;
+            inst = NULL;
+        }
+    }
+    if (inst) {
+        inst->animationUpdate=HasScriptFunction(inst->L,"updateAnimation");
+        inst->editorUpdate=HasScriptFunction(inst->L,"updateEditor");
+        inst->editorStart=HasScriptFunction(inst->L,"startEditor");
+    }
+    return inst;
+}
+
 bool W3dScriptLoad(Object* owner) {
     if (!owner || !owner->scriptData || owner->scriptData->scripts.empty()) return false;
     std::map<Object*, std::vector<W3dScriptInst*> >::iterator it = gInstances.find(owner);
@@ -2578,38 +2716,7 @@ bool W3dScriptLoad(Object* owner) {
         const W3dScriptEntry& ent = owner->scriptData->scripts[i];
         // los indices del vector de instancias ESPEJAN los de scripts[] (ResolverRef
         // usa el mismo idx); una entrada vacia o rota deja un NULL en su lugar
-        W3dScriptInst* inst = NULL;
-        if (!ent.path.empty()) {
-            inst = new W3dScriptInst();
-            inst->owner = owner;
-            inst->off = ent.off;
-            inst->L = luaL_newstate();
-            OpenLibs(inst->L);
-            lua_pushlightuserdata(inst->L, inst);
-            lua_setfield(inst->L, LUA_REGISTRYINDEX, "w3d_inst");
-            lua_pushlightuserdata(inst->L, owner);
-            lua_setfield(inst->L, LUA_REGISTRYINDEX, "w3d_owner");
-            // SU LIBRERIA (si es de una): su .lua es una entrada de ella, o a su dueno lo genero un proxy de ella. Las
-            // rutas que nombra son primero de ella (W3dScriptLibPath)
-            {
-                std::string lib;
-                if (ent.path.compare(0, 4, "lib:") == 0) {
-                    const size_t b = ent.path.find('/', 4);
-                    if (b != std::string::npos && b > 4) lib = ent.path.substr(4, b - 4);
-                }
-                if (lib.empty() && W3dScriptLibHook) lib = W3dScriptLibHook(owner);
-                if (!lib.empty()) {
-                    lua_pushstring(inst->L, lib.c_str());
-                    lua_setfield(inst->L, LUA_REGISTRYINDEX, "w3d_lib");
-                }
-            }
-            RegisterAPI(inst->L);
-            if (!RunFile(inst->L, ent.path)) {
-                lua_close(inst->L);
-                delete inst;
-                inst = NULL;
-            }
-        }
+        W3dScriptInst* inst=CreateScriptInstance(owner,ent,false);
         list.push_back(inst);
     }
     bool any = false;
@@ -2662,6 +2769,150 @@ static bool Call(W3dScriptInst* inst, const char* fn, bool withDt, float dt) {
         return false;
     }
     return true;
+}
+
+// The preview has its own Lua states. A normal game script is never started by a timeline scrub.
+static std::vector<Object*> gEditorOrder;
+static std::map<std::string,bool> gEditorSources;
+static unsigned int gEditorRootSerial=0, gEditorLiveGen=0, gEditorAnimationGen=0;
+static int gEditorFrame=0;
+static bool gEditorDirty=true, gEditorTicking=false;
+
+static void CloseEditorScripts() {
+    for (ScriptInstanceMap::iterator i=gEditorInstances.begin();i!=gEditorInstances.end();++i)
+        CloseInstances(i->second);
+    gEditorInstances.clear();
+    gEditorOrder.clear();
+    gEditorShared.clear();
+}
+
+void W3dEditorScriptsInvalidate() {
+    gEditorDirty=true;
+    gEditorSources.clear();
+    if (!gEditorTicking) CloseEditorScripts();
+}
+
+static bool HasEditorSource(const std::string& path) {
+    std::map<std::string,bool>::iterator cached=gEditorSources.find(path);
+    if (cached!=gEditorSources.end()) return cached->second;
+    std::vector<unsigned char> bytes;
+    bool has=false;
+    if (w3dFileSystem::ReadFileBytes(path,bytes) && !bytes.empty()) {
+        const std::string source((const char*)&bytes[0],bytes.size());
+        has=source.find("updateEditor")!=std::string::npos || source.find("updateAnimation")!=std::string::npos;
+    }
+    gEditorSources[path]=has;
+    return has;
+}
+
+static void LoadEditorTree(Object* owner) {
+    if (!owner || !W3dObjectLive(owner)) return;
+    if (owner->scriptData && !owner->scriptData->scripts.empty()) {
+        const std::vector<W3dScriptEntry>& entries=owner->scriptData->scripts;
+        std::vector<W3dScriptInst*> list(entries.size(),NULL);
+        bool any=false;
+        for (size_t i=0;i<entries.size();++i) {
+            if (entries[i].path.empty() || !HasEditorSource(entries[i].path)) continue;
+            W3dScriptInst* inst=CreateScriptInstance(owner,entries[i],true);
+            if (!inst) continue;
+            if (!inst->editorUpdate&&!inst->animationUpdate) {lua_close(inst->L);delete inst;continue;}
+            list[i]=inst;any=true;
+        }
+        if (any) {gEditorInstances[owner]=list;gEditorOrder.push_back(owner);}
+    }
+    for (size_t i=0;i<owner->Childrens.size();++i) LoadEditorTree(owner->Childrens[i]);
+}
+
+static void EditorPreviewValues(Object* source,Object* host,int slot,bool inherited,
+                                std::map<std::string,std::string>& desired) {
+    if (!source || !source->scriptData) return;
+    const std::vector<W3dScriptChannel>& channels=source->scriptData->channels;
+    for (size_t i=0;i<channels.size();++i) {
+        const W3dScriptChannel& c=channels[i];
+        if (c.previewing && c.inherited==inherited && ScriptSlot(host,c)==slot)
+            desired[c.name]=c.preview;
+    }
+}
+
+static void ClearEditorShadow(lua_State* L,const std::string& name) {
+    lua_pushglobaltable(L);
+    lua_pushstring(L,name.c_str());lua_rawget(L,-2);
+    const int type=lua_type(L,-1);lua_pop(L,1);
+    if (type==LUA_TSTRING || type==LUA_TBOOLEAN || type==LUA_TNUMBER || type==LUA_TLIGHTUSERDATA) {
+        lua_pushstring(L,name.c_str());lua_pushnil(L);lua_rawset(L,-3);
+    }
+    lua_pop(L,1);
+}
+
+static bool SyncEditorScript(W3dScriptInst* inst,Object* owner,int slot) {
+    const W3dScriptEntry& entry=owner->scriptData->scripts[slot];
+    std::map<std::string,std::string> desired;
+    for (size_t i=0;i<entry.refs.size();++i) desired[entry.refs[i].first]=entry.refs[i].second;
+    EditorPreviewValues(owner,owner,slot,false,desired);
+    Object* wrapper=W3dInstanceOf(owner);
+    if (wrapper && ScriptGeneratedRoot(wrapper)==owner) EditorPreviewValues(wrapper,owner,slot,true,desired);
+    bool changed=inst->off!=entry.off || desired!=inst->editorApplied;
+    inst->off=entry.off;
+    if (!changed) return false;
+    for (std::map<std::string,std::string>::const_iterator i=inst->editorApplied.begin();i!=inst->editorApplied.end();++i)
+        if (!desired.count(i->first)) {
+            inst->refs.erase(i->first);inst->options.erase(i->first);inst->values.erase(i->first);
+            ClearEditorShadow(inst->L,i->first);
+        }
+    for (std::map<std::string,std::string>::const_iterator i=desired.begin();i!=desired.end();++i) {
+        std::map<std::string,std::string>::const_iterator old=inst->editorApplied.find(i->first);
+        if (old!=inst->editorApplied.end() && old->second==i->second) continue;
+        inst->refs[i->first]=i->second.empty()?NULL:W3dSceneFindRef(owner,i->second);
+        inst->options[i->first]=i->second;
+        inst->values[i->first]=i->second;
+        ClearEditorShadow(inst->L,i->first);
+    }
+    inst->editorApplied.swap(desired);
+    inst->editorFailed=false;
+    return true;
+}
+
+void W3dEditorScriptsTick(Object* root,int frame,unsigned int animationGeneration) {
+    if (gEditorTicking || W3dScriptHasSession()) return;
+    gEditorTicking=true;
+    const unsigned int serial=root&&W3dObjectLive(root)?root->serial:0;
+    const unsigned int live=W3dLiveChanges();
+    const bool rebuild=gEditorDirty || serial!=gEditorRootSerial || live!=gEditorLiveGen;
+    if (rebuild) {
+        CloseEditorScripts();
+        if (serial!=gEditorRootSerial) gEditorSources.clear();
+        gEditorDirty=false;
+        gEditorRootSerial=serial;gEditorLiveGen=live;
+        if (serial) LoadEditorTree(root);
+    }
+    const bool frameChanged=rebuild || frame!=gEditorFrame || animationGeneration!=gEditorAnimationGen;
+    gEditorFrame=frame;gEditorAnimationGen=animationGeneration;
+    for (size_t i=0;i<gEditorOrder.size();++i) {
+        Object* owner=gEditorOrder[i];
+        if (!W3dObjectLive(owner) || !owner->scriptData) {gEditorDirty=true;continue;}
+        std::vector<W3dScriptInst*>& list=gEditorInstances[owner];
+        if (list.size()!=owner->scriptData->scripts.size()) {gEditorDirty=true;continue;}
+        for (size_t j=0;j<list.size();++j) {
+            W3dScriptInst* inst=list[j];if(!inst)continue;
+            if (inst->sourcePath!=owner->scriptData->scripts[j].path) {gEditorDirty=true;continue;}
+            const bool changed=SyncEditorScript(inst,owner,(int)j);
+            if (inst->off || inst->editorFailed) continue;
+            if (!inst->startDone) {
+                inst->startDone=true;
+                if (inst->editorStart && !Call(inst,"startEditor",false,0)) {inst->editorFailed=true;continue;}
+            } else if (!frameChanged && !changed) continue;
+            if (inst->animationUpdate && !Call(inst,"updateAnimation",true,(float)frame)) inst->editorFailed=true;
+            if (!inst->editorFailed && inst->editorUpdate && !Call(inst,"updateEditor",true,(float)frame)) inst->editorFailed=true;
+        }
+    }
+    gEditorTicking=false;
+}
+
+static float ScriptAnimationFrame(Object* owner) {
+    const float objectFrame=W3dAnimObjectFrame(owner);
+    if (objectFrame>=0) return objectFrame;
+    const int sceneFrame=W3dAnimSceneFrame();
+    return sceneFrame>=0?(float)sceneFrame:(float)CurrentFrame;
 }
 
 bool W3dScriptStart(Object* owner) {
@@ -2733,8 +2984,16 @@ bool W3dScriptUpdate(Object* owner, float dt) {
     std::map<Object*, std::vector<W3dScriptInst*> >::iterator it = gInstances.find(owner);
     if (it == gInstances.end()) return false;
     bool ok = false;
-    for (size_t i = 0; i < it->second.size(); i++)
-        if (it->second[i] && Call(it->second[i], "update", true, dt)) ok = true;
+    bool animation=false;
+    for (size_t i = 0; ; i++) {
+        it = gInstances.find(owner);
+        if (it == gInstances.end() || i >= it->second.size()) break;
+        W3dScriptInst* inst=it->second[i];
+        if (!inst) continue;
+        if (!inst->off && inst->animationUpdate) animation=true;
+        if (Call(inst,"update",true,dt)) ok=true;
+    }
+    if (animation && W3dObjectLive(owner)) gAnimationPending.push_back(std::make_pair(owner,owner->serial));
     // SNAPSHOT para el flanco de keyPressed()/buttonPressed(). Con W3dScriptEndFrame (el editor y el
     // runtime 3D la llaman una vez por frame, despues de TODOS los objetos) el snapshot lo toma ella; aca solo
     // queda el camino viejo para los runtimes de un unico duenio que no la llaman.
@@ -2821,6 +3080,19 @@ bool W3dScriptEvent(Object* owner, const char* fn, Object* other, const float* n
 
 void W3dScriptEndFrame() {
     gEndFrameExternal = true;
+    std::vector<std::pair<Object*,unsigned int> > pending;pending.swap(gAnimationPending);
+    std::set<Object*> called;
+    for (size_t i=0;i<pending.size();++i) {
+        Object* owner=pending[i].first;
+        if (!W3dObjectLive(owner)||owner->serial!=pending[i].second||!called.insert(owner).second) continue;
+        const float frame=ScriptAnimationFrame(owner);
+        for (size_t j=0;;++j) {
+            ScriptInstanceMap::iterator it=gInstances.find(owner);
+            if(it==gInstances.end()||j>=it->second.size())break;
+            W3dScriptInst* inst=it->second[j];
+            if(inst&&inst->animationUpdate)Call(inst,"updateAnimation",true,frame);
+        }
+    }
     gKeysPrev = gKeys;
     gButtonsPadPrev = gButtonsPad;
     for (int m = 0; m < W3D_GAMEPADS; m++) gButtonsMPrev[m] = gButtonsM[m];
@@ -3006,6 +3278,8 @@ void W3dScriptUnloadFrom(Object* owner) {
 }
 
 void W3dScriptUnloadAll() {
+    W3dEditorScriptsInvalidate();
+    gAnimationPending.clear();
     gDestroy.clear();   // (lo pedido y no aplicado: el Stop repone la escena como estaba)
     for (std::map<Object*, std::vector<W3dScriptInst*> >::iterator it = gInstances.begin();
          it != gInstances.end(); ++it)

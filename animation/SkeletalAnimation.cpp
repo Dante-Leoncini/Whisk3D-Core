@@ -1955,13 +1955,13 @@ void DuplicateActiveAnimation(Armature* a){
     a->activeAnim = (int)a->animations.size() - 1;
 }
 
-// pone (o actualiza) un keyframe en 'frame' en las TRES curvas (X/Y/Z) de una propiedad del hueso.
-// Cada componente es una curva independiente; keyar la pose las toca a las 3 en el mismo frame, pero despues
-// se pueden mover/borrar/curvar por separado desde el dope sheet.
-static void SetKey3(BoneTrack& tr, int prop, int frame, const Vector3& v){
-    SetKeyCurve(tr.PropertyOf(prop, AnimX), frame, v.x, HPlane);
-    SetKeyCurve(tr.PropertyOf(prop, AnimY), frame, v.y, HPlane);
-    SetKeyCurve(tr.PropertyOf(prop, AnimZ), frame, v.z, HPlane);
+// Inserta las componentes elegidas. El timeline muestra los ejes con Z arriba.
+static void SetKey3(BoneTrack& tr, int prop, int frame, const Vector3& v, int channels, int group){
+    const int axes[3] = { AnimX, AnimZ, AnimY };
+    for (int comp = AnimX; comp <= AnimZ; ++comp) {
+        if (KfChannelHasAxis(channels, group, axes[comp]))
+            SetKeyCurve(tr.PropertyOf(prop, comp), frame, v[comp], HPlane);
+    }
 }
 // ============================================================================
 //  MOTION TRAIL de un HUESO: por donde pasa su cabeza (poseHead), en espacio NODO, frame a frame.
@@ -2100,9 +2100,9 @@ void InsertKeyframeSkeleton(Armature* a, int channels){
         // con activeBone < 0 ningun i la pasa sin cortar antes en esta misma linea)
         if (!b.select && (int)i != a->activeBone) continue;
         BoneTrack& tr = clip->TrackOf((int)i);
-        if (channels & KfChannelLoc) SetKey3(tr, AnimPosition, CurrentFrame, b.poseT);
-        if (channels & KfChannelRot) SetKey3(tr, AnimRotation, CurrentFrame, b.poseR);
-        if (channels & KfChannelScl) SetKey3(tr, AnimScale,    CurrentFrame, b.poseS);
+        SetKey3(tr, AnimPosition, CurrentFrame, b.poseT, channels, KfChannelLoc);
+        SetKey3(tr, AnimRotation, CurrentFrame, b.poseR, channels, KfChannelRot);
+        SetKey3(tr, AnimScale,    CurrentFrame, b.poseS, channels, KfChannelScl);
         nSel++;
     }
     if (nSel == 0) return;

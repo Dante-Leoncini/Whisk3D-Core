@@ -125,11 +125,11 @@ bool W3dSoundCached(const std::string& path);
 
 // --- ALIMENTACION del estado por-frame (la llaman los dos builds) -----------
 // mapeo del ULTIMO render (ventana -> lienzo): escala + offset (x0,y0), el rect
-// SEGURO en px de VENTANA (sin notch/barras) y las posiciones RESUELTAS por el
-// layout (anclas/flex). Solo hace falta si el juego usa safeArea()/uiBox().
+// SEGURO en px de VENTANA. El ultimo parametro es opcional por compatibilidad.
+// Los scripts consultan directamente la geometria actual del layout.
 void BindsGameRender(float esc, float x0, float y0,
                       float safeWinX, float safeWinY, float safeWinW, float safeWinH,
-                      const std::vector<UI2DPos>* positions);
+                      const std::vector<UI2DPos>* positions = 0);
 // un puntero/finger (slot 0..3) en coords de LIENZO (centro 0,0), como getPosPx. El
 // clic/mouse entra por el slot 0. Lo alimenta el input de cada build.
 void BindsGamePoint(int slot, float cx, float cy, bool active);

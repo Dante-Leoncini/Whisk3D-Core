@@ -75,6 +75,8 @@ void W3dGameStart();
 // un frame de logica (dt en segundos)
 void W3dGameUpdate(float dt);
 // dibuja la UI centrada y escalada para entrar en (winW x winH)
+// Actualiza el mapeo fisico del HUD antes de procesar input o iniciar scripts.
+void W3dGamePrepareViewport(int winW, int winH);
 void W3dGameRender(int winW, int winH);
 // cuanto tardaron (en la CPU, ms) el pase 3D y el HUD en el ultimo W3dGameRender (el medidor del modo debug)
 void W3dGameTimes(float* ms3d, float* ms2d);

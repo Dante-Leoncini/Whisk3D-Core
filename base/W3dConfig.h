@@ -20,12 +20,12 @@
 //      w3dEngine::ConfigSave();                          // al cambiar algo
 //
 //  Limites (a proposito, sin memoria dinamica: sirve igual en Symbian):
-//  W3D_CFG_MAX entradas, claves de W3D_CFG_KEY y valores de W3D_CFG_VAL chars.
+//  W3D_CFG_MAX entradas. KEY y VAL incluyen el terminador (limites en bytes UTF-8).
 // ============================================================================
 
 namespace w3dEngine {
 
-enum { W3D_CFG_MAX = 48, W3D_CFG_KEY = 32, W3D_CFG_VAL = 96 };
+enum { W3D_CFG_MAX = 128, W3D_CFG_KEY = 32, W3D_CFG_VAL = 257 };
 
 // Carga la configuracion del almacenamiento de la plataforma. false si no habia
 // nada guardado todavia (no es un error: son los valores por defecto).

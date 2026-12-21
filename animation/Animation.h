@@ -137,10 +137,16 @@ float KfEasing(int interp, float t);
 // CANALES de un "Insert Keyframe" (mascara de bits). La comparten los TRES caminos que keyframean un
 // transform: InsertKeyframeObject (objetos), InsertKeyframeSkeleton (pose 3D) e InsertKeyframeArm2D
 // (pose 2D). El menu desplegable de Insert Keyframe elige la mascara: Todos / Solo localizacion / Solo
-// rotacion / Solo escala. 0 se trata como KfChannelAll (el default historico: se keyeaba todo siempre).
+// rotacion / Solo escala / eje individual. 0 se trata como KfChannelAll (el default historico).
 // OJO: los keyframes de VERTICES (posiciones/normales/UV de una vertex anim) NO usan esta mascara: una
 // pose de vertices es una sola cosa, no tiene canales -> ahi la 'i' inserta directo, sin menu.
 enum { KfChannelLoc = 1, KfChannelRot = 2, KfChannelScl = 4, KfChannelAll = 7 };
+// Los tres bits bajos seleccionan propiedades completas; los otros seleccionan
+// componentes individuales en los ejes visibles de la UI (Z arriba en 3D).
+inline int KfChannelAxis(int group, int axis) { return group << (3 * (axis + 1)); }
+inline bool KfChannelHasAxis(int channels, int group, int axis) {
+    return (channels & (group | KfChannelAxis(group, axis))) != 0;
+}
 
 // Tipo del par de handles de un keyframe bezier. Los tres ultimos se CALCULAN solos desde los vecinos (lo que
 // haya guardado en los offsets se ignora); los dos primeros los pone el usuario.
@@ -440,10 +446,8 @@ void KfEaseBezier(AnimProperty& ap, size_t i, int ease);
 // del keyframe i quedan en los de la bezier que mas se parece a esa curva (Free). Bounce y Elastic no entran en una
 // sola bezier: ahi (y si el tramo no era de easing) devuelve false y no toca nada. 'oldInterp' = la de antes.
 bool KfBezierFromEasing(AnimProperty& ap, size_t i, int oldInterp);
-// Borra el keyframe de 'frame' tratando de MANTENER LA FORMA de la curva: ajusta los handles de los vecinos por
-// minimos cuadrados contra la curva original (conserva las direcciones, ajusta los largos). Es una simplificacion:
-// un tramo no siempre puede reproducir dos, pero los extremos y las tangentes quedan iguales.
-// Si el tramo no es bezier (o el keyframe es la punta), es un borrado comun: no hay forma que mantener.
+// Al borrar una clave interior Bezier, reúne una subdivisión exacta o aproxima los dos tramos
+// ajustando las manijas interiores. Se conservan las claves extremas y los tramos exteriores.
 void DeleteKeyframeKeepingShape(AnimProperty& ap, int frame);
 
 // ---- LAS PISTAS DE MATERIAL ("se tendria que poder animar los materiales") ----

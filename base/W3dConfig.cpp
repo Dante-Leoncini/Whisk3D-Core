@@ -9,6 +9,7 @@
 //      Symbian y en consolas. Sin memoria dinamica ni STL: C++03 puro.
 // ============================================================================
 #include "W3dConfig.h"
+#include "w3dlog.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,6 +38,8 @@ namespace w3dEngine {
 struct Entry { char k[W3D_CFG_KEY]; char v[W3D_CFG_VAL]; };
 
 static Entry gTab[W3D_CFG_MAX];
+// Cada fila maxima incluye '=' y '\n', mas un terminador para el texto completo.
+static char configText[W3D_CFG_MAX * (W3D_CFG_KEY + W3D_CFG_VAL) + 1];
 static int     gN = 0;
 static char    gName[32] = "w3dconfig";
 static bool    gMute = false;   // mute global (ver ConfigSetMute/ConfigMute)
@@ -78,12 +81,21 @@ bool ConfigMute() { return gMute; }
 
 void ConfigSetStr(const char* key, const char* value) {
     if (!key || !*key) return;
+    if (strlen(key) >= W3D_CFG_KEY) {
+        w3dLogfW("[config] key exceeds %d bytes, entry ignored", W3D_CFG_KEY - 1);
+        return;
+    }
     int i = find(key);
     if (i < 0) {
-        if (gN >= W3D_CFG_MAX) return;          // tabla llena: se ignora (no rompe)
+        if (gN >= W3D_CFG_MAX) {
+            w3dLogfW("[config] %s was not saved: limit of %d entries reached", key, W3D_CFG_MAX);
+            return;
+        }
         i = gN++;
         copy(gTab[i].k, W3D_CFG_KEY, key);
     }
+    if (value && strlen(value) >= W3D_CFG_VAL)
+        w3dLogfW("[config] %s truncated to %d bytes", key, W3D_CFG_VAL - 1);
     copy(gTab[i].v, W3D_CFG_VAL, value);
 }
 void ConfigSetFloat(const char* key, float value) {
@@ -107,24 +119,15 @@ int ConfigGetInt(const char* key, int defaultValue) {
 }
 
 // --- serializacion: lineas "clave=valor" ------------------------------------
-static void fromText(const char* txt) {
+static void fromText(char* txt) {
     gN = 0;
-    if (!txt) return;
-    char k[W3D_CFG_KEY], v[W3D_CFG_VAL];
-    int ki = 0, vi = 0, inValue = 0;
-    for (const char* p = txt; ; p++) {
-        char c = *p;
-        if (c == '\n' || c == '\r' || c == 0) {
-            if (ki > 0) { k[ki] = 0; v[vi] = 0; ConfigSetStr(k, v); }
-            ki = vi = 0; inValue = 0;
-            if (c == 0) break;
-        } else if (!inValue && c == '=') {
-            inValue = 1;
-        } else if (inValue) {
-            if (vi < W3D_CFG_VAL - 1) v[vi++] = c;
-        } else {
-            if (ki < W3D_CFG_KEY - 1) k[ki++] = c;
-        }
+    while (*txt) {
+        char* line = txt;
+        txt += strcspn(txt, "\r\n");
+        if (*txt) *txt++ = 0;
+        char* value = strchr(line, '=');
+        if (value) *value++ = 0;
+        ConfigSetStr(line, value);
     }
 }
 
@@ -151,28 +154,28 @@ bool ConfigLoad() {
     char path[512]; pathCfg(path, sizeof(path));
     FILE* f = fopen(path, "rb");
     if (!f) return false;
-    static char buf[W3D_CFG_MAX * (W3D_CFG_KEY + W3D_CFG_VAL) + 16];
-    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    size_t n = fread(configText, 1, sizeof(configText) - 1, f);
+    if (n == sizeof(configText) - 1 && fgetc(f) != EOF)
+        w3dLogW("[config] file exceeds the maximum configuration size, trailing data ignored");
     fclose(f);
-    buf[n] = 0;
-    fromText(buf);
+    configText[n] = 0;
+    fromText(configText);
     gMute = (ConfigGetInt("mute", 0) != 0);   // restaura el mute global desde lo guardado
     return true;
 #endif
 }
 
 bool ConfigSave() {
-    static char buf[W3D_CFG_MAX * (W3D_CFG_KEY + W3D_CFG_VAL) + 16];
-    aText(buf, (int)sizeof(buf));
+    aText(configText, (int)sizeof(configText));
 #ifdef __EMSCRIPTEN__
-    w3dCfgJS_Set(gName, buf);
+    w3dCfgJS_Set(gName, configText);
     return true;
 #else
     char path[512]; pathCfg(path, sizeof(path));
     FILE* f = fopen(path, "wb");
     if (!f) return false;
-    size_t n = strlen(buf);
-    size_t wr = fwrite(buf, 1, n, f);
+    size_t n = strlen(configText);
+    size_t wr = fwrite(configText, 1, n, f);
     // fclose es el flush: sin chequearlo se devolvia true con el config truncado (disco lleno)
     bool closed = (fclose(f) == 0);
     return closed && wr == n;

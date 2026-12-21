@@ -67,15 +67,11 @@ static void CanvasSize(float* w, float* h) {
 // ---------------------------------------------------------------------------
 //  ESTADO por-frame (lo alimentan los dos builds; ver BindsGame.h).
 // ---------------------------------------------------------------------------
-// mapeo del ultimo render (ventana -> lienzo): escala + offset del letterbox / zona segura.
-// OJO: solo valido DESPUES del primer render (arranca en 1,0,0) -> no en start().
+// mapeo del viewport del juego (ventana -> lienzo): escala + offset del letterbox / zona segura.
+// Antes de publicar el viewport se usa el lienzo a escala 1.
 static float gLastEsc = 1.0f, gLastX0 = 0.0f, gLastY0 = 0.0f;
-// rect SEGURO (sin notch/barras) en px de VENTANA, tal como lo uso el ultimo render.
+// rect SEGURO (sin notch/barras) en px de VENTANA, segun el mapeo del viewport.
 static float gSafeWinX = 0.0f, gSafeWinY = 0.0f, gSafeWinW = 0.0f, gSafeWinH = 0.0f;
-// posiciones RESUELTAS por el layout (anclas/flex) en el ULTIMO render: para que
-// uiBox() lea el rect ya resuelto de un objeto anclado sin recalcularlo.
-static std::vector<UI2DPos> gLastPos;
-
 // PUNTEROS en coords de LIENZO (centro 0,0), las MISMAS que getPosPx/getSizePx, mas el estado
 // apretado ACTUAL y el del frame ANTERIOR (para el flanco de bajada de pressed()). Los
 // slots son los dedos 0..3; el clic del mouse entra por el slot 0 (dedo 0 / tap()).
@@ -121,26 +117,24 @@ static bool RectCanvas(Object* o, float* cx, float* cy, float* hw, float* hh) {
     *hw = aw * 0.5f; *hh = ah * 0.5f;
     return true;
 }
-// busca el rect que OCUPO el objeto 'o' en el ULTIMO render y lo pasa a coords de LIENZO
-// (centro 0,0), con (cx,cy) = CENTRO y (aw,ah) = tamano. false si no se dibujo.
-static bool ResolvedRectCanvas(Object* o, float* cx, float* cy, float* aw, float* ah) {
-    if (!o || gLastEsc <= 0.0001f) return false;
-    float lw, lh; CanvasSize(&lw, &lh);
-    for (size_t i = 0; i < gLastPos.size(); i++) {
-        if (gLastPos[i].obj != o) continue;
-        const UI2DPos& p = gLastPos[i];
-        float mx = (p.bx0 + p.bx1) * 0.5f, my = (p.by0 + p.by1) * 0.5f;   // centro en px de ventana
-        *cx = (mx - gLastX0) / gLastEsc - lw * 0.5f;   // ventana -> lienzo
-        *cy = (my - gLastY0) / gLastEsc - lh * 0.5f;
-        *aw = (p.bx1 - p.bx0) / gLastEsc;
-        *ah = (p.by1 - p.by0) / gLastEsc;
-        return true;
-    }
-    return false;
+// Consulta el layout ACTUAL en el mismo espacio que el overlay (incluido el redondeo de las
+// fuentes). Antes del primer dibujo el lienzo se mide a escala 1.
+static bool ResolveBounds(Object* o, UI2DPos* bounds) {
+    float w, h; CanvasSize(&w, &h);
+    return gLastEsc > 0.0001f && UI2D_ResolveBounds(o, gLastX0, gLastY0,
+                                                  w * gLastEsc, h * gLastEsc, gLastEsc, bounds);
 }
-// CAJA de un objeto en coords de LIENZO (centro + tamano): el rect RESUELTO por el layout si ya se
-// dibujo, y si no la pos/tam crudos. Es lo que devuelve uiBox() y lo que usan limit(o, area),
-// inside(area, x, y) y la fisica cuando un objeto hace de area: un solo lugar, una sola respuesta.
+
+static bool ResolvedRectCanvas(Object* o, float* cx, float* cy, float* aw, float* ah) {
+    UI2DPos p;
+    if (!ResolveBounds(o, &p)) return false;
+    float w, h; CanvasSize(&w, &h);
+    *cx = ((p.bx0 + p.bx1) * 0.5f - gLastX0) / gLastEsc - w * 0.5f;
+    *cy = ((p.by0 + p.by1) * 0.5f - gLastY0) / gLastEsc - h * 0.5f;
+    *aw = (p.bx1 - p.bx0) / gLastEsc;
+    *ah = (p.by1 - p.by0) / gLastEsc;
+    return true;
+}
 // El punto de su ancla (borde o esquina del lienzo) en coords de LIENZO, para un elemento colgado de la raiz UI en layout
 // libre y sin padding: ahi su pos es un corrimiento desde ese punto (render/UIOverlay.cpp). En cualquier otro caso 0, 0
 // (la pos cruda es lo unico que se sabe).
@@ -155,8 +149,7 @@ static bool BoxCanvas(Object* o, float* cx, float* cy, float* aw, float* ah) {
     if (!o) return false;
     if (ResolvedRectCanvas(o, cx, cy, aw, ah)) return true;
     float w, h; CanvasSize(&w, &h);
-    // (sin el rect del ultimo render -el HUD dibujado sobre el 3D del juego no lo pasa-: el de un elemento anclado a un
-    //  borde o esquina sale de su ancla; antes era la pos sola y el toque de un boton del HUD en la esquina no le pegaba)
+    // Objetos fuera del layout visible: conservar la caja declarada.
     float ax, ay;
     RawAnchorCanvas(o, w, h, &ax, &ay);
     *cx = ax + o->pos.x * w; *cy = ay + o->pos.y * h; *aw = 0.0f; *ah = 0.0f;
@@ -164,19 +157,7 @@ static bool BoxCanvas(Object* o, float* cx, float* cy, float* aw, float* ah) {
     return true;
 }
 // ---------------------------------------------------------------------------
-//  REGLA CRUDO-vs-RESUELTO (colisiones: collide/limit y la fisica del Core).
-//  Hay dos "verdades" posibles para la posicion de un objeto 2D:
-//    * la CRUDA (o->pos * lienzo): es del FRAME ACTUAL, pero solo coincide con
-//      lo dibujado si el layout no lo mueve;
-//    * la RESUELTA (gLastPos, el rect del ULTIMO render): siempre coincide con
-//      lo dibujado, pero tiene 1 frame de atraso.
-//  Para los objetos de GAMEPLAY que el lua/fisica MUEVEN cada frame (pelota,
-//  palas: hijos directos de la raiz, ancla centro, layout libre) la verdad es
-//  la CRUDA: el render de ESTE frame los va a dibujar ahi, y usar la resuelta
-//  les meteria un frame de lag en las colisiones (regresion del pong). Para
-//  los objetos PUESTOS POR EL LAYOUT (dentro de un flex, o anclados a un
-//  borde/esquina) la cruda es basura y la verdad es la RESUELTA.
-// ---------------------------------------------------------------------------
+// Los objetos de gameplay en layout libre conservan su caja declarada de colision.
 // true si la pos CRUDA del objeto es AUTORITATIVA (coincide con donde el render
 // de ESTE frame lo va a dibujar). Las condiciones replican el dibujo
 // (render/UIOverlay.cpp, DrawElemRec):
@@ -203,8 +184,8 @@ static bool RawPosAuthoritative(Object* o) {
 // MEDIAS extensiones (hw,hh) aplicando la regla crudo-vs-resuelto:
 //   * pos cruda AUTORITATIVA -> centro CRUDO del frame actual + tamano
 //     DECLARADO (DeclaredSize respeta sizeMode): sin lag, como siempre;
-//   * si no -> BoxCanvas (rect RESUELTO del ultimo render, que es donde el
-//     objeto se dibuja de verdad; con fallback al crudo si nunca se dibujo).
+//   * si no -> BoxCanvas (rect RESUELTO del layout actual, que es donde el
+//     objeto se dibuja de verdad, con fallback al crudo fuera del layout visible).
 static bool BoxCollision(Object* o, float* cx, float* cy, float* hw, float* hh) {
     if (!o) return false;
     if (RawPosAuthoritative(o)) return RectCanvas(o, cx, cy, hw, hh);
@@ -213,34 +194,15 @@ static bool BoxCollision(Object* o, float* cx, float* cy, float* hw, float* hh) 
     *hw = aw * 0.5f; *hh = ah * 0.5f;
     return true;
 }
-// alto (en px de LIENZO) del rect de REFERENCIA del ancla del objeto en el
-// ultimo render: la unidad en la que se guarda su pos.y (pos.y = fraccion de
-// este alto). Lo usa limit() para aplicar un delta a un objeto NO
-// autoritativo sin teletransportarlo. false si el objeto no se dibujo.
-static bool RefCanvasHeight(Object* o, float* refH) {
-    if (!o || gLastEsc <= 0.0001f) return false;
-    for (size_t i = 0; i < gLastPos.size(); i++) {
-        if (gLastPos[i].obj != o) continue;
-        if (gLastPos[i].refH <= 0.0001f) return false;
-        *refH = gLastPos[i].refH / gLastEsc;   // px de ventana -> px de lienzo
-        return true;
-    }
-    return false;
-}
-// ANCHO del rect de referencia, espejo exacto del de arriba: la unidad en la que
-// se guarda pos.x. Lo necesita limit() para poder recortar tambien en X.
-static bool RefCanvasWidth(Object* o, float* refW) {
-    if (!o || gLastEsc <= 0.0001f) return false;
-    for (size_t i = 0; i < gLastPos.size(); i++) {
-        if (gLastPos[i].obj != o) continue;
-        if (gLastPos[i].refW <= 0.0001f) return false;
-        *refW = gLastPos[i].refW / gLastEsc;   // px de ventana -> px de lienzo
-        return true;
-    }
-    return false;
+// Unidad de la posicion relativa de un elemento dentro de su padre (para limit).
+static bool RefCanvasSize(Object* o, bool horizontal, float* size) {
+    UI2DPos p;
+    if (!ResolveBounds(o, &p)) return false;
+    *size = (horizontal ? p.refW : p.refH) / gLastEsc;
+    return *size > 0.0001f;
 }
 // CAJA para el HIT-TEST de TOQUE (apretado): el rect RESUELTO por el layout (BoxCanvas,
-// con su fallback al crudo si el objeto no se dibujo aun), ENSANCHADO al tamano DECLARADO
+// con su fallback al crudo fuera del layout visible), ENSANCHADO al tamano DECLARADO
 // del elemento (max por eje, centrado en el centro resuelto). El ensanche es porque para
 // texto2d el rect resuelto que guarda el overlay es el BOUNDS medido de los glifos, mas
 // chico que la caja ancho/alto del .w3dui: sin esto el area de toque de una opcion de menu
@@ -1340,17 +1302,18 @@ static int LExit(lua_State*) { gQuit = true; return 0; }
 // pressed(objeto) -> bool. true SOLO en el frame del tap/click NUEVO (flanco de bajada) cuyo punto
 // cae DENTRO del rect en pantalla del objeto. Vale para mouse Y para cualquier dedo (multitouch).
 // El rect es el RESUELTO por el layout (anclas/flex, como uiBox): un boton dentro de un contenedor
-// se toca DONDE SE DIBUJA; si aun no se dibujo cae al rect crudo (BoxHitCanvas).
+// se toca DONDE SE DIBUJA; fuera del layout visible cae al rect crudo (BoxHitCanvas).
 static int LPressed(lua_State* L) {
     Object* o = W3dScriptParamObject(L, 1);
-    float cx, cy, hw, hh;
-    if (!o || !BoxHitCanvas(o, &cx, &cy, &hw, &hh)) { lua_pushboolean(L, 0); return 1; }
     bool newValue = false;
+    bool measured = false;
+    float cx, cy, hw, hh;
     for (int i = 0; i < W3D_GAME_MAXDEDOS; i++) {
-        if (gPunAct[i] && !gPunPrev[i]) {   // recien apretado este frame
-            float px = gPunX[i], py = gPunY[i];
-            if (px >= cx - hw && px <= cx + hw && py >= cy - hh && py <= cy + hh) { newValue = true; break; }
-        }
+        if (!gPunAct[i] || gPunPrev[i]) continue;
+        if (!measured && !BoxHitCanvas(o, &cx, &cy, &hw, &hh)) break;
+        measured = true;
+        float px = gPunX[i], py = gPunY[i];
+        if (px >= cx - hw && px <= cx + hw && py >= cy - hh && py <= cy + hh) { newValue = true; break; }
     }
     lua_pushboolean(L, newValue ? 1 : 0);
     return 1;
@@ -1389,7 +1352,7 @@ static int LCollide(lua_State* L) {
 //     frame que el setPosPx, sin lag (identico a como era siempre);
 //   * puesto por el layout (ancla a borde / dentro de un flex): caja RESUELTA (la
 //     dibujada) y el ajuste se aplica como DELTA sobre su pos, en la fraccion de
-//     su rect de referencia (RefCanvasHeight) -> se corre lo justo, sin teletransporte
+//     su rect de referencia (RefCanvasSize) -> se corre lo justo, sin teletransporte
 //     (antes se le pisaba pos.y con un centro crudo que no era el suyo). En una
 //     celda de filas/columnas la pos se ignora al dibujar: el delta no tiene efecto
 //     visible (el layout manda; documentado a proposito).
@@ -1427,7 +1390,7 @@ static int LLimit(lua_State* L) {
             o->pos.y = newValue / h;   // fraccion del lienzo, como setPosPx (camino de siempre)
         } else {
             float refH;
-            if (!RefCanvasHeight(o, &refH)) refH = h;   // sin resuelto: cae al lienzo (como el crudo)
+            if (!RefCanvasSize(o, false, &refH)) refH = h;   // sin resuelto: cae al lienzo (como el crudo)
             o->pos.y += (newValue - cy) / refH;         // delta en la unidad de SU rect de referencia
         }
     }
@@ -1439,7 +1402,7 @@ static int LLimit(lua_State* L) {
             o->pos.x = newValue / w;
         } else {
             float refW;
-            if (!RefCanvasWidth(o, &refW)) refW = w;
+            if (!RefCanvasSize(o, true, &refW)) refW = w;
             o->pos.x += (newValue - cx) / refW;
         }
     }
@@ -1517,8 +1480,7 @@ static int LMerge(lua_State* L) {
     return 0;
 }
 // uiBox(objeto) -> x, y, ancho, alto: el rect YA RESUELTO por el layout (anclas/flexbox) en coords de
-// LIENZO, con (x,y) = CENTRO (como getPosPx) y (ancho,alto) = tamano (como getSizePx). Si el objeto no se dibujo
-// aun (o esta oculto) cae a la pos/tam crudos, como getPosPx/getSizePx.
+// LIENZO, con (x,y) = CENTRO (como getPosPx) y (ancho,alto) = tamano (como getSizePx). Si el objeto esta fuera del layout visible cae a la pos/tam crudos, como getPosPx/getSizePx.
 static int LBoxUI(lua_State* L) {
     float cx = 0.0f, cy = 0.0f, aw = 0.0f, ah = 0.0f;
     BoxCanvas(W3dScriptParamObject(L, 1), &cx, &cy, &aw, &ah);   // false (nil) -> ceros
@@ -1744,8 +1706,8 @@ static bool PhysicsSize2D(Object* o, float* width, float* height) {
 }
 // rect RESUELTO por el layout (lo mismo que uiBox): la fisica lo usa para los objetos que hacen
 // de AREA (bounceOn(obj, cancha)) y para los OBSTACULOS no autoritativos de bounce(), que estan
-// anclados/acomodados por el .w3dui y por eso no estan donde dice su pos cruda. false = no se
-// dibujo aun -> el Core cae a su caja normal.
+// anclados/acomodados por el .w3dui y por eso no estan donde dice su pos cruda. Fuera del layout
+// visible el Core usa su caja normal.
 static bool PhysicsBoxUI(Object* o, float* cx, float* cy, float* width, float* height) {
     return ResolvedRectCanvas(o, cx, cy, width, height);
 }
@@ -1955,11 +1917,9 @@ void BindsGameRegister(void* Lv) {
 
 void BindsGameRender(float esc, float x0, float y0,
                       float safeWinX, float safeWinY, float safeWinW, float safeWinH,
-                      const std::vector<UI2DPos>* positions) {
+                      const std::vector<UI2DPos>*) {
     gLastEsc = esc; gLastX0 = x0; gLastY0 = y0;
     gSafeWinX = safeWinX; gSafeWinY = safeWinY; gSafeWinW = safeWinW; gSafeWinH = safeWinH;
-    gLastPos.clear();
-    if (positions) gLastPos = *positions;
 }
 
 void BindsGamePoint(int slot, float cx, float cy, bool active) {
@@ -1990,6 +1950,8 @@ void BindsGameResetPointers(void) {
         gPunAct[i] = false; gPunPrev[i] = false; gPunX[i] = 0.0f; gPunY[i] = 0.0f;
     }
     // al parar/reiniciar tambien se olvida el mouse: sin hover colgado de una corrida vieja
+    gLastEsc = 1.0f; gLastX0 = gLastY0 = 0.0f;
+    gSafeWinW = gSafeWinH = 0.0f;
     gMousePresent = false; gMouseCX = 0.0f; gMouseCY = 0.0f;
 }
 

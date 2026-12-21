@@ -37,13 +37,21 @@ class Texture {
         int  refs;
         bool withMipmaps;   // subida con piramide de mipmaps -> VRAM x ~4/3
 
+        // Copia CPU sólo para texturas usadas por el rasterizador PSX.
+        std::vector<unsigned char> psxPixels;
+        unsigned psxImageId;
+        int psxWidth, psxHeight;
+        bool psxHasAlpha;
+
         Texture(const std::string& p = "")
-            : iID(0), path(p), width(0), height(0), refs(0), withMipmaps(false) {}
+            : iID(0), path(p), width(0), height(0), refs(0), withMipmaps(false), psxImageId(0), psxWidth(0), psxHeight(0), psxHasAlpha(false) {}
 };
 
 // vector global COMPARTIDO (PC lo define en Textures.cpp; Symbian en
 // platform/symbian/src/w3dtexload.cpp)
 extern std::vector<Texture*> Textures;
+// En el editor incluye pintura y modificadores en la copia de pixeles del material PSX.
+extern bool (*W3dPSXReadEditedPixels)(Texture*);
 // sube cada vez que una textura sale de Textures (quien cachea "esta viva" la compara)
 extern unsigned g_w3dTexturesGen;
 

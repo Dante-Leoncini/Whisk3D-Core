@@ -773,7 +773,7 @@ static bool PixelVisible(const Material* m) {
     return m->rtMetallic > 0.05f || m->rtRoughness < 0.5f || m->transmission > 0.0f || m->UsesReflection();
 }
 static bool PerPixelEf(const Material* m) {
-    if (!m || m->UsesFastShader()) return false;
+    if (!m || m->UsesFastShader() || m->UsesPSX()) return false;
     // (en una GPU chica la luz por pixel de lo mate es la mitad del cuadro en la VideoCore IV y no se nota)
     if (m->perPixel) return !W3dSmallGPU() || PixelVisible(m);
     if (m->normalMap && m->normalTexture && m->normalTexture->iID) return true;
@@ -823,7 +823,7 @@ void Mesh::ApplyMaterial(Material* mat, bool withLight, bool solid, bool offsetE
     // el trazado de rayos). Con la luz PBR por pixel de los shaders, el shader hace transparente lo que no refleja segun
     // el angulo; sin ella (pipeline fijo, luz por vertice) la opacidad baja pareja. En los dos casos se dibuja con mezcla
     const float iorM = (mat->ior > 0.0f) ? mat->ior : 1.0f;
-    const bool fastShader = !solid && mat->UsesFastShader();
+    const bool fastShader = !solid && (mat->UsesFastShader() || mat->UsesPSX());
     const float transM = fastShader || mat->transmission < 0.0f ? 0.0f : (mat->transmission > 1.0f ? 1.0f : mat->transmission);
     // (IOR 1 en algo SIN transmision es el de fabrica: refleja como un dielectrico comun, 0.04. CON transmision, IOR 1 es
     //  lo que dice: no dobla la luz ni refleja de frente -transparente perfecto-; antes tambien caia en 0.04 y el vidrio
@@ -929,7 +929,7 @@ void Mesh::ApplyMaterial(Material* mat, bool withLight, bool solid, bool offsetE
     }
 
     // textura (nunca en Solid; respeta el checkbox textureOn del material)
-    if (!solid && mat->texture && mat->textureOn) {
+    if (!solid && !mat->UsesPSX() && mat->texture && mat->textureOn) {
         gfx::Enable(gfx::Texture2D);
         unsigned int texId = mat->texture->iID;
         gReflBox = false;
@@ -1700,7 +1700,7 @@ static bool IsGlassScreen(const std::vector<MaterialGroup>& groups) {
         !gfx::ShadingPerPixelSupported()) return false;
     for (size_t g = 0; g < groups.size(); g++) {
         const Material* mt = groups[g].material;
-        if (mt && !mt->UsesFastShader() && (mt->transmission > 0.0f || mt->ssr) &&
+        if (mt && !mt->UsesFastShader() && !mt->UsesPSX() && (mt->transmission > 0.0f || mt->ssr) &&
             mt->lighting && mt->perPixel && !mt->shaderOn) return true;
     }
     return false;
@@ -1946,6 +1946,8 @@ static unsigned MeshDrawIndexBuffer(Mesh& m) {
     return m.vboIdx;
 }
 
+#include "PSXMaterial.inl"
+
 void Mesh::RawPrepare() {
     namespace gfx = w3dEngine;
     rawVBO = false;
@@ -1994,6 +1996,12 @@ void Mesh::RawPart(int part, bool withMaterial) {
         const MaterialGroup& grp = materialsGroup[g];
         if (grp.indicesDrawnCount <= 0) continue;
         if (withMaterial && grp.material) ApplyMaterial(grp.material, !w3dRenderNoLight && !gPaintUnlit, w3dRenderSolid);
+        if (withMaterial && grp.material && grp.material->UsesPSX() && !w3dRenderSolid) {
+            psx::Draw(*this,*grp.material,faces+grp.startDrawn,grp.indicesDrawnCount,false,!w3dRenderNoLight && !gPaintUnlit,
+                      skinArmature && skinVertex ? skinVertex : vertex,skinArmature && skinNormals ? skinNormals : normals);
+            RawPrepare();
+            continue;
+        }
         if (rawVBO) gfx::DrawTrianglesVBO(grp.indicesDrawnCount, grp.startDrawn);
         else          gfx::DrawTriangles(grp.indicesDrawnCount, &faces[grp.startDrawn]);
     }
@@ -2013,6 +2021,12 @@ void Mesh::RawRange(int first, int last, bool withMaterial) {
         const int b = (grp.startDrawn + grp.indicesDrawnCount) < i1 ? (grp.startDrawn + grp.indicesDrawnCount) : i1;
         if (b <= a) continue;
         if (grp.material) ApplyMaterial(grp.material, !w3dRenderNoLight && !gPaintUnlit, w3dRenderSolid);
+        if (withMaterial && grp.material && grp.material->UsesPSX() && !w3dRenderSolid) {
+            psx::Draw(*this,*grp.material,faces+a,b-a,false,!w3dRenderNoLight && !gPaintUnlit,
+                      skinArmature && skinVertex ? skinVertex : vertex,skinArmature && skinNormals ? skinNormals : normals);
+            RawPrepare();
+            continue;
+        }
         if (rawVBO) gfx::DrawTrianglesVBO(b - a, a);
         else          gfx::DrawTriangles(b - a, &faces[a]);
     }
@@ -2049,6 +2063,11 @@ void Mesh::RenderOnlyRoutineReflection() {
         Material* mat = grp.material ? grp.material : MaterialDefault;
         if (!mat) continue;
         if (mat != last) { ApplyMaterial(mat, false, false); last = mat; }
+        if (mat->UsesPSX()) {
+            psx::Draw(*this,*mat,faces+grp.startDrawn,grp.indicesDrawnCount,false,false,vertex,normals);
+            last = NULL;
+            continue;
+        }
         gfx::DrawTriangles(grp.indicesDrawnCount, &faces[grp.startDrawn]);
     }
 }
@@ -2295,7 +2314,10 @@ void Mesh::RenderObject() {
         bool cpuVertex = false;
         for (size_t g = 0; g < materialsGroup.size() && !cpuVertex; g++) {
             const Material* mt = materialsGroup[g].material;
-            if (mt && (mt->toon || mt->shaderOn || mt->normalMap)) cpuVertex = true;
+            if (mt && (mt->UsesPSX() || mt->toon || mt->shaderOn || mt->normalMap)) cpuVertex = true;
+            const std::vector<Material*>& layers = materialsGroup[g].layersMat;
+            for (size_t c = 0; c < layers.size() && !cpuVertex; ++c)
+                if (layers[c] && layers[c]->UsesPSX()) cpuVertex = true;
         }
         extern int SkinRigidBone(Mesh*);
         if (!cpuVertex) rigidBone = SkinRigidBone(this);
@@ -2460,10 +2482,10 @@ void Mesh::RenderObject() {
     // RAM los arrays sin VBO) o, si al final no va por VBO (un esqueleto animando), PointersRAM despues del bloque del VBO
     bool anyFancy = false;   // (chrome / normal map / capas: re-apuntan arrays por pasada, van de RAM)
     if (!w3dRenderSolid) for (size_t gg = 0; gg < materialsGroup.size(); gg++){ Material* mt = materialsGroup[gg].material;
-        if (mt && (mt->chrome || mt->normalMap || !mt->layers.empty() || mt->toon || mt->outline > 0.0f)) { anyFancy = true; break; }
+        if (mt && (mt->UsesPSX() || mt->chrome || mt->normalMap || !mt->layers.empty() || mt->toon || mt->outline > 0.0f)) { anyFancy = true; break; }
         // (una capa de material con algo de eso tambien re-apunta arrays)
         for (size_t c = 0; c < materialsGroup[gg].layersMat.size(); c++) { Material* mc = materialsGroup[gg].layersMat[c];
-            if (mc && (mc->chrome || mc->normalMap || !mc->layers.empty() || mc->toon)) { anyFancy = true; break; } }
+            if (mc && (mc->UsesPSX() || mc->chrome || mc->normalMap || !mc->layers.empty() || mc->toon)) { anyFancy = true; break; } }
         if (anyFancy) break; }
     if (vertCPU) anyFancy = true;   // (las posiciones del @vertex cambian en cada cuadro: de RAM, sin VBO)
     // LA LUZ INDIRECTA POR VERTICE (sin luz por pixel, con una sonda): los colores salen de la CPU -> de RAM
@@ -2908,7 +2930,7 @@ void Mesh::RenderObject() {
             const MaterialGroup& grp = useGen ? genMaterialsGroup[g] : materialsGroup[g];
             MaterialGroup hidGrp;   // (las caras visibles de la parte, con lo oculto en Edit Mode)
             if (useHid) { hidGrp = materialsGroup[g]; hidGrp.startDrawn = edit->visStart[g]; hidGrp.indicesDrawnCount = edit->visCount[g]; }
-            const MaterialGroup& dgrp = usePvs ? pvsGroups[g] : useHid ? hidGrp : materialsGroup[g]; // rangos que se DIBUJAN (path no-gen)
+            const MaterialGroup& dgrp = useGen ? grp : usePvs ? pvsGroups[g] : useHid ? hidGrp : materialsGroup[g]; // rangos que se DIBUJAN (path no-gen)
             const MeshIndex* idxDraw = usePvs ? pvsFaces : (useHid && !edit->visTris.empty()) ? &edit->visTris[0] : faces;
             // El material es un PUNTERO. genMaterialsGroup es un SNAPSHOT (copia) tomado al GENERAR la malla: si
             // despues se reasigna el material del mesh part, ese snapshot apunta al material VIEJO y el cambio no se
@@ -2923,6 +2945,34 @@ void Mesh::RenderObject() {
                 lightIndPlaced = false; last = NULL;
             }
             if (mat != last) { ApplyMaterial(mat, withLight, solid, editActive); last = mat; }
+            if (!solid && mat->UsesPSX()) {
+                const MeshIndex* indices = useGen ? genFaces : idxDraw;
+                if (!indices || dgrp.indicesDrawnCount <= 0) continue;
+                indices += dgrp.startDrawn;
+                const GLfloat* positions = useGen ? genVertex : posBuf;
+                const GLbyte* normalsDraw = useGen ? genNormals : norBuf;
+                psx::Draw(*this, *mat, indices, dgrp.indicesDrawnCount, useGen, withLight, positions, normalsDraw);
+                if (g < materialsGroup.size() && !materialsGroup[g].layersMat.empty()) {
+                    const std::vector<Material*>& layers = materialsGroup[g].layersMat;
+                    for (size_t c = 0; c < layers.size(); ++c) {
+                        Material* layer = layers[c];
+                        if (!layer) continue;
+                        ApplyMaterial(layer, withLight, false, editActive);
+                        gfx::DepthFunc(gfx::DepthLEqual);
+                        gfx::DepthMask(false);
+                        if (layer->UsesPSX()) {
+                            psx::Draw(*this, *layer, indices, dgrp.indicesDrawnCount, useGen, withLight, positions, normalsDraw);
+                        } else {
+                            if (useGen && genUV) gfx::TexCoordPointer2f(0, genUV);
+                            gfx::DrawTriangles(dgrp.indicesDrawnCount, indices);
+                        }
+                    }
+                    gfx::DepthFunc(gfx::DepthLess);
+                    gfx::DepthMask(!gfx::w3dPassMirrorNoZ);
+                }
+                last = NULL;
+                continue;
+            }
             // LA LUZ INDIRECTA POR VERTICE (ver IndirectLightVertices): sin la luz de GL, con los colores de la CPU
             if (lightIndCPU && !solid && mat->lightIndirect && mat->LightRealTime() && withLight) {
                 if (useGen) IndirectLightVertices(this, mat, genVertex, genNormals, genColor, genVertexSize);
@@ -2987,7 +3037,9 @@ void Mesh::RenderObject() {
                             if (genVBO && vboGenUV) gfx::TexCoordVBO(vboGenUV); else gfx::TexCoordPointer2f(0, genUV);
                         }
                         gfx::DepthFunc(gfx::DepthLEqual); gfx::DepthMask(false);   // (la misma superficie: no reescribe z)
-                        if (genVBO) gfx::DrawTrianglesVBO(grp.indicesDrawnCount, grp.startDrawn);
+                        if (cm[c]->UsesPSX())
+                            psx::Draw(*this, *cm[c], genFaces + grp.startDrawn, grp.indicesDrawnCount, true, withLight, genVertex, genNormals);
+                        else if (genVBO) gfx::DrawTrianglesVBO(grp.indicesDrawnCount, grp.startDrawn);
                         else gfx::DrawTriangles(grp.indicesDrawnCount, &genFaces[grp.startDrawn]);
                     }
                     gfx::DepthFunc(gfx::DepthLess); gfx::DepthMask(!gfx::w3dPassMirrorNoZ);
@@ -3183,7 +3235,9 @@ void Mesh::RenderObject() {
                     if (!cm[c]) continue;
                     ApplyMaterial(cm[c], withLight, solid, editActive);
                     gfx::DepthFunc(gfx::DepthLEqual); gfx::DepthMask(false);
-                    if (drawVBO) {
+                    if (cm[c]->UsesPSX()) {
+                        psx::Draw(*this, *cm[c], idxDraw + dgrp.startDrawn, dgrp.indicesDrawnCount, false, withLight, posBuf, norBuf);
+                    } else if (drawVBO) {
                         if (usePvs) gfx::DrawTrianglesClientIdx(dgrp.indicesDrawnCount, &pvsFaces[dgrp.startDrawn]);
                         else gfx::DrawTrianglesVBO(dgrp.indicesDrawnCount, dgrp.startDrawn);
                     } else if (iboRam) { gfx::BindIndexVBO(iboRam); gfx::DrawTrianglesVBO(dgrp.indicesDrawnCount, dgrp.startDrawn); }
@@ -3214,6 +3268,11 @@ void Mesh::RenderObject() {
                 if (passFilter >= 0 && PassOf(mat) != passFilter) continue;   // (de otro pase)
                 if (solid || !mat) mat = MaterialDefault;
                 if (mat != last) { ApplyMaterial(mat, withLight, solid, editActive); last = mat; }
+                if (!solid && mat->UsesPSX()) {
+                    psx::Draw(*this,*mat,pvsFaces+run.start,run.count,false,withLight,posBuf,norBuf);
+                    last = NULL;
+                    continue;
+                }
                 if (drawVBO) gfx::DrawTrianglesClientIdx(run.count, &pvsFaces[run.start]);
                 else         gfx::DrawTriangles(run.count, &pvsFaces[run.start]);
                 if (!solid && mat->lines && run.count >= 3) { // LINEAS del material

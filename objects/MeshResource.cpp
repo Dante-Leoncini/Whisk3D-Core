@@ -7,6 +7,7 @@
 //  Mesh usuario y los VBO compartidos.
 //  C++03. Motor generico: aca no hay nombres de ningun juego.
 // ============================================================================
+#include <map>
 #include "MeshResource.h"
 #include "MeshFlows.h"   // los flujos de indices derivados (se sueltan con el recurso)
 #include "io/W3dResources.h"
@@ -778,7 +779,7 @@ static void RePose(Mesh* u, bool wasPosed) {
 }
 
 // los datos del recurso -> la malla (los punteros de render APUNTAN ADENTRO del recurso)
-static void ApplyToMesh(Mesh* m, MeshResource* r, bool keepEdit) {
+static void ApplyToMesh(Mesh* m, MeshResource* r, bool keepEdit, bool preserveMaterialLayers) {
     m->vertexSize = r->vertexSize;
     m->vertex = r->vertex; m->normals = r->normals; m->uv = r->uv; m->vertexColor = r->vertexColor;
     m->facesSize = r->facesSize; m->faces = r->faces;
@@ -796,7 +797,14 @@ static void ApplyToMesh(Mesh* m, MeshResource* r, bool keepEdit) {
         m->meshType = r->primType; m->meshSize = r->primSize; m->meshSize2 = r->primSize2;
         m->meshDepth = r->primHeight; m->meshVerts = r->primVerts; m->meshVerts2 = r->primVerts2;
     } else m->meshType = -1;
-    // mesh parts: rango del index buffer compartido + el material (dato de la malla)
+    // Materiales de encima: son del objeto, no del .w3db compartido. Conservarlos en las partes
+    // que sobreviven al volver a vincular/publicar la misma geometria.
+    std::map<std::string, std::vector<Material*> > overlays;
+    if (preserveMaterialLayers) for (size_t k = 0; k < m->materialsGroup.size(); ++k) {
+        MaterialGroup& old = m->materialsGroup[k];
+        if (!old.layersMat.empty()) overlays[old.name].swap(old.layersMat);
+    }
+    // mesh parts: rango del index buffer compartido + el material base
     m->materialsGroup.clear();
     for (size_t k = 0; k < r->parts.size(); k++) {
         MaterialGroup mg;
@@ -805,6 +813,8 @@ static void ApplyToMesh(Mesh* m, MeshResource* r, bool keepEdit) {
         mg.indicesDrawnCount = r->parts[k].count;
         mg.material = k < r->materials.size() ? r->materials[k] : 0;
         m->materialsGroup.push_back(mg);
+        std::map<std::string, std::vector<Material*> >::iterator old = overlays.find(mg.name);
+        if (old != overlays.end()) m->materialsGroup.back().layersMat.swap(old->second);
     }
     // grupos, formas, reposo 2D e identidad de los puntos (ver ExtrasToMesh)
     ExtrasToMesh(m, r, keepEdit);
@@ -927,6 +937,7 @@ bool W3dMeshLink(Mesh* m, MeshResource* r, bool keepEdit) {
     // una malla que solto su RAM (onlyGPU) la recupera de sus bytes: un objeto apunta ADENTRO de sus arrays
     if (r->onlyGPU && !W3dMeshResourceEnsureRAM(r)) { W3dResourceRelease(d, W3DREC_PERMANENT); return false; }
     const bool posed = m->posedByAnim;   // la pose de la sesion vuelve al final (RePose)
+    const bool preserveMaterialLayers = !m->mesh || m->mesh == r || keepEdit;
     // lo que la malla tenia: lo COMPARTIDO se suelta (queda NULL) y lo PROPIO se libera
     m->ReleaseDataShared();
     delete[] m->vertex;      m->vertex = 0;
@@ -936,7 +947,7 @@ bool W3dMeshLink(Mesh* m, MeshResource* r, bool keepEdit) {
     delete[] m->faces;       m->faces = 0;
     m->mesh = r;
     r->users.push_back(m);
-    ApplyToMesh(m, r, keepEdit);
+    ApplyToMesh(m, r, keepEdit, preserveMaterialLayers);
     if (posed || m->flipbook || m->HasArm2D()) RePose(m, posed);
     ReleaseExtrasIfExtra(r);
     return true;
@@ -1118,7 +1129,7 @@ bool W3dMeshResourceApplyBytes(MeshResource* r, const std::string& bytes, const 
         if (!(u->dataComp & W3DMD_COL))   delete[] u->vertexColor;
         if (!(u->dataComp & W3DMD_FACES)) delete[] u->faces;
         u->vertex = 0; u->normals = 0; u->uv = 0; u->vertexColor = 0; u->faces = 0;
-        ApplyToMesh(u, r, false);
+        ApplyToMesh(u, r, false, true);
         if (posed || u->flipbook || u->HasArm2D()) RePose(u, posed);
     }
     ReleaseExtrasIfExtra(r);

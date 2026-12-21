@@ -11,6 +11,12 @@ Material* FactoryMaterial(Material* m) {
     return m;
 }
 
+// Luz compartida de la vista previa de materiales.
+GLfloat MaterialPreviewAmbient[4]  = { 0.3f, 0.3f, 0.3f, 1.0f };
+GLfloat MaterialPreviewDiffuse[4]  = { 1.0f, 1.0f, 1.0f, 1.0f };
+GLfloat MaterialPreviewSpecular[4] = { 0.2f, 0.2f, 0.2f, 1.0f };
+GLfloat MaterialPreviewPosition[4] = { -0.45f, 0.55f, 1.0f, 0.0f };
+
 // Variables globales
 std::vector<Material*> Materials;
 Material* MaterialDefault = NULL;
@@ -84,7 +90,7 @@ Material::Material(const std::string& newName, bool MaterialDefaultFlag, bool Ha
       rtRoughness(0.5f), rtMetallic(0.0f),
       chrome(false), reflectMode(0), reflectionProbe(false),
       normalMap(false), normalTexture(NULL), textureB(NULL), mixB(0.0f), toon(0), outline(0.0f),
-      perPixel(false), fastShader(false), lightIndirect(false), lines(false), thicknessLine(1.0f),
+      perPixel(false), fastShader(false), psxShader(false), psxSnap(1.0f), lightIndirect(false), lines(false), thicknessLine(1.0f),
       interpolation(0), texture(NULL), shininess(12.0f) { // interpolacion 0 = lineal (suave), 1 = closest (pixel); igual en TODOS los sistemas
     // defaults que eran inicializadores de clase (C++11)
     diffuse[0] = diffuse[1] = diffuse[2] = diffuse[3] = 1.0f;

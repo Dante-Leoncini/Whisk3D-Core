@@ -47,6 +47,7 @@
 #include "ViewPorts/Editor2D.h"  // layouts con Editor2D/Timeline (proyectos de juego)
 #include "ViewPorts/LayoutInput.h" // LayoutDefault: el fallback de un .w3d sin bloque Layout
 #include "ViewPorts/Timeline.h"
+#include "ViewPorts/StripEditor.h"
 #include "ViewPorts/UVEditor.h"  // BuildLayout: faltaban en el mapeo de lectura y un
 #include "ViewPorts/ViewportTabs.h"   // BuildLayout: el modo pestanias de un viewport
 #include "ViewPorts/Console.h"   // layout guardado con UV/Console caia al default
@@ -66,7 +67,6 @@
 #include "objects/Fog.h"           // objeto Niebla (glFog en el arbol)
 #include "objects/Sound.h"         // objeto Sonido (audio puesto en la escena)
 #include "objects/W3dStrip.h"
-#include "ViewPorts/StripEditor.h"
 #include "objects/ClipRegion.h"    // ClearZ / Recorte (composicion de la pantalla en el arbol)
 #include "objects/Hitbox.h"        // HITBOX: caja de deteccion con eventos lua
 #include "objects/LightProbe.h"   // la sonda de luz
@@ -1992,6 +1992,7 @@ static bool LoadCurveJson(JVal* cj, AnimProperty& ap) {
             const int n = JRowLen(row);
             float f[KfModifier::NFloats];
             for (int q = 0; q < KfModifier::NFloats; q++) f[q] = (q < n) ? JRowNum(row, q, 0) : 0.0f;
+            if (f[0] == 4.0f) continue; // Antiguo modificador Tiempo: conservar las claves originales.
             KfModifier m; m.FromFloats(f, n < KfModifier::NFloats ? n : (int)KfModifier::NFloats);
             ap.mods.push_back(m);
         }
@@ -4196,6 +4197,7 @@ static bool W3dSameMaterial(const Material* v, const Material& n, const std::str
     if (!W3dMatAlmost(v->mixB, n.mixB) || v->toon != n.toon || !W3dMatAlmost(v->outline, n.outline)) return false;
     if (v->lines != n.lines || !W3dMatAlmost(v->thicknessLine, n.thicknessLine)) return false;
     if (v->perPixel != n.perPixel || v->fastShader != n.fastShader) return false;
+    if (v->psxShader != n.psxShader || !W3dMatAlmost(v->psxSnap, n.psxSnap)) return false;
     if (v->lightIndirect != n.lightIndirect) return false;
     if (!W3dMatAlmost(v->ior, n.ior) || !W3dMatAlmost(v->transmission, n.transmission)) return false;
     if (!W3dMatAlmost(v->emissionStrength, n.emissionStrength)) return false;
@@ -4223,6 +4225,7 @@ static void W3dCopyMaterial(const Material& src, Material* dst) {
     dst->order_pass = src.order_pass; dst->mix = src.mix; dst->mixB = src.mixB; dst->toon = src.toon; dst->outline = src.outline;
     dst->lines = src.lines; dst->thicknessLine = src.thicknessLine;
     dst->perPixel = src.perPixel; dst->fastShader = src.fastShader;
+    dst->psxShader = src.psxShader; dst->psxSnap = src.psxSnap;
     dst->lightIndirect = src.lightIndirect;
     dst->ior = src.ior; dst->transmission = src.transmission; dst->ssr = src.ssr;
     dst->emissionStrength = src.emissionStrength;
@@ -4271,7 +4274,10 @@ static void LoadMaterials(JVal* root, const std::string& base, const std::string
             for (int k = 0; k < 2; ++k) tmp.textureOffset[k] = (float)offset->list[k]->num;
         tmp.shaderFile   = JS(e, "shader", "");                         // el shader escrito (objects/WrittenShader.h)
         tmp.shaderOn     = JB(e, "shaderOn", false);
-        tmp.fastShader   = JS(e, "shaderModel", "") == "fast";
+        const std::string model = JS(e, "shaderModel", "");
+        tmp.fastShader = model == "fast";
+        tmp.psxShader = model == "psx";
+        tmp.psxSnap = JF(e, "psxSnap", 1.0f);
         if (!tmp.shaderFile.empty() && !lib.empty())
             tmp.shaderFile = JsonPath(tmp.shaderFile, base);
         JVal* shaderValues = JChild(e, "shaderInputs", 5);

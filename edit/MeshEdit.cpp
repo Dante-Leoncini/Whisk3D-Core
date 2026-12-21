@@ -6105,8 +6105,8 @@ void DuplicateActiveColorLayer(Mesh* m) {
     if (m->activeColor < 0 || m->activeColor >= (int)m->colorLayers.size()) return;
     ColorLayer* src = m->colorLayers[m->activeColor];
     // nombre UNICO (antes ".001" a mano, sin chequear)
-    ColorLayer* nw = new ColorLayer(m->FreeNameColor(src->name, -1));
-    nw->color = src->color; nw->perVertex = src->perVertex;
+    ColorLayer* nw = new ColorLayer(*src);
+    nw->name = m->FreeNameColor(src->name, -1);
     m->colorLayers.push_back(nw); m->activeColor = (int)m->colorLayers.size() - 1;
 }
 

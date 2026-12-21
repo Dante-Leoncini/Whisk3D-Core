@@ -1,11 +1,25 @@
 #include "Matrix4.h"
 
+#ifdef W3D_ANDROID_ARMV7
+#include <cpu-features.h>
+
+void W3dMultiplyMatrix4Neon(const float* a, const float* b, float* result);
+#endif
+
 Matrix4 Matrix4::operator*(const Matrix4& B) const {
     Matrix4 result;
 
     const float* A = this->m;
     const float* C = B.m;
     float* R = result.m;
+
+#ifdef W3D_ANDROID_ARMV7
+    static const bool hasNeon = (android_getCpuFeatures() & ANDROID_CPU_ARM_FEATURE_NEON) != 0;
+    if (hasNeon) {
+        W3dMultiplyMatrix4Neon(A, C, R);
+        return result;
+    }
+#endif
 
     for (int col = 0; col < 4; col++) {
         for (int row = 0; row < 4; row++) {

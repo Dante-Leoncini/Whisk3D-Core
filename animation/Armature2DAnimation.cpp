@@ -245,11 +245,11 @@ void InsertKeyframeArm2D(Mesh* m, int channels) {
         // los huesos SELECCIONADOS y ademas el ACTIVO (aunque no este seleccionado), igual que el 3D
         if (!b.select && (int)i != m->Arm2DActiveBone()) continue;
         Bone2DTrack& tr = clip->TrackOf((int)i);
-        if (channels & KfChannelLoc) { SetKey1(tr, AnimPosition, AnimX, CurrentFrame, b.poseTU);
-                                    SetKey1(tr, AnimPosition, AnimY, CurrentFrame, b.poseTV); }
-        if (channels & KfChannelRot)   SetKey1(tr, AnimRotation, AnimX, CurrentFrame, b.poseRot);
-        if (channels & KfChannelScl) { SetKey1(tr, AnimScale,    AnimX, CurrentFrame, b.poseSX);
-                                    SetKey1(tr, AnimScale,    AnimY, CurrentFrame, b.poseSY); }
+        if (KfChannelHasAxis(channels, KfChannelLoc, AnimX)) SetKey1(tr, AnimPosition, AnimX, CurrentFrame, b.poseTU);
+        if (KfChannelHasAxis(channels, KfChannelLoc, AnimY)) SetKey1(tr, AnimPosition, AnimY, CurrentFrame, b.poseTV);
+        if (KfChannelHasAxis(channels, KfChannelRot, AnimZ)) SetKey1(tr, AnimRotation, AnimX, CurrentFrame, b.poseRot);
+        if (KfChannelHasAxis(channels, KfChannelScl, AnimX)) SetKey1(tr, AnimScale, AnimX, CurrentFrame, b.poseSX);
+        if (KfChannelHasAxis(channels, KfChannelScl, AnimY)) SetKey1(tr, AnimScale, AnimY, CurrentFrame, b.poseSY);
         nSel++;
     }
     if (nSel == 0) return;
