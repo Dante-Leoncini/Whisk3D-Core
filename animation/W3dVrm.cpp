@@ -56,6 +56,32 @@ void W3dVrmRenameBone(Armature* a, const std::string& oldName, const std::string
     }
 }
 
+std::string W3dVrmColorPropToType(const std::string& prop) {
+    if (prop == "_Color") return "color";
+    if (prop == "_EmissionColor") return "emissionColor";
+    if (prop == "_ShadeColor") return "shadeColor";
+    if (prop == "_MatCapColor") return "matcapColor";
+    if (prop == "_RimColor") return "rimColor";
+    if (prop == "_OutlineColor") return "outlineColor";
+    return "";
+}
+std::string W3dVrmColorTypeToProp(const std::string& type) {
+    if (type == "color") return "_Color";
+    if (type == "emissionColor") return "_EmissionColor";
+    if (type == "shadeColor") return "_ShadeColor";
+    // VRM 0.x no tiene propiedad de color de matcap (solo la textura _SphereAdd): se omite al bajar a 0.x
+    if (type == "rimColor") return "_RimColor";
+    if (type == "outlineColor") return "_OutlineColor";
+    return "";
+}
+bool W3dVrmTexPropIsUV(const std::string& prop) {
+    const size_t n = prop.size();
+    if (n >= 5 && prop.compare(n - 5, 5, "_ST_S") == 0) return true;
+    if (n >= 5 && prop.compare(n - 5, 5, "_ST_T") == 0) return true;
+    if (n >= 3 && prop.compare(n - 3, 3, "_ST") == 0) return true;
+    return false;
+}
+
 std::string W3dVrmBase64Encode(const std::vector<unsigned char>& data) {
     static const char tab[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::string out;

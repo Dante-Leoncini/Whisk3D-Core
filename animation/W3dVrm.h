@@ -27,13 +27,42 @@ struct W3dVrmBind {
     W3dVrmBind() : shapeIndex(-1), weight(1.0f) {}
 };
 
+// bind de color de una expresion:
+//  - VRM 1.0 materialColorBinds: 'type' = color/emissionColor/shadeColor/matcapColor/rimColor/outlineColor y
+//    'target' = RGBA (4 valores)
+//  - VRM 0.x materialValues de color: 'prop' = propertyName original ("_Color", "_ShadeColor"...) y
+//    'target' = targetValue tal cual venia (3 o 4 valores)
+// Los propertyName desconocidos de 0.x se guardan aqui con type vacio para reemitirlos tal cual.
+struct W3dVrmColorBind {
+    std::string material;     // nombre del Material
+    int materialIndex;        // indice del material en el glTF original (-1 = sin respaldo)
+    std::string type;         // tipo de VRM 1.0 ("" si solo hay propertyName de 0.x)
+    std::string prop;         // propertyName de VRM 0.x ("" si viene de 1.0)
+    std::vector<float> target;
+    W3dVrmColorBind() : materialIndex(-1) {}
+};
+
+// bind de transformacion de textura de una expresion:
+//  - VRM 1.0 textureTransformBinds: 'target' = [scaleX, scaleY, offsetX, offsetY]
+//  - VRM 0.x materialValues de UV: 'prop' = "_MainTex_ST" (o variante) y 'target' = targetValue original
+struct W3dVrmTexBind {
+    std::string material;
+    int materialIndex;
+    std::string prop;
+    std::vector<float> target;
+    W3dVrmTexBind() : materialIndex(-1) {}
+};
+
 // una expresion: blendShapeGroup de VRM 0.x o expression de VRM 1.0
 struct W3dVrmExpr {
     std::string name;        // nombre visible (0.x) o clave de la expresion (1.0)
     std::string preset;      // presetName de 0.x o clave del preset de 1.0 ("" = custom)
     bool isPreset;           // VRM 1.0: va en "preset" (no en "custom")
-    bool isBinary;           // isBinary de VRM 0.x
+    bool isBinary;           // isBinary de VRM 0.x/1.0
+    std::string overrideBlink, overrideLookAt, overrideMouth;   // VRM 1.0 ("none"/"block"/"blend")
     std::vector<W3dVrmBind> binds;
+    std::vector<W3dVrmColorBind> colorBinds;
+    std::vector<W3dVrmTexBind> texBinds;
     W3dVrmExpr() : isPreset(false), isBinary(false) {}
 };
 
@@ -120,6 +149,11 @@ bool W3dVrmEmpty(const W3dVrmData& d);
 // base64 para guardar los bytes de la miniatura en el JSON del .w3d
 std::string W3dVrmBase64Encode(const std::vector<unsigned char>& data);
 bool W3dVrmBase64Decode(const std::string& text, std::vector<unsigned char>& out);
+
+// traduccion entre los propertyName de materialValues (VRM 0.x) y los tipos de materialColorBind (VRM 1.0)
+std::string W3dVrmColorPropToType(const std::string& prop);
+std::string W3dVrmColorTypeToProp(const std::string& type);
+bool W3dVrmTexPropIsUV(const std::string& prop);
 
 // ---- metadatos: busqueda y cruce entre formatos ----
 const W3dVrmMetaField* W3dVrmMetaFind(const std::vector<W3dVrmMetaField>& f, const std::string& key);

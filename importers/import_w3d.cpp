@@ -3063,12 +3063,35 @@ static void ReadVrmData(JVal* jv, Armature* a) {
         W3dVrmExpr ex;
         ex.name = JS(e, "name", ""); ex.preset = JS(e, "preset", "");
         ex.isPreset = JB(e, "p1", false); ex.isBinary = JB(e, "binary", false);
+        ex.overrideBlink = JS(e, "ovBlink", "");
+        ex.overrideLookAt = JS(e, "ovLookAt", "");
+        ex.overrideMouth = JS(e, "ovMouth", "");
         JVal* jb = JChild(e, "binds", 5);
         if (jb) for (size_t k = 0; k < jb->list.size(); k++) {
             JVal* b = jb->list[k]; if (!b || b->type != 4) continue;
             W3dVrmBind w; w.mesh = JS(b, "mesh", ""); w.shape = JS(b, "shape", "");
             w.shapeIndex = JI(b, "i", -1); w.weight = JF(b, "w", 1.0f);
             if (!w.mesh.empty()) ex.binds.push_back(w);
+        }
+        JVal* jcb = JChild(e, "cb", 5);
+        if (jcb) for (size_t k = 0; k < jcb->list.size(); k++) {
+            JVal* b = jcb->list[k]; if (!b || b->type != 4) continue;
+            W3dVrmColorBind c; c.material = JS(b, "m", ""); c.materialIndex = JI(b, "mi", -1);
+            c.type = JS(b, "type", ""); c.prop = JS(b, "prop", "");
+            JVal* jt = JChild(b, "t", 5);
+            if (jt) for (size_t q = 0; q < jt->list.size(); q++)
+                if (jt->list[q] && jt->list[q]->type == 1) c.target.push_back((float)jt->list[q]->num);
+            if (!c.material.empty() || !c.type.empty() || !c.prop.empty()) ex.colorBinds.push_back(c);
+        }
+        JVal* jtb = JChild(e, "tb", 5);
+        if (jtb) for (size_t k = 0; k < jtb->list.size(); k++) {
+            JVal* b = jtb->list[k]; if (!b || b->type != 4) continue;
+            W3dVrmTexBind c; c.material = JS(b, "m", ""); c.materialIndex = JI(b, "mi", -1);
+            c.prop = JS(b, "prop", "");
+            JVal* jt = JChild(b, "t", 5);
+            if (jt) for (size_t q = 0; q < jt->list.size(); q++)
+                if (jt->list[q] && jt->list[q]->type == 1) c.target.push_back((float)jt->list[q]->num);
+            if (!c.material.empty() || !c.prop.empty() || !c.target.empty()) ex.texBinds.push_back(c);
         }
         d.exprs.push_back(ex);
     }
