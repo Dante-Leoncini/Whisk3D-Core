@@ -2821,7 +2821,9 @@ void Mesh::RenderObject() {
             if ((comp & W3DMD_UV) && vboUV)     { gfx::DeleteBuffer(vboUV);  vboUV = 0; }
             if ((comp & W3DMD_FACES) && vboIdx) { gfx::DeleteBuffer(vboIdx); vboIdx = 0; }
             unsigned geomShow = skinGeomVersion;
-            unsigned poseBe   = skinnedNow ? skinArmature->poseSerial : 0u; // pose ACTUAL del esqueleto (sube al posar/animar)
+            // (+ el serial de las SHAPE KEYS: mover un deslizador cambia la malla sin cambiar la pose; sin esto el VBO quedaba con la forma
+            //  vieja y la expresion solo se veia en Edit Mode, que dibuja por otro camino)
+            unsigned poseBe   = skinnedNow ? (skinArmature->poseSerial ^ (shapeSerial * 0x9E3779B1u)) : 0u; // pose ACTUAL del esqueleto (sube al posar/animar)
             const bool posOwn = !(comp & W3DMD_POS);
             // atributos ESTATICOS (col/uv/idx + pos/nor base): re-subir solo al cambiar la geometria
             if (vboGeomVer != geomShow || vboVertN != vertexSize || (posOwn && !vboPos)) { UploadVBO(posBuf, norBuf, false); vboGeomVer = geomShow; vboSkinFrame = lastSkinFrame; vboPoseSerial = poseBe; vboPoseSkinned = skinnedNow; }
@@ -3288,11 +3290,20 @@ void Mesh::RenderObject() {
         if (!solid && !useGen && !drawVBO && !w3dRenderNoLight && !w3dRenderNormalColor && !w3dRenderAlpha &&
             norBuf && posBuf && vertexSize > 0 && passFilter <= 0) {
             float thickness = 0.0f;
+            Material* outlineMat = NULL;   // el de mayor grosor: de el sale el color del borde
             for (size_t g = 0; g < materialsGroup.size(); g++) {
                 Material* mt = materialsGroup[g].material;
-                if (mt && mt->outline > thickness) thickness = mt->outline;
+                if (mt && mt->outline > thickness) { thickness = mt->outline; outlineMat = mt; }
             }
             if (thickness > 0.0f) {
+                gfx::WrittenShaderUse(0, NULL);   // el casco va en un color plano: sin el shader escrito del ultimo material dibujado
+                // color del borde: negro, o el de la entrada "mtOutline" de un shader escrito (el MToon de un VRM)
+                float outlineRGB[3] = { 0.0f, 0.0f, 0.0f };
+                if (outlineMat->shaderOn && !outlineMat->shaderValues.empty()) {
+                    W3dShaderValues::const_iterator oc = outlineMat->shaderValues.find("mtOutline");
+                    if (oc != outlineMat->shaderValues.end() && oc->second.type == W3dShaderColor && oc->second.explicitValue)
+                        for (int k = 0; k < 3; k++) outlineRGB[k] = oc->second.value[k];
+                }
                 Matrix4 W; GetWorldMatrix(W);
                 const float dx = W.m[12] - g_renderCamPos.x, dy = W.m[13] - g_renderCamPos.y, dz = W.m[14] - g_renderCamPos.z;
                 const float k = thickness * sqrtf(dx * dx + dy * dy + dz * dz) / 127.0f;   // (normales de 8 bits)
@@ -3307,7 +3318,7 @@ void Mesh::RenderObject() {
                 gfx::Disable(gfx::ColorMaterial);
                 gfx::AlphaTest(0.0f);
                 gfx::Disable(gfx::Blend);
-                gfx::Color4f(0.0f, 0.0f, 0.0f, 1.0f);
+                gfx::Color4f(outlineRGB[0], outlineRGB[1], outlineRGB[2], 1.0f);
                 gfx::Enable(gfx::CullFace);
                 gfx::CullFrontalFaces(true);
                 gfx::VertexPointer3f(0, cp);
@@ -3317,8 +3328,27 @@ void Mesh::RenderObject() {
                     if (!mt || mt->outline <= 0.0f) continue;
                     const MaterialGroup& dgrp = usePvs ? pvsGroups[g] : materialsGroup[g];
                     if (dgrp.indicesDrawnCount < 3) continue;
+                    // material con recorte por alfa (MASK de un VRM): la textura esconde parte de la malla. El casco tiene que
+                    // respetarlo, o esas partes ocultas aparecen en el color del borde. Mismo truco del pase plano: RGB = color
+                    // plano del borde, ALPHA = el de la textura (+ el recorte)
+                    const bool cut = mt->alphaTest > 0.0f && mt->texture && mt->textureOn && uv != NULL;
+                    if (cut) {
+                        gfx::Enable(gfx::Texture2D);
+                        gfx::BindTexture(mt->texture->iID);
+                        gfx::TexFilter(!gfx::PixelatedGlobal() && mt->filtered); gfx::TexWrap(mt->repeat);
+                        gfx::EnableArray(gfx::TexCoordArray);
+                        gfx::TexCoordPointer2f(0, uv);
+                        gfx::TexEnvAlphaOnly(true);
+                        gfx::AlphaTest(mt->alphaTest);
+                    }
                     if (iboRam) { gfx::BindIndexVBO(iboRam); gfx::DrawTrianglesVBO(dgrp.indicesDrawnCount, dgrp.startDrawn); }
                     else gfx::DrawTriangles(dgrp.indicesDrawnCount, &idxC[dgrp.startDrawn]);
+                    if (cut) {
+                        gfx::TexEnvAlphaOnly(false);
+                        gfx::Disable(gfx::Texture2D);
+                        gfx::DisableArray(gfx::TexCoordArray);
+                        gfx::AlphaTest(0.0f);
+                    }
                 }
                 gfx::CullFrontalFaces(false);
                 gfx::VertexPointer3f(0, posBuf);

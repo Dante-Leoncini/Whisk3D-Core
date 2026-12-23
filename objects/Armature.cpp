@@ -9,6 +9,9 @@
 void Armature::RenderObject() {}
 
 Armature::~Armature() {
+    { extern void W3dSpringForget(const Armature*); W3dSpringForget(this); }   // su tabla de spring bones
+    { extern void W3dVrmForget(const Armature*); W3dVrmForget(this); }         // sus datos VRM: humanoide/expresiones/meta
+    { extern void W3dPoseStashForget(const Armature*); W3dPoseStashForget(this); }   // su pose guardada de Edicion de huesos
     // si este armature era la animacion activa a nivel app, volver a "Scene" (evita puntero colgante)
     extern int ActiveAnimKind; extern Armature* ActiveAnimArm;
     if (ActiveAnimArm == this) { ActiveAnimArm = NULL; ActiveAnimKind = 0; }

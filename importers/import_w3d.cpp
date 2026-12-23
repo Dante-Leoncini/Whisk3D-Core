@@ -1,3 +1,5 @@
+#include "animation/W3dSpring.h"
+#include "animation/W3dVrm.h"   // datos VRM del armature
 #include "importers/import_w3d.h"
 #include "base/W3dHost.h"         // lo que pone el anfitrion: avisos, progreso, el mipmapping por defecto...
 #include "objects/Camera.h"
@@ -2977,6 +2979,68 @@ static bool ReadCurveSplines(JVal* j, Curve* cv) {
 
 static void JColor4(JVal* j, const char* k, float* out);
 
+// ---------------------------------------------------------------------------
+//  DATOS VRM DEL ARMATURE: "vrm" de scene.json.
+//  Tabla lateral animation/W3dVrm.h; ausente = armature sin datos VRM.
+// ---------------------------------------------------------------------------
+static void ReadVrmMeta(JVal* jm, std::vector<W3dVrmMetaField>& out) {
+    if (!jm || jm->type != 4) return;
+    for (std::map<std::string, JVal*>::iterator it = jm->obj.begin(); it != jm->obj.end(); ++it) {
+        JVal* v = it->second; if (!v) continue;
+        W3dVrmMetaField f; f.key = it->first;
+        if (v->type == 1) { f.type = W3dVrmMetaField::Num; f.num = v->num; }
+        else if (v->type == 2) { f.type = W3dVrmMetaField::Str; f.s = v->str; }
+        else if (v->type == 3) { f.type = W3dVrmMetaField::Bool; f.b = v->b; }
+        else if (v->type == 5) {
+            f.type = W3dVrmMetaField::List;
+            for (size_t k = 0; k < v->list.size(); k++)
+                if (v->list[k] && v->list[k]->type == 2) f.list.push_back(v->list[k]->str);
+        } else continue;
+        out.push_back(f);
+    }
+}
+static void ReadVrmData(JVal* jv, Armature* a) {
+    if (!jv || jv->type != 4) return;
+    W3dVrmData d;
+    d.fromVrm = JB(jv, "from", true);
+    d.spec = JI(jv, "spec", 0);
+    JVal* hp = JChild(jv, "hp", 4);
+    if (hp) {
+        d.hp.armStretch = JF(hp, "armStretch", d.hp.armStretch);
+        d.hp.legStretch = JF(hp, "legStretch", d.hp.legStretch);
+        d.hp.upperArmTwist = JF(hp, "upperArmTwist", d.hp.upperArmTwist);
+        d.hp.lowerArmTwist = JF(hp, "lowerArmTwist", d.hp.lowerArmTwist);
+        d.hp.upperLegTwist = JF(hp, "upperLegTwist", d.hp.upperLegTwist);
+        d.hp.lowerLegTwist = JF(hp, "lowerLegTwist", d.hp.lowerLegTwist);
+        d.hp.feetSpacing = JF(hp, "feetSpacing", d.hp.feetSpacing);
+        d.hp.hasTranslationDoF = JB(hp, "translationDoF", d.hp.hasTranslationDoF);
+    }
+    JVal* jh = JChild(jv, "human", 5);
+    if (jh) for (size_t i = 0; i < jh->list.size(); i++) {
+        JVal* e = jh->list[i]; if (!e || e->type != 4) continue;
+        W3dVrmHumanBone h; h.slot = JS(e, "slot", ""); h.bone = JS(e, "bone", "");
+        if (!h.slot.empty() && !h.bone.empty()) d.human.push_back(h);
+    }
+    ReadVrmMeta(JChild(jv, "meta0", 4), d.meta.fields0);
+    ReadVrmMeta(JChild(jv, "meta1", 4), d.meta.fields1);
+    JVal* je = JChild(jv, "exprs", 5);
+    if (je) for (size_t i = 0; i < je->list.size(); i++) {
+        JVal* e = je->list[i]; if (!e || e->type != 4) continue;
+        W3dVrmExpr ex;
+        ex.name = JS(e, "name", ""); ex.preset = JS(e, "preset", "");
+        ex.isPreset = JB(e, "p1", false); ex.isBinary = JB(e, "binary", false);
+        JVal* jb = JChild(e, "binds", 5);
+        if (jb) for (size_t k = 0; k < jb->list.size(); k++) {
+            JVal* b = jb->list[k]; if (!b || b->type != 4) continue;
+            W3dVrmBind w; w.mesh = JS(b, "mesh", ""); w.shape = JS(b, "shape", "");
+            w.shapeIndex = JI(b, "i", -1); w.weight = JF(b, "w", 1.0f);
+            if (!w.mesh.empty()) ex.binds.push_back(w);
+        }
+        d.exprs.push_back(ex);
+    }
+    if (!W3dVrmEmpty(d)) W3dVrmPut(a, d);
+}
+
 static Object* JsonObjectCreate(JVal* j, Object* parent, const std::string& base) {
     std::string type = JS(j, "type", "");
 
@@ -3523,6 +3587,29 @@ static Object* JsonObjectCreate(JVal* j, Object* parent, const std::string& base
             a->animations.push_back(an);
         }
         a->activeAnim = JI(j, "activeAnim", a->animations.empty() ? -1 : 0);
+        // SPRING BONES (pelo/ropa): tabla por nombre de hueso (animation/W3dSpring.h). Ausente = sin springs
+        { W3dSpringData sd;
+          JVal* js = JChild(j, "springs", 5);
+          if (js) for (size_t i = 0; i < js->list.size(); i++) {
+              JVal* e = js->list[i]; if (!e || e->type != 4) continue;
+              W3dSpringParams p; p.enabled = JB(e, "on", true);
+              p.stiffness = JF(e, "stiff", p.stiffness); p.drag = JF(e, "drag", p.drag); p.gravityPower = JF(e, "grav", 0.0f);
+              JVec3(e, "gdir", p.gravityDir); p.hitRadius = JF(e, "hit", p.hitRadius);
+              p.colRadius = JF(e, "colR", 0.0f); p.colAt = JF(e, "colAt", 0.0f);
+              if (JChild(e, "axis", 5)) { p.hasAxis = true; JVec3(e, "axis", p.axis); }
+              p.colMask = (unsigned)JI(e, "mask", -1);
+              sd.list.push_back(std::make_pair(JS(e, "bone", ""), p));
+          }
+          JVal* jcs = JChild(j, "springCols", 5);
+          if (jcs) for (size_t i = 0; i < jcs->list.size(); i++) {
+              JVal* e = jcs->list[i]; if (!e || e->type != 4) continue;
+              W3dSpringCol c; c.bone = JS(e, "bone", ""); JVec3(e, "off", c.offset); c.radius = JF(e, "r", 0.0f);
+              if (JChild(e, "tail", 5)) { c.capsule = true; JVec3(e, "tail", c.tail); }
+              c.groups = (unsigned)JI(e, "groups", -1);
+              sd.cols.push_back(c);
+          }
+          if (!sd.list.empty() || !sd.cols.empty()) W3dSpringPut(a, sd); }
+        ReadVrmData(JChild(j, "vrm", 4), a);   // humanoide/expresiones/meta del VRM
         ReadLayers(JChild(j, "layers", 5), a->layers);
         a->activeLayer = a->layers.empty() ? -1 : 0;
         if (a->activeAnim < -1 || a->activeAnim >= (int)a->animations.size())
