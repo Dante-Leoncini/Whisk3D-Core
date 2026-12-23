@@ -81,11 +81,21 @@ struct W3dVrmLookAt {
 struct W3dVrmMeshAnno {
     std::string mesh, type;
 };
+// VRMC_node_constraint (VRM 1.0), copiado tal cual: Whisk3D todavia no lo evalua. Huesos por NOMBRE
+struct W3dVrmConstraint {
+    std::string bone;            // hueso que lleva el constraint
+    std::string source;          // hueso fuente (sourceNode)
+    std::string kind;            // "roll", "aim" o "rotation"
+    std::string axis;            // roll: "X"/"Y"/"Z"; aim: "PositiveX".."NegativeZ"; rotation: ""
+    float weight;
+    W3dVrmConstraint() : weight(1.0f) {}
+};
 
 struct W3dVrmData {
     W3dVrmLookAt lookAt;
     std::string fpBone;                       // firstPersonBone de 0.x ("" = la cabeza)
     std::vector<W3dVrmMeshAnno> fpMeshes;
+    std::vector<W3dVrmConstraint> constraints; // VRMC_node_constraint
     bool fromVrm;                 // el armature viene de un VRM (aunque no traiga expresiones: no inventarlas)
     int spec;                     // formato de origen: 1 = VRM 0.x, 2 = VRM 1.0, 0 = desconocido
     W3dVrmHumanParams hp;

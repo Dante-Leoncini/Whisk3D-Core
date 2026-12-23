@@ -3028,6 +3028,13 @@ static void ReadVrmData(JVal* jv, Armature* a) {
         W3dVrmMeshAnno an; an.mesh = JS(e, "mesh", ""); an.type = JS(e, "type", "auto");
         if (!an.mesh.empty()) d.fpMeshes.push_back(an);
     }
+    JVal* jcs = JChild(jv, "constraints", 5);
+    if (jcs) for (size_t i = 0; i < jcs->list.size(); i++) {
+        JVal* e = jcs->list[i]; if (!e || e->type != 4) continue;
+        W3dVrmConstraint c; c.bone = JS(e, "bone", ""); c.source = JS(e, "source", ""); c.kind = JS(e, "kind", "rotation");
+        c.axis = JS(e, "axis", ""); c.weight = JF(e, "w", 1.0f);
+        if (!c.bone.empty() && !c.source.empty()) d.constraints.push_back(c);
+    }
     JVal* hp = JChild(jv, "hp", 4);
     if (hp) {
         d.hp.armStretch = JF(hp, "armStretch", d.hp.armStretch);
