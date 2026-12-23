@@ -14,6 +14,7 @@ W3dVrmMetaField* FindField(std::vector<W3dVrmMetaField>& f, const std::string& k
 bool W3dVrmEmpty(const W3dVrmData& d) {
     return !d.fromVrm && d.human.empty() && d.exprs.empty()
         && !d.lookAt.present && d.fpBone.empty() && d.fpMeshes.empty() && d.constraints.empty()
+        && d.thumbnail.empty()
         && d.meta.fields0.empty() && d.meta.fields1.empty();
 }
 
@@ -53,6 +54,40 @@ void W3dVrmRenameBone(Armature* a, const std::string& oldName, const std::string
         if (it->second.constraints[i].bone == oldName) it->second.constraints[i].bone = newName;
         if (it->second.constraints[i].source == oldName) it->second.constraints[i].source = newName;
     }
+}
+
+std::string W3dVrmBase64Encode(const std::vector<unsigned char>& data) {
+    static const char tab[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((data.size() + 2) / 3) * 4);
+    for (size_t i = 0; i < data.size(); i += 3) {
+        unsigned v = ((unsigned)data[i] << 16);
+        if (i + 1 < data.size()) v |= ((unsigned)data[i + 1] << 8);
+        if (i + 2 < data.size()) v |= (unsigned)data[i + 2];
+        out += tab[(v >> 18) & 63];
+        out += tab[(v >> 12) & 63];
+        out += (i + 1 < data.size()) ? tab[(v >> 6) & 63] : '=';
+        out += (i + 2 < data.size()) ? tab[v & 63] : '=';
+    }
+    return out;
+}
+
+bool W3dVrmBase64Decode(const std::string& text, std::vector<unsigned char>& out) {
+    out.clear();
+    unsigned acc = 0; int bits = 0; bool any = false;
+    for (size_t i = 0; i < text.size(); i++) {
+        const char c = text[i]; int v;
+        if (c >= 'A' && c <= 'Z') v = c - 'A';
+        else if (c >= 'a' && c <= 'z') v = c - 'a' + 26;
+        else if (c >= '0' && c <= '9') v = c - '0' + 52;
+        else if (c == '+') v = 62;
+        else if (c == '/') v = 63;
+        else if (c == '=') break;
+        else continue;
+        acc = (acc << 6) | (unsigned)v; bits += 6; any = true;
+        if (bits >= 8) { bits -= 8; out.push_back((unsigned char)((acc >> bits) & 0xff)); }
+    }
+    return any && !out.empty();
 }
 
 // ---------------------------------------------------------------------------

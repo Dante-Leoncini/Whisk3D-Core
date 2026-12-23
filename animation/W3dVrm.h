@@ -39,7 +39,8 @@ struct W3dVrmExpr {
 
 // campo de metadatos. El VRM 0.x y el 1.0 tienen nombres distintos y algunos campos extra
 // (licencias de VRoid, etc.): se guardan tipados y se reemiten sin inventar nada. La miniatura
-// ("texture"/"thumbnailImage") NO se conserva en esta etapa.
+// ("texture"/"thumbnailImage") se guarda aparte en W3dVrmData (bytes originales + mime) para
+// que sobreviva al .w3d y se vuelva a enlazar con el indice que corresponda al exportar.
 struct W3dVrmMetaField {
     enum Type { Num = 1, Str = 2, Bool = 3, List = 5 };
     std::string key;
@@ -101,6 +102,8 @@ struct W3dVrmData {
     W3dVrmHumanParams hp;
     std::vector<W3dVrmHumanBone> human;
     W3dVrmMeta meta;
+    std::vector<unsigned char> thumbnail; // bytes originales de la miniatura (PNG/JPEG)
+    std::string thumbnailMime;            // "image/png" / "image/jpeg"
     std::vector<W3dVrmExpr> exprs;
     W3dVrmData() : fromVrm(false), spec(0) {}
 };
@@ -113,6 +116,10 @@ void W3dVrmCopy(Armature* dst, const Armature* src);
 void W3dVrmForget(const Armature* a);                             // el armature se destruye
 void W3dVrmRenameBone(Armature* a, const std::string& oldName, const std::string& newName);
 bool W3dVrmEmpty(const W3dVrmData& d);
+
+// base64 para guardar los bytes de la miniatura en el JSON del .w3d
+std::string W3dVrmBase64Encode(const std::vector<unsigned char>& data);
+bool W3dVrmBase64Decode(const std::string& text, std::vector<unsigned char>& out);
 
 // ---- metadatos: busqueda y cruce entre formatos ----
 const W3dVrmMetaField* W3dVrmMetaFind(const std::vector<W3dVrmMetaField>& f, const std::string& key);

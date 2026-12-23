@@ -3054,6 +3054,9 @@ static void ReadVrmData(JVal* jv, Armature* a) {
     }
     ReadVrmMeta(JChild(jv, "meta0", 4), d.meta.fields0);
     ReadVrmMeta(JChild(jv, "meta1", 4), d.meta.fields1);
+    d.thumbnailMime = JS(jv, "thumbnailMime", "");
+    { const std::string tb = JS(jv, "thumbnail", "");
+      if (!tb.empty() && !W3dVrmBase64Decode(tb, d.thumbnail)) d.thumbnail.clear(); }
     JVal* je = JChild(jv, "exprs", 5);
     if (je) for (size_t i = 0; i < je->list.size(); i++) {
         JVal* e = je->list[i]; if (!e || e->type != 4) continue;
