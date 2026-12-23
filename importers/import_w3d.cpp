@@ -2999,11 +2999,35 @@ static void ReadVrmMeta(JVal* jm, std::vector<W3dVrmMetaField>& out) {
         out.push_back(f);
     }
 }
+static void ReadVrmRange(JVal* j, W3dVrmRange& r) {
+    if (!j) return;
+    r.inputMax = JF(j, "in", r.inputMax); r.outputScale = JF(j, "out", r.outputScale);
+    JVal* c = JChild(j, "curve", 5);
+    if (c) for (size_t i = 0; i < c->list.size(); i++)
+        if (c->list[i] && c->list[i]->type == 1) r.curve.push_back((float)c->list[i]->num);
+}
 static void ReadVrmData(JVal* jv, Armature* a) {
     if (!jv || jv->type != 4) return;
     W3dVrmData d;
     d.fromVrm = JB(jv, "from", true);
     d.spec = JI(jv, "spec", 0);
+    JVal* la = JChild(jv, "lookAt", 4);
+    if (la) {
+        d.lookAt.present = true;
+        d.lookAt.expression = JB(la, "expr", false);
+        d.lookAt.offset[0] = JF(la, "x", d.lookAt.offset[0]);
+        d.lookAt.offset[1] = JF(la, "y", d.lookAt.offset[1]);
+        d.lookAt.offset[2] = JF(la, "z", d.lookAt.offset[2]);
+        ReadVrmRange(JChild(la, "hIn", 4), d.lookAt.hIn); ReadVrmRange(JChild(la, "hOut", 4), d.lookAt.hOut);
+        ReadVrmRange(JChild(la, "vDown", 4), d.lookAt.vDown); ReadVrmRange(JChild(la, "vUp", 4), d.lookAt.vUp);
+    }
+    d.fpBone = JS(jv, "fpBone", "");
+    JVal* fm = JChild(jv, "fpMeshes", 5);
+    if (fm) for (size_t i = 0; i < fm->list.size(); i++) {
+        JVal* e = fm->list[i]; if (!e || e->type != 4) continue;
+        W3dVrmMeshAnno an; an.mesh = JS(e, "mesh", ""); an.type = JS(e, "type", "auto");
+        if (!an.mesh.empty()) d.fpMeshes.push_back(an);
+    }
     JVal* hp = JChild(jv, "hp", 4);
     if (hp) {
         d.hp.armStretch = JF(hp, "armStretch", d.hp.armStretch);

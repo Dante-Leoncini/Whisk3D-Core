@@ -63,7 +63,29 @@ struct W3dVrmHumanParams {
                           upperLegTwist(0.5f), lowerLegTwist(0.5f), feetSpacing(0.0f), hasTranslationDoF(false) {}
 };
 
+// ---- mirada (lookAt) y primera persona ----
+// una curva de mirada: en 1.0 es inputMaxValue/outputScale; en 0.x es xRange/yRange (+ la curva, solo 0.x)
+struct W3dVrmRange {
+    float inputMax, outputScale;
+    std::vector<float> curve;
+    W3dVrmRange() : inputMax(90.0f), outputScale(10.0f) {}
+};
+struct W3dVrmLookAt {
+    bool present;            // el archivo lo traia (false = el exportador usa sus valores de siempre)
+    bool expression;         // false = por huesos, true = por expresiones (BlendShape en 0.x)
+    float offset[3];         // ojos respecto a la cabeza, TAL CUAL venian (la convencion la dice W3dVrmData::spec)
+    W3dVrmRange hIn, hOut, vDown, vUp;
+    W3dVrmLookAt() : present(false), expression(false) { offset[0] = 0.0f; offset[1] = 0.06f; offset[2] = 0.0f; }
+};
+// que se ve de cada malla en primera persona. type con los nombres de 1.0: auto, both, thirdPersonOnly, firstPersonOnly
+struct W3dVrmMeshAnno {
+    std::string mesh, type;
+};
+
 struct W3dVrmData {
+    W3dVrmLookAt lookAt;
+    std::string fpBone;                       // firstPersonBone de 0.x ("" = la cabeza)
+    std::vector<W3dVrmMeshAnno> fpMeshes;
     bool fromVrm;                 // el armature viene de un VRM (aunque no traiga expresiones: no inventarlas)
     int spec;                     // formato de origen: 1 = VRM 0.x, 2 = VRM 1.0, 0 = desconocido
     W3dVrmHumanParams hp;

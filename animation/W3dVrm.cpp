@@ -13,6 +13,7 @@ W3dVrmMetaField* FindField(std::vector<W3dVrmMetaField>& f, const std::string& k
 
 bool W3dVrmEmpty(const W3dVrmData& d) {
     return !d.fromVrm && d.human.empty() && d.exprs.empty()
+        && !d.lookAt.present && d.fpBone.empty() && d.fpMeshes.empty()
         && d.meta.fields0.empty() && d.meta.fields1.empty();
 }
 
@@ -47,6 +48,7 @@ void W3dVrmRenameBone(Armature* a, const std::string& oldName, const std::string
     if (it == gV.end()) return;
     for (size_t i = 0; i < it->second.human.size(); i++)
         if (it->second.human[i].bone == oldName) it->second.human[i].bone = newName;
+    if (it->second.fpBone == oldName) it->second.fpBone = newName;
 }
 
 // ---------------------------------------------------------------------------
