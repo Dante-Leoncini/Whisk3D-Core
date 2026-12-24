@@ -2405,6 +2405,32 @@ void Mesh::RenderObject() {
     // SKINNING: si hay esqueleto asignado, deformar a la pose (posBuf = skinVertex). Posiciones + normales rotadas.
     GLfloat* posBuf = vertex;
     GLbyte*  norBuf = normals;
+    // SHAPE KEYS SIN ESQUELETO: base + deltas en un buffer de paso (vertex[] no se toca). Con armature las
+    // aplica SkinMesh. Las normales quedan las de la base.
+    bool shaped = false;
+    if (!skinArmature && HasShapesActive() && (int)vertCtrlPoint.size() >= vertexSize) {
+        static std::vector<GLfloat> shapedPos;   // solo se usa durante este dibujo
+        static std::vector<float> cpDelta;
+        int nCp = 0;
+        for (int i = 0; i < vertexSize; i++) if (vertCtrlPoint[i] + 1 > nCp) nCp = vertCtrlPoint[i] + 1;
+        cpDelta.assign((size_t)nCp * 3, 0.0f);
+        for (size_t k = 0; k < shapeKeys.size() && k < shapeWeights.size(); k++) {
+            const float w = shapeWeights[k];
+            if (w == 0.0f) continue;
+            const W3dShapeKey& sk = shapeKeys[k];
+            for (size_t j = 0; j < sk.idx.size() && j * 3 + 2 < sk.d.size(); j++) {
+                const int c = sk.idx[j];
+                if (c < 0 || c >= nCp) continue;
+                for (int a = 0; a < 3; a++) cpDelta[(size_t)c * 3 + a] += w * sk.d[j * 3 + a];
+            }
+        }
+        shapedPos.assign(vertex, vertex + (size_t)vertexSize * 3);
+        for (int i = 0; i < vertexSize; i++) {
+            const int c = vertCtrlPoint[i];
+            if (c >= 0) for (int a = 0; a < 3; a++) shapedPos[(size_t)i * 3 + a] += cpDelta[(size_t)c * 3 + a];
+        }
+        if (!shapedPos.empty()) { posBuf = &shapedPos[0]; shaped = true; }
+    }
     if (skinnedNow) {
         // normales rotadas SOLO si algun mesh part tiene luz (sino no vale la pena; N95). w3dRenderNoLight -> todo unlit.
         // El pase Normal View tambien las necesita (colorea por normal en view-space) aunque el material sea unlit.
@@ -2823,10 +2849,11 @@ void Mesh::RenderObject() {
             unsigned geomShow = skinGeomVersion;
             // (+ el serial de las SHAPE KEYS: mover un deslizador cambia la malla sin cambiar la pose; sin esto el VBO quedaba con la forma
             //  vieja y la expresion solo se veia en Edit Mode, que dibuja por otro camino)
-            unsigned poseBe   = skinnedNow ? (skinArmature->poseSerial ^ (shapeSerial * 0x9E3779B1u)) : 0u; // pose ACTUAL del esqueleto (sube al posar/animar)
+            unsigned poseBe   = skinnedNow ? (skinArmature->poseSerial ^ (shapeSerial * 0x9E3779B1u))
+                              : shaped ? ((shapeSerial * 0x9E3779B1u) | 1u) : 0u; // pose ACTUAL (esqueleto y/o formas)
             const bool posOwn = !(comp & W3DMD_POS);
             // atributos ESTATICOS (col/uv/idx + pos/nor base): re-subir solo al cambiar la geometria
-            if (vboGeomVer != geomShow || vboVertN != vertexSize || (posOwn && !vboPos)) { UploadVBO(posBuf, norBuf, false); vboGeomVer = geomShow; vboSkinFrame = lastSkinFrame; vboPoseSerial = poseBe; vboPoseSkinned = skinnedNow; }
+            if (vboGeomVer != geomShow || vboVertN != vertexSize || (posOwn && !vboPos)) { UploadVBO(posBuf, norBuf, false); vboGeomVer = geomShow; vboSkinFrame = lastSkinFrame; vboPoseSerial = poseBe; vboPoseSkinned = skinnedNow || shaped; }
             // POSE skinneada: el VBO de pos/nor ya tiene la pose ACTUAL? Se compara por SERIAL, no por # de frame: posar
             // un hueso o elegir un clip en el MISMO frame cambia la pose sin cambiar el frame -> el chequeo por frame la
             // daba por "ya subida" y quedaba la malla STALL (el bug: el esqueleto se movia pero la malla no).
@@ -2839,7 +2866,10 @@ void Mesh::RenderObject() {
                 // beneficio de orbitar un personaje pausado).
                 bool animatingActive = (poseBe != vboPoseSerialPrev);
                 if (!animatingActive) { UploadVBO(posBuf, norBuf, true); vboSkinFrame = lastSkinFrame; vboPoseSerial = poseBe; vboPoseSkinned = true; poseInVBO = true; }
-            } else if (!skinnedNow && vboPoseSkinned) {
+            } else if (shaped && (vboPoseSerial != poseBe || !vboPoseSkinned)) {
+                // formas sin esqueleto: subir cuando se mueve un deslizador
+                UploadVBO(posBuf, norBuf, true); vboPoseSerial = poseBe; vboPoseSkinned = true;
+            } else if (!skinnedNow && !shaped && vboPoseSkinned) {
                 // armature removido, o la malla paso a dibujarse RIGIDA -> re-subir el bind (sino queda la ultima pose)
                 UploadVBO(posBuf, norBuf, true); vboPoseSkinned = false;
             }
