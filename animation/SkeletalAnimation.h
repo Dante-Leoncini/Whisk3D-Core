@@ -129,6 +129,10 @@ void PrepareSkin(Armature* a);
 // Llamar al asignar el modificador Armature o al salir del Edit Mode de huesos (y tras cada edicion de huesos).
 // NO toca rigs importados (si algun hueso ya trae rest de FBX/glTF y el armature no es autorado, es no-op).
 void PrepareAuthoredSkin(Armature* a);
+// rig IMPORTADO (glTF/VRM) editado en Edit Mode: el reposo del FK sigue a head/tail (ver SkeletalAnimation.cpp). No-op si no aplica.
+void W3dResyncImportedRest(Armature* a);
+// traslacion del hueso bloqueada en Pose Mode (conectado y soldado a su padre). Regla unica del evaluador y del transform.
+bool W3dBoneTranslationLocked(const Armature* a, int i);
 // seleccion de la formula de skinning (para A/B testing headless con 'skinformula' del harness):
 //   0 = FK-rest puro:      skinMatrix = animNode * inv(restNode)          (no usa TransformLink)
 //   1 = bind cuando valido: skinMatrix = animNode * inv(TL) * Rhat        (TL = TransformLink; Rhat = TL_ref*inv(restNode_ref))
