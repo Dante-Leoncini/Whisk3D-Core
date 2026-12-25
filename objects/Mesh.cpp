@@ -3341,21 +3341,39 @@ void Mesh::RenderObject() {
                 GLfloat* cp = &outlinePos[0];
                 // en una arista dura cada cara tiene SUS vertices con normales distintas y el casco se abria: se empuja
                 // con la normal PROMEDIO de los vertices que comparten posicion (solo el contorno; el sombreado no cambia)
-                const std::vector<int>* same = ((int)posRep.size() == vertexSize) ? &posRep
-                                             : (((int)vertCtrlPoint.size() == vertexSize) ? &vertCtrlPoint : NULL);
-                if (same) {
-                    static std::vector<float> sum;   // solo se usa durante este dibujo
-                    int top = 0;
-                    for (int v = 0; v < vertexSize; v++) if ((*same)[v] >= top) top = (*same)[v] + 1;
-                    sum.assign((size_t)top * 3, 0.0f);
+                // los grupos se arman ACA, por posicion base (posRep / vertCtrlPoint pueden no estar o no estar soldados)
+                {
+                    static std::vector<int> same, table;   // solo se usan durante este dibujo
+                    static std::vector<float> sum;
+                    size_t cap = 16;
+                    while (cap < (size_t)vertexSize * 2) cap *= 2;
+                    table.assign(cap, -1);
+                    same.resize((size_t)vertexSize);
                     for (int v = 0; v < vertexSize; v++) {
-                        const int g = (*same)[v];
-                        if (g >= 0) for (int c = 0; c < 3; c++) sum[(size_t)g * 3 + c] += (float)norBuf[v * 3 + c];
+                        const GLfloat* a = &vertex[v * 3];
+                        unsigned h = 2166136261u;
+                        for (int c = 0; c < 3; c++) {
+                            union { float f; unsigned u; } bits;
+                            bits.f = a[c] + 0.0f;   // -0 y 0 son el mismo punto
+                            h = (h ^ bits.u) * 16777619u;
+                        }
+                        size_t at = (size_t)(h ^ (h >> 15)) & (cap - 1);
+                        while (table[at] >= 0) {
+                            const GLfloat* b = &vertex[table[at] * 3];
+                            if (a[0] == b[0] && a[1] == b[1] && a[2] == b[2]) break;
+                            at = (at + 1) & (cap - 1);
+                        }
+                        if (table[at] < 0) table[at] = v;
+                        same[(size_t)v] = table[at];
+                    }
+                    sum.assign((size_t)vertexSize * 3, 0.0f);
+                    for (int v = 0; v < vertexSize; v++) {
+                        const int g = same[(size_t)v];
+                        for (int c = 0; c < 3; c++) sum[(size_t)g * 3 + c] += (float)norBuf[v * 3 + c];
                     }
                     for (int v = 0; v < vertexSize; v++) {
-                        const int g = (*same)[v];
-                        float x = 0.0f, y = 0.0f, z = 0.0f;
-                        if (g >= 0) { x = sum[(size_t)g * 3]; y = sum[(size_t)g * 3 + 1]; z = sum[(size_t)g * 3 + 2]; }
+                        const int g = same[(size_t)v];
+                        const float x = sum[(size_t)g * 3], y = sum[(size_t)g * 3 + 1], z = sum[(size_t)g * 3 + 2];
                         const float len = sqrtf(x * x + y * y + z * z);
                         const float s = len > 0.001f ? 127.0f * k / len : 0.0f;
                         // normales opuestas (lamina de dos caras): se anulan, queda la propia
@@ -3363,8 +3381,6 @@ void Mesh::RenderObject() {
                         cp[v * 3 + 1] = posBuf[v * 3 + 1] + (s > 0.0f ? y * s : norBuf[v * 3 + 1] * k);
                         cp[v * 3 + 2] = posBuf[v * 3 + 2] + (s > 0.0f ? z * s : norBuf[v * 3 + 2] * k);
                     }
-                } else {
-                    for (int v = 0; v < vertexSize * 3; v++) cp[v] = posBuf[v] + norBuf[v] * k;
                 }
                 gfx::Disable(gfx::Texture2D);
                 gfx::MixTexturesOff();
