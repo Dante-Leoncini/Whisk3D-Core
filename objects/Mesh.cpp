@@ -3339,7 +3339,33 @@ void Mesh::RenderObject() {
                 const float k = thickness * sqrtf(dx * dx + dy * dy + dz * dz) / 127.0f;   // (normales de 8 bits)
                 outlinePos.resize((size_t)vertexSize * 3);
                 GLfloat* cp = &outlinePos[0];
-                for (int v = 0; v < vertexSize * 3; v++) cp[v] = posBuf[v] + norBuf[v] * k;
+                // en una arista dura cada cara tiene SUS vertices con normales distintas y el casco se abria: se empuja
+                // con la normal PROMEDIO de los vertices que comparten posicion (solo el contorno; el sombreado no cambia)
+                const std::vector<int>* same = ((int)posRep.size() == vertexSize) ? &posRep
+                                             : (((int)vertCtrlPoint.size() == vertexSize) ? &vertCtrlPoint : NULL);
+                if (same) {
+                    static std::vector<float> sum;   // solo se usa durante este dibujo
+                    int top = 0;
+                    for (int v = 0; v < vertexSize; v++) if ((*same)[v] >= top) top = (*same)[v] + 1;
+                    sum.assign((size_t)top * 3, 0.0f);
+                    for (int v = 0; v < vertexSize; v++) {
+                        const int g = (*same)[v];
+                        if (g >= 0) for (int c = 0; c < 3; c++) sum[(size_t)g * 3 + c] += (float)norBuf[v * 3 + c];
+                    }
+                    for (int v = 0; v < vertexSize; v++) {
+                        const int g = (*same)[v];
+                        float x = 0.0f, y = 0.0f, z = 0.0f;
+                        if (g >= 0) { x = sum[(size_t)g * 3]; y = sum[(size_t)g * 3 + 1]; z = sum[(size_t)g * 3 + 2]; }
+                        const float len = sqrtf(x * x + y * y + z * z);
+                        const float s = len > 0.001f ? 127.0f * k / len : 0.0f;
+                        // normales opuestas (lamina de dos caras): se anulan, queda la propia
+                        cp[v * 3]     = posBuf[v * 3]     + (s > 0.0f ? x * s : norBuf[v * 3] * k);
+                        cp[v * 3 + 1] = posBuf[v * 3 + 1] + (s > 0.0f ? y * s : norBuf[v * 3 + 1] * k);
+                        cp[v * 3 + 2] = posBuf[v * 3 + 2] + (s > 0.0f ? z * s : norBuf[v * 3 + 2] * k);
+                    }
+                } else {
+                    for (int v = 0; v < vertexSize * 3; v++) cp[v] = posBuf[v] + norBuf[v] * k;
+                }
                 gfx::Disable(gfx::Texture2D);
                 gfx::MixTexturesOff();
                 gfx::Disable(gfx::Lighting);
