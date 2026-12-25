@@ -3336,7 +3336,13 @@ void Mesh::RenderObject() {
                 }
                 Matrix4 W; GetWorldMatrix(W);
                 const float dx = W.m[12] - g_renderCamPos.x, dy = W.m[13] - g_renderCamPos.y, dz = W.m[14] - g_renderCamPos.z;
-                const float k = thickness * sqrtf(dx * dx + dy * dy + dz * dz) / 127.0f;   // (normales de 8 bits)
+                // "mundo" (mtMeta.x = 1, ver VrmMToon): ancho fijo en la escena, se achica al alejarse. El resto
+                // ("pantalla" y los materiales comunes): parejo en la pantalla, crece con la distancia
+                float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+                W3dShaderValues::const_iterator mm = outlineMat->shaderValues.find("mtMeta");
+                if (mm != outlineMat->shaderValues.end() && mm->second.value[0] > 0.5f && mm->second.value[0] < 1.5f)
+                    dist = 1.5f;   // la distancia de referencia con la que se convirtio el ancho (kOutlineRefDist)
+                const float k = thickness * dist / 127.0f;   // (normales de 8 bits)
                 outlinePos.resize((size_t)vertexSize * 3);
                 GLfloat* cp = &outlinePos[0];
                 // en una arista dura cada cara tiene SUS vertices con normales distintas y el casco se abria: se empuja
