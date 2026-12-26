@@ -2339,6 +2339,55 @@ static bool BorderIsLoose(Mesh* m, int startEditEdge){
     return false;
 }
 
+// Cada copia de un vértice de corte en una costura comparte el punto de control
+// 3D. Los pesos de UV, en cambio, se interpolan en los dos corners de esa cara.
+template <class Group>
+static void InterpolateCutGroup(Group& group, int first, const std::vector<Mesh::VtxRecipe>& cuts) {
+    std::map<int, float> weights;
+    for (size_t i = 0; i < group.verts.size() && i < group.weights.size(); ++i)
+        weights[group.verts[i]] = group.weights[i];
+    for (size_t i = 0; i < cuts.size(); ++i) {
+        const Mesh::VtxRecipe& cut = cuts[i];
+        const float w = (1.f - cut.t) * weights[cut.a] + cut.t * weights[cut.b];
+        if (w <= 0.f) continue;
+        group.verts.push_back(first + (int)i);
+        group.weights.push_back(w);
+    }
+}
+
+static void InterpolateLoopCutWeights(Mesh* mesh) {
+    const int base = mesh->vtxAnimRecipeBase;
+    const std::vector<Mesh::VtxRecipe>& cuts = mesh->vtxAnimRecipes;
+    for (size_t g = 0; g < mesh->uvGroups.size(); ++g)
+        InterpolateCutGroup(*mesh->uvGroups[g], base, cuts);
+    if (mesh->vertexGroups.empty() || (int)mesh->vertCtrlPoint.size() != base) return;
+    int next = mesh->skinNCtrl;
+    for (int i = 0; i < base; ++i) next = (std::max)(next, mesh->vertCtrlPoint[i] + 1);
+    for (size_t g = 0; g < mesh->vertexGroups.size(); ++g) {
+        const std::vector<int>& ids = mesh->vertexGroups[g]->verts;
+        for (size_t k = 0; k < ids.size(); ++k) next = (std::max)(next, ids[k] + 1);
+    }
+    typedef std::pair<std::pair<int,int>, float> CutPoint;
+    std::map<CutPoint,int> points;
+    std::vector<Mesh::VtxRecipe> cpCuts;
+    for (size_t i = 0; i < cuts.size(); ++i) {
+        int a = mesh->vertCtrlPoint[cuts[i].a], b = mesh->vertCtrlPoint[cuts[i].b];
+        float t = cuts[i].t;
+        if (a > b) { std::swap(a,b); t = 1.f - t; }
+        if (a == b || t <= 0.f || t >= 1.f) {
+            mesh->vertCtrlPoint.push_back(t >= 1.f ? b : a);
+            continue;
+        }
+        const CutPoint key(std::make_pair(a,b),t);
+        const std::pair<std::map<CutPoint,int>::iterator,bool> entry =
+            points.insert(std::make_pair(key,next + (int)cpCuts.size()));
+        if (entry.second) cpCuts.push_back(Mesh::VtxRecipe(a,b,t));
+        mesh->vertCtrlPoint.push_back(entry.first->second);
+    }
+    for (size_t g = 0; g < mesh->vertexGroups.size(); ++g)
+        InterpolateCutGroup(*mesh->vertexGroups[g], next, cpCuts);
+}
+
 // SUBDIVIDIR una ARISTA SUELTA (sin caras): agrega numCuts verts sobre ella (factor desliza) y la parte en
 // numCuts+1 aristas sueltas. Es el fallback del loop cut sobre el perfil del Screw (aristas sueltas). El UV no
 // importa (el Screw lo recalcula). outSel = posiciones LOCALES de los verts nuevos (para dejarlos seleccionados).
@@ -2388,6 +2437,7 @@ static bool SubdivBorderLoose(Mesh* m, int startEditEdge, int numCuts, float fac
         } else { nLoose.push_back(p); nLoose.push_back(q); }
     }
     m->looseEdges.swap(nLoose);
+    InterpolateLoopCutWeights(m);
     m->GenerateRender();
     return true;
 }
@@ -2438,14 +2488,6 @@ bool Mesh::LoopCutPreview(int startEditEdge, int numCuts, float factor, std::vec
 // aristas cruzadas (interpolando normal/uv/color) y parte cada cara del loop en numCuts+1.
 // Solo quads (tri/ngones cortan el loop). Devuelve false si no se puede.
 //
-// LIMITACION CONOCIDA (a proposito, no es un bug a "arreglar" aca): los verts NUEVOS del corte
-// NO heredan peso en los UV GROUPS (pesos por corner) -> el loop nuevo queda en peso 0 en vez de
-// interpolar entre los dos bordes que corta. Es CONSISTENTE con los VERTEX GROUPS (por
-// control-point), que hacen exactamente lo mismo: las ops de topologia (loop cut,
-// subdividir, extrude) no interpolan pesos; el peso se re-pinta. Interpolar por corner sin
-// interpolar por CP daria dos comportamientos distintos para la misma operacion, que es peor que
-// el 0 uniforme. Si algun dia se agrega, va para las DOS entidades juntas y en la misma pasada
-// del 'src' (LERP) que ya se usa para uv/color/normal.
 bool Mesh::LoopCutEdit(int startEditEdge, int numCuts, float factor, bool correctUV) {
     UninstantiateData(W3DMD_ALL);  // COW: la op de edicion muta la geometria (MeshData.h)
     EnsureEdit();
@@ -2604,6 +2646,7 @@ bool Mesh::LoopCutEdit(int startEditEdge, int numCuts, float factor, bool correc
     std::vector<Vector3> posSel; posSel.reserve(cutVerts.size());
     for (size_t i=0;i<cutVerts.size();i++) if (cutVerts[i]>=0 && cutVerts[i]<vertexSize)
         posSel.push_back(Vector3(vertex[cutVerts[i]*3], vertex[cutVerts[i]*3+1], vertex[cutVerts[i]*3+2]));
+    InterpolateLoopCutWeights(this);
     GenerateRender(); // re-merge + render (re-triangula + materialsGroup + ComputeBorders + loose)
     RebuildEditSelByPos(posSel);
     return true;
@@ -6649,7 +6692,10 @@ void Mesh::BuildRenderMesh(bool recomputeNormals, const std::vector<GLbyte>* byC
             extraColors.push_back(&layer->color[0]);
     }
     bakedColorStream.clear();
-    std::vector<char> keyBuffer(44 + 8 * extraUV.size() + 4 * extraColors.size());
+    // Dos piezas articuladas pueden tocarse en reposo y tener los mismos atributos
+    // visibles. Conservar su punto de control permite que se separen al posar el rig.
+    const bool keepSkinPoints = !vertexGroups.empty() && !vertCtrlPoint.empty();
+    std::vector<char> keyBuffer(44 + (keepSkinPoints ? sizeof(int) : 0) + 8 * extraUV.size() + 4 * extraColors.size());
     char* buf = &keyBuffer[0];
     bool tCol = cl && !cl->perVertex && (int)cl->color.size()==nC*4;
     bool tNor = (normals != NULL);
@@ -6687,6 +6733,10 @@ void Mesh::BuildRenderMesh(bool recomputeNormals, const std::vector<GLbyte>* byC
             }
             buf[p++]=(char)nbx;buf[p++]=(char)nby;buf[p++]=(char)nbz;
             buf[p++]=(char)r;buf[p++]=(char)g;buf[p++]=(char)b;buf[p++]=(char)a;
+            if (keepSkinPoints) {
+                const int cp = gv < (int)vertCtrlPoint.size() ? vertCtrlPoint[gv] : -1;
+                memcpy(buf+p, &cp, sizeof(cp)); p += sizeof(cp);
+            }
             if (g_cornersSeparated) { memcpy(buf+p,&L,4); p+=4; }   // Vertex Paint: un render-vert POR CORNER (ver W3dRenderCornersSeparated)
             // Two sharp or flat groups can have equal normals on a flat surface.
             // Keep their render vertices separate so they can diverge on the next dab.
