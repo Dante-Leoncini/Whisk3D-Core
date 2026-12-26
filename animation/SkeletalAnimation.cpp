@@ -1640,11 +1640,31 @@ static void SkinUpdateAabb(Mesh* m){
 #endif
 static std::vector<float> gSkinMats;
 static std::vector<unsigned char> gSaneSkin;
-static void SkinCollectBones(Armature* a){
+// la malla puede tener transform PROPIO respecto de su armature (hija movida/escalada en modo objeto). Los huesos viven en
+// el espacio del armature y los vertices en el de la malla: sin esto giraban desde otro punto y la malla se estiraba.
+// rel = malla -> armature. Solo rigs hechos en el editor (los importados ya vienen en un mismo espacio).
+static bool SkinRel(Armature* a, const Mesh* m, Matrix4& rel, Matrix4& inv){
+    if (!a->skinAuthored) return false;
+    Matrix4 Wa, Wm, iWa;
+    a->GetWorldMatrix(Wa); ((Mesh*)m)->GetWorldMatrix(Wm);
+    Matrix4::InvertAffine(Wa, iWa);
+    rel = iWa * Wm;
+    bool moved = false;
+    for (int k = 0; k < 16; k++) {
+        const float d = rel.m[k] - ((k % 5) == 0 ? 1.0f : 0.0f);
+        if (d > 0.0001f || d < -0.0001f) moved = true;
+    }
+    if (moved) Matrix4::InvertAffine(rel, inv);
+    return moved;
+}
+static void SkinCollectBones(Armature* a, const Mesh* m){
+    Matrix4 rel, inv;
+    const bool own = SkinRel(a, m, rel, inv);
     const size_t nb = a->bones.size();
     gSkinMats.resize(nb * 12 + 12); gSaneSkin.resize(nb + 1);
     for (size_t b = 0; b < nb; b++){
-        const float* mm = a->bones[b].skinMatrix.m; float* d = &gSkinMats[b * 12];
+        const Matrix4 sm = own ? inv * a->bones[b].skinMatrix * rel : a->bones[b].skinMatrix;
+        const float* mm = sm.m; float* d = &gSkinMats[b * 12];
         d[0]=mm[0]; d[1]=mm[1]; d[2]=mm[2]; d[3]=mm[4]; d[4]=mm[5]; d[5]=mm[6];
         d[6]=mm[8]; d[7]=mm[9]; d[8]=mm[10]; d[9]=mm[12]; d[10]=mm[13]; d[11]=mm[14];
         bool sane = true;
@@ -1744,6 +1764,7 @@ int SkinRigidBone(Mesh* m){
         SkinMesh(m);
     }
     const int b = m->skinRigidBone;
+    { Matrix4 rel, inv; if (SkinRel(a, m, rel, inv)) return -1; }   // (con transform propio: por el camino completo)
     if (b < 0 || b >= (int)a->bones.size() || !a->bones[b].hasSkin) return -1;
     EvaluatePoseSkeleton(a, CurrentFrame);   // (la matriz del hueso al cuadro actual; cacheado)
     const float* mm = a->bones[b].skinMatrix.m;
@@ -1987,7 +2008,7 @@ void SkinMesh(Mesh* m){
                 }
                 const float* cpdI = m->shapeCpDelta.empty() ? NULL : &m->shapeCpDelta[0];
                 // 5) SOLO los CPs sucios: re-mezclar su matriz y re-aplicarla a SUS render-verts
-                SkinCollectBones(a);
+                SkinCollectBones(a, m);
                 const bool doNI = doN && m->skinNormals;
                 for (size_t q = 0; q < dirty.size(); q++){
                     const int c = dirty[q]; m->skinCpDirty[(size_t)c] = 0;
@@ -2017,7 +2038,7 @@ void SkinMesh(Mesh* m){
         for (int i = 0; i < fc; i++) m->skinVertex[i] = m->vertex[i];
         if (doN) for (int i = 0; i < fc; i++) m->skinNormals[i] = m->normals[i];
     }
-    SkinCollectBones(a);
+    SkinCollectBones(a, m);
     const int nb = (int)a->bones.size();
     for (int c = 0; c < nCtrl; c++) SkinPoint(m, c, nb, cpd, doN);
     // REFERENCIA del skinning incremental: la pose/formas que ESTE pase completo dejo aplicadas
