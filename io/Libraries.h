@@ -53,6 +53,8 @@ class Material;
 
 // una libreria del registro del proyecto
 struct W3dLibRow {
+    bool directory;
+    W3dLibRow() : directory(false) {}
     std::string name;      // el prefijo ("Personajes")
     std::string jsonPath;  // como vino de project.json ("ext:../personajes.w3d")
     std::string diskPath;  // el .w3d en DISCO, resuelto al abrir o al vincular (el guardado recalcula su "ext:"
@@ -73,7 +75,8 @@ std::string W3dLibsPathForJson(const std::string& diskPath);
 // '~'). Con 'ruta' (el .w3d que se vincula): una que se desvinculo con ESE archivo recupera su nombre
 std::string W3dLibsFreeName(const std::string& base, const std::string& path = std::string());
 // agrega una al registro (sin undo: el editor lo pone) con su archivo de disco. -1 = nombre vacio o repetido
-int  W3dLibsAdd(const std::string& name, const std::string& diskPath);
+int  W3dLibsAdd(const std::string& name, const std::string& diskPath, bool directory = false);
+bool W3dLibsIsDirectory(const std::string& name);
 // la saca del registro (lo que ya se cargo de ella sigue vivo hasta cerrar el proyecto, pero deja de servir para
 // generar: sus proxies se regeneran vacios, ver W3dProxiesLibChange de io/PrefabsEditor.h)
 bool W3dLibsRemove(int i);

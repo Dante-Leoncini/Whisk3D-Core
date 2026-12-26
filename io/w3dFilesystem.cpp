@@ -805,6 +805,37 @@ namespace w3dFileSystem {
     #define W3D_DISK_LINKS 1
 #endif
 
+    DiskStamp InspectDiskEntry(const std::string& path) {
+        DiskStamp stamp;
+#if defined(_WIN32)
+        WIN32_FILE_ATTRIBUTE_DATA info;
+        if (!GetFileAttributesExW(WPath(path).c_str(), GetFileExInfoStandard, &info) ||
+            (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE))) return stamp;
+        stamp.kind = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? DiskStamp::Directory : DiskStamp::File;
+        stamp.modified = ((unsigned long long)info.ftLastWriteTime.dwHighDateTime << 32) | info.ftLastWriteTime.dwLowDateTime;
+        stamp.size = ((unsigned long long)info.nFileSizeHigh << 32) | info.nFileSizeLow;
+#else
+        struct stat info;
+#if defined(W3D_DISK_LINKS)
+        if (lstat(path.c_str(), &info) != 0) return stamp;
+#else
+        if (stat(path.c_str(), &info) != 0) return stamp;
+#endif
+        if (!S_ISREG(info.st_mode) && !S_ISDIR(info.st_mode)) return stamp;
+        stamp.kind = S_ISDIR(info.st_mode) ? DiskStamp::Directory : DiskStamp::File;
+        stamp.size = info.st_size;
+        stamp.modified = (unsigned long long)info.st_mtime * 1000000000ULL;
+#if defined(__APPLE__)
+        stamp.modified += info.st_mtimespec.tv_nsec;
+#elif defined(__ANDROID__) && !defined(__LP64__)
+        stamp.modified += info.st_mtime_nsec;
+#elif defined(__linux__) || defined(__EMSCRIPTEN__)
+        stamp.modified += info.st_mtim.tv_nsec;
+#endif
+#endif
+        return stamp;
+    }
+
     bool DiskEntryExists(const std::string& path) {
 #if defined(_WIN32)
         std::error_code error;

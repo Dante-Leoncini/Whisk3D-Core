@@ -52,6 +52,8 @@ class Texture {
 extern std::vector<Texture*> Textures;
 // En el editor incluye pintura y modificadores en la copia de pixeles del material PSX.
 extern bool (*W3dPSXReadEditedPixels)(Texture*);
+// A linked texture can retain its material slot while its source directory is offline.
+extern bool (*W3dKeepMissingTexture)(const std::string& path);
 // sube cada vez que una textura sale de Textures (quien cachea "esta viva" la compara)
 extern unsigned g_w3dTexturesGen;
 

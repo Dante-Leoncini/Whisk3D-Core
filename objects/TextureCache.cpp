@@ -38,6 +38,7 @@
 #include <string>
 
 bool (*W3dPSXReadEditedPixels)(Texture*) = 0;
+bool (*W3dKeepMissingTexture)(const std::string&) = 0;
 
 // cuantas texturas del vector global son "de la UI" (font/origen/cursor3d/
 // relationshipLine/lamp). Medio editor las indexa por POSICION -- Textures[0],
@@ -71,7 +72,13 @@ long TexturesUploadedBytes() { return W3dResourcesBytesLoaded(W3DREC_TEXTURE); }
 // ---------------------------------------------------------------------------
 static Texture* LoadForReal(const std::string& path, long* bytes) {
     Texture* t = new Texture(path);
-    if (!LoadTexture(path.c_str(), t->iID)) { delete t; return NULL; }
+    if (!LoadTexture(path.c_str(), t->iID)) {
+        if (!W3dKeepMissingTexture || !W3dKeepMissingTexture(path)) { delete t; return NULL; }
+        t->iID = 0;
+        if (bytes) *bytes = 0;
+        Textures.push_back(t);
+        return t;
+    }
     // tamano real: lo publica el cargador del motor (w3dTexture.cpp lo anota en
     // g_texSizes por id). Es lo unico con lo que se puede CONTAR la memoria.
     int w = 0, h = 0;

@@ -95,6 +95,17 @@ namespace w3dFileSystem {
     std::string GetDefaultOutputDir();
 
     // true si existe un ARCHIVO en 'path' (para preguntar antes de sobrescribir render/export).
+    // Directory polling. Links, special files and missing paths have kind Missing.
+    struct DiskStamp {
+        enum Kind { Missing, File, Directory };
+        Kind kind;
+        unsigned long long modified, size;
+        DiskStamp() : kind(Missing), modified(0), size(0) {}
+        bool operator==(const DiskStamp& other) const {
+            return kind == other.kind && modified == other.modified && size == other.size;
+        }
+    };
+    DiskStamp InspectDiskEntry(const std::string& path);
     bool DiskEntryExists(const std::string& path);
     bool DiskCreateDirectory(const std::string& path);
     bool DiskEnsureDirectory(const std::string& path);
