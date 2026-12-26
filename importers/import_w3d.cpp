@@ -3566,6 +3566,8 @@ static Object* JsonObjectCreate(JVal* j, Object* parent, const std::string& base
     if (type == "armature") { // ARMATURE (Fase 3): huesos + clips + hijos
         Armature* a = new Armature(parent);
         CommonJson(j, a);
+        const std::string display = JS(j, "displayAs", "wire");
+        a->display = display == "octahedral" ? Armature::Octahedral : display == "b-bone" ? Armature::BBone : Armature::Wire;
         bool authored = JB(j, "authored", false);
         a->skinGltf = !authored && JB(j, "gltf", false); // rig glTF: FK Y-up + skin = world * invBind
         JVal* jb = JChild(j, "bones", 5);
@@ -3589,6 +3591,9 @@ static Object* JsonObjectCreate(JVal* j, Object* parent, const std::string& base
             }
             b.poseT = b.restT; b.poseR = b.restR; b.poseS = b.restS;
             // el roll del marco (solo constraints) y el STACK de constraints del hueso (ausentes = sin)
+            b.displayShapeName = JS(e, "displayShape", "");
+            b.displayScale = JF(e, "displayScale", 1.0f);
+            if (!(b.displayScale > 0.0f)) b.displayScale = 1.0f;
             b.roll = JF(e, "roll", 0.0f);
             { JVal* jc = JChild(e, "constraints", 5);
               if (jc) for (size_t k = 0; k < jc->list.size(); k++) {

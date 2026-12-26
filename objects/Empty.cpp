@@ -185,13 +185,24 @@ static void RenderImage(const Empty* o, bool quad = true, bool frame = true) {
     if (lightWas) w3dEngine::Enable(w3dEngine::Lighting);
 }
 
+void Empty::WireGeometry(std::vector<GLfloat>& lines) const {
+    if (shape == EmptyImage) {
+        GLfloat corners[12]; ImageCorners(corners);
+        const int order[] = {0,1,1,3,3,2,2,0};
+        lines.clear();
+        for (int i = 0; i < 8; ++i) lines.insert(lines.end(), corners + 3*order[i], corners + 3*order[i]+3);
+    } else {
+        BuildShape(lines, shape);
+        ToInternal(lines, rotDrawing, drawingSize > 0 ? drawingSize : 1.f);
+    }
+}
+
 void Empty::RenderObject() {
     if (!g_showEmpty) return; // oculto por el toggle "Empty" del menu de overlays
     // (con la pasada de las referencias, la imagen ya se dibujo detras de todo: aca queda el marco)
     if (shape == EmptyImage) { RenderImage(this, !g_emptyImagesPrePass, true); return; }
     static std::vector<GLfloat> v;
-    BuildShape(v, shape);
-    ToInternal(v, rotDrawing, (drawingSize > 0.0f) ? drawingSize : 1.0f);
+    WireGeometry(v);
     GLboolean lightWas = w3dEngine::IsEnabled(w3dEngine::Lighting);
     w3dEngine::Disable(w3dEngine::Lighting);
     w3dEngine::DisableArray(w3dEngine::NormalArray);

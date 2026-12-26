@@ -68,27 +68,29 @@ W3dConstraint* Armature::BoneConstraintOfRef(int i, int* which) const {
         if (k < 2 * n) { if (which) *which = k & 1; return bones[b].constraints.list[k >> 1]; }
         k -= 2 * n;
     }
+    // Remaining slots are indexed by bone and refer to its display object.
+    if (which) *which = k;
     return NULL;
 }
 int Armature::OwnRefs() const {
-    int n = 0;
+    int n = (int)bones.size();
     for (size_t b = 0; b < bones.size(); b++) n += 2 * (int)bones[b].constraints.list.size();
     return n;
 }
 Object* Armature::OwnRef(int i) const {
-    int w = 0; W3dConstraint* c = BoneConstraintOfRef(i, &w);
-    if (!c) return NULL;
+    int w = -1; W3dConstraint* c = BoneConstraintOfRef(i, &w);
+    if (!c) return w>=0 && w<(int)bones.size() ? bones[w].displayShape : NULL;
     return w ? c->poleObj : c->sourceObj;
 }
 void Armature::SetOwnRef(int i, Object* o){
-    int w = 0; W3dConstraint* c = BoneConstraintOfRef(i, &w);
-    if (!c) return;
+    int w = -1; W3dConstraint* c = BoneConstraintOfRef(i, &w);
+    if (!c) { if (w>=0 && w<(int)bones.size()) bones[w].displayShape=o; return; }
     if (w) { c->poleObj = o; c->poleBoneCache = -1; } else { c->sourceObj = o; c->boneCache = -1; }
     poseDirty = true;   // el target cambio (se fue o volvio): la pose se recalcula
 }
 std::string* Armature::RefOwnName(int i){
-    int w = 0; W3dConstraint* c = BoneConstraintOfRef(i, &w);
-    if (!c) return NULL;
+    int w = -1; W3dConstraint* c = BoneConstraintOfRef(i, &w);
+    if (!c) return w>=0 && w<(int)bones.size() ? &bones[w].displayShapeName : NULL;
     return w ? &c->poleName : &c->sourceName;
 }
 W3dConstraint* Armature::BoneConstraintBySerial(unsigned int s) const {

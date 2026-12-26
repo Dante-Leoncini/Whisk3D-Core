@@ -650,6 +650,11 @@ static void W3dConsResolveRec(Object* node, Object* root, int& broken){
                 }
             }
         }
+        for (size_t i = 0; i < a->bones.size(); ++i) {
+            W3dBone& bone = a->bones[i];
+            Object* shape = bone.displayShapeName.empty() ? NULL : W3dFindNameFrom(node, bone.displayShapeName, root);
+            bone.displayShape = shape && (shape->getType() == ObjectType::mesh || shape->getType() == ObjectType::empty) ? shape : NULL;
+        }
         a->lastPoseFrame = -999999;   // los targets cambiaron: la pose se recalcula con ellos
     }
     for (size_t i = 0; i < node->Childrens.size(); i++)

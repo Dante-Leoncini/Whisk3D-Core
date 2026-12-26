@@ -45,6 +45,7 @@ public:
     // las 4 esquinas de la imagen en el espacio LOCAL del objeto (12 floats: abajo-izq, abajo-der, arriba-izq,
     // arriba-der). Las usa el dibujo y el pick (clickear la imagen la elige)
     void ImageCorners(float* out12) const;
+    void WireGeometry(std::vector<GLfloat>& lines) const;
 };
 // LAS REFERENCIAS DETRAS DE TODO: las imagenes de los Vacios con imagen se dibujan ANTES que la escena (W3dScene3DPass)
 // y sin escribir z, asi lo que se modela queda siempre encima: en Rayos X la malla en edicion no escribe z y la imagen

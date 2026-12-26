@@ -78,8 +78,11 @@ struct W3dBone {
     // tiene rotacion de reposo: su marco es el giro MINIMO del +Y al hueso, y esto lo gira. Solo lo
     // usan los constraints (que eje es "X"/"Z" del hueso para Track To, Limit Rotation local...): un
     // rig convertido de Blender lo trae para que sus ejes coincidan. 0 = el de siempre.
+    Object* displayShape;
+    std::string displayShapeName;
+    float displayScale;
     float   roll;
-    W3dBone() : parent(-1), restS(1,1,1), poseS(1,1,1), rotOrder(0), hasRest(false), hasSkin(false), select(false), selHead(false), activeTip(0), selTail(false), connected(true), roll(0.0f) {
+    W3dBone() : parent(-1), restS(1,1,1), poseS(1,1,1), rotOrder(0), hasRest(false), hasSkin(false), select(false), selHead(false), activeTip(0), selTail(false), connected(true), displayShape(NULL), displayScale(1.0f), roll(0.0f) {
         bind.Identity(); clusterTransform.Identity(); skinA.Identity(); skinInvBind.Identity(); skinMatrix.Identity();
         poseWorld.Identity();
     }
@@ -158,10 +161,12 @@ class Armature : public Object {
         // sea el mismo. Sin constraints no se calcula nada.
         unsigned consSignature;
 
+        enum Display { Wire, Octahedral, BBone };
+        Display display;
         Armature(Object* parent = NULL, Vector3 pos = Vector3(0, 0, 0))
             : Object(parent, "Armature", pos), activeAnim(-1), animsRec(NULL), animsVar(NULL), skinUsesBind(false), skinRebuildFK(false), skinGltf(false), skinAuthored(false), poseDirty(false), activeBone(-1), lastPoseFrameF(-999999.0f), lastPoseFrame(-999999), lastPoseAnim(-999), figureScale(1.0f), poseSerial(1),
               activeLayer(-1), mixSignature(0), remainingTrans(0.0f), transTotal(0.0f), gameFrame(0.0f), gameVel(1.0f), gameLoop(true), gameEnded(false),
-              retarget(0), retargetClip(NULL), retargetScale(1.0f), consEvaluating(false), consSignature(0) {}
+              retarget(0), retargetClip(NULL), retargetScale(1.0f), consEvaluating(false), consSignature(0), display(Wire) {}
         ~Armature() W3D_OVERRIDE; // libera los clips PROPIOS (los de un animset compartido solo se sueltan)
 
         ObjectType getType() W3D_OVERRIDE { return ObjectType::armature; }
