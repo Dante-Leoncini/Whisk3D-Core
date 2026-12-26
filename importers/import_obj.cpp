@@ -332,6 +332,7 @@ static void LoadPendingOne() {
     }
     extern bool g_redraw;
     PendingTex& tp = g_pendingTex[g_texPendIdx++];
+    if (!tp.mat) return; // La entrada se anuló al deshacer la importación o dormir el material.
     // el material pudo borrarse mientras tanto -> cargar solo si sigue vivo en Materials (sino quedaria colgado)
     bool live = false;
     for (size_t i = 0; i < Materials.size(); i++) if (Materials[i] == tp.mat || (Materials[i] && Materials[i]->baked.data == tp.mat)) { live = true; break; }
