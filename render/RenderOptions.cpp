@@ -97,7 +97,7 @@ W3dRenderOpt::W3dRenderOpt()
 #endif
       zbuffer(false), normal(false), alpha(false), vectors(false), blur(false), shutter(0.5f),
       format(0), quality(90.0f), final(true), finalAlpha(false), post(true), sound(true), audioFormat(3), audioKbps(192.0f),
-      videoCodec(0), antialias(1),
+      videoCodec(0), antialias(1), pixelScale(1), psxSnap(0.25f), psxDithering(true), psxAffineTextures(true), psxTextureCorrection(true),
 #ifdef W3D_SYMBIAN
       videoKbps(1000.0f)   // (240p: lo que el RealPlayer del N95 reproduce bien)
 #else

@@ -32,6 +32,7 @@ Light::Light(Object* parent, float x, float y, float z)
     spotExponent = 0.0f;
     intensity = 1.0f;
     distance = 0.0f;
+    shadowStrength = 1.0f;
     rtRadius = 0.2f; rtRays = 0.0f;            // trazado de rayos: una lampara chica (penumbra suave al prender el trazado), rayos = el global
     area = false; areaShape = W3D_AREA_SQUARE; areaSizeX = 1.0f; areaSizeY = 1.0f;   // (la de area: un cuadrado de 1 m)
 }

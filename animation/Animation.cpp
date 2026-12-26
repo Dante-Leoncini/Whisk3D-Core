@@ -631,7 +631,22 @@ static size_t SegmentOf(const W3dKeys& K, float frame) {
 // REPETIR: fuera del rango de los keyframes el frame se lleva ADENTRO (una vuelta = del primero al ultimo) y, con
 // offset, se le suma lo que avanza la curva por vuelta. Adentro del rango no cambia nada.
 float AnimProperty::EvalF(float frame, float def) const {
-    if (!mods.empty()) return EvalMods(frame, def, (int)mods.size());
+    if (!mods.empty()) {
+        // Remap the input of the entire original curve, including noise and smoothing.
+        for (size_t i = mods.size(); i-- > 0;) {
+            const KfModifier& m = mods[i];
+            if (m.type != KfModPathSpeed || !m.active || frame <= m.start || frame >= m.end) continue;
+            const double u = (double(frame) - m.start) / (double(m.end) - m.start);
+            const double a = m.startSpeed, b = m.endSpeed;
+            const double cross = u * (1.0 - u);
+            // Monotone rational quadratic with endpoint derivatives a and b.
+            const double v = (u*u + a*cross) / (1.0 + (a+b-2.0)*cross);
+            frame = (float)(m.start + (double(m.end) - m.start)*v);
+        }
+        int until = (int)mods.size();
+        while (until && mods[until-1].type == KfModPathSpeed) --until;
+        return EvalMods(frame, def, until);
+    }
     return EvalNoMods(frame, def);
 }
 
@@ -645,14 +660,14 @@ KfModifier::KfModifier(int t)
       mix(KfNoiseReplaces), scale(1.0f), force(1.0f), offset(0.0f), phase(1.0f), depth(0.0f),
       noiseOld(false), lacunaridad(2.0f), roughness(0.5f),
       step(2.0f), stepOffset(0.0f), useStart(false), useEnd(false), start(0.0f), end(0.0f),
-      sigma(0.33f), width(6.0f) {}
+      sigma(0.33f), width(6.0f), startSpeed(1.0f), endSpeed(1.0f) {}
 void KfModifier::AFloats(float* f) const {
     float v[NFloats] = { (float)type, active ? 1.0f : 0.0f, useInfluence ? 1.0f : 0.0f, influence,
         useRange ? 1.0f : 0.0f, startRange, endRange, mixIn, mixOut,
         (float)prevMode, (float)afterMode, prevCount, afterCount,
         (float)mix, scale, force, offset, phase, depth, noiseOld ? 1.0f : 0.0f, lacunaridad, roughness,
         step, stepOffset, useStart ? 1.0f : 0.0f, useEnd ? 1.0f : 0.0f, start, end,
-        sigma, width, 0.0f, 0.0f };
+        sigma, width, type == KfModPathSpeed ? startSpeed : 0.0f, type == KfModPathSpeed ? endSpeed : 0.0f };
     for (int i = 0; i < NFloats; i++) f[i] = v[i];
 }
 void KfModifier::FromFloats(const float* f, int n) {
@@ -670,6 +685,10 @@ void KfModifier::FromFloats(const float* f, int n) {
     lacunaridad = v[20]; roughness = v[21];
     step = v[22]; stepOffset = v[23]; useStart = v[24] != 0.0f; useEnd = v[25] != 0.0f; start = v[26]; end = v[27];
     sigma = v[28]; width = v[29];
+    if (type == KfModPathSpeed) {
+        startSpeed = v[30] >= 0.0f ? v[30] : 1.0f;
+        endSpeed = v[31] >= 0.0f ? v[31] : 1.0f;
+    }
 }
 bool KfModifier::operator==(const KfModifier& o) const {
     float a[NFloats], b[NFloats]; AFloats(a); o.AFloats(b);
@@ -684,7 +703,7 @@ void AnimProperty::RepeatToModifier() {
     cyclePrev = cycleAfter = KfCycleNo;
 }
 const char* KfModName(int type) {
-    switch (type) { case KfModNoise: return "Noise"; case KfModStep: return "Stepped"; case KfModSmooth: return "Smooth"; default: return "Cycles"; }
+    switch (type) { case KfModPathSpeed: return "Path Speed"; case KfModNoise: return "Noise"; case KfModStep: return "Stepped"; case KfModSmooth: return "Smooth"; default: return "Cycles"; }
 }
 
 // cuanto actua el modificador en este frame: el rango (con sus rampas) y la influencia

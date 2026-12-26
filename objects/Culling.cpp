@@ -243,7 +243,7 @@ static unsigned MaterialKeySubtree(Object* o) {
         if (c->getType() == ObjectType::mesh) {
             Mesh* m = (Mesh*)c;
             for (size_t g = 0; g < m->materialsGroup.size(); g++) {
-                Material* mat = m->materialsGroup[g].material;
+                Material* mat = m->materialsGroup[g].DisplayMaterial();
                 if (mat && mat->texture && mat->textureOn && mat->texture->iID)
                     return mat->texture->iID;
             }

@@ -9,6 +9,7 @@
 #include "animation/SkeletalAnimation.h"   // SkinMesh: la pose del esqueleto al cuadro actual
 #include "animation/VertexAnimation.h"     // W3dUpToDatePose: la de la vertex anim
 #include "graphics/w3dGraphics.h"
+#include "graphics/w3dTexture.h"
 #include <map>
 #include <math.h>
 #include <string.h>
@@ -147,6 +148,108 @@ void W3dVecDraw(Object* root, const float* VP16, int outW, int outH) {
 bool W3dVecDrawData(Object* root, const float* VP16, int outW, int outH, float far) {
     if (!w3dEngine::PassesWithShader()) return false;
     DrawMotion(root, VP16, outW, outH, w3dEngine::PassData, far);
+    return true;
+}
+// Fixed-function hardware interpolates eye depth as texture coordinates. The lookup stores
+// its two bytes separately so a large triangle gets the same depth gradient as a subdivided one.
+bool W3dDrawCavityDepth(Object* root, float range) {
+    namespace gfx = w3dEngine;
+    const bool shader = gfx::PassesWithShader();
+#ifdef W3D_ANDROID_OLD
+    const bool surface = shader && gfx::GpuLimited() && !gfx::w3dRenderFinal;
+#endif
+    static unsigned lookup = 0;
+    if (!shader && !lookup) {
+        std::vector<unsigned char> data(256 * 256 * 4, 255);
+        for (int i = 0; i < 65536; ++i) {
+            data[4 * i] = (unsigned char)(((i >> 11) * 255 + 15) / 31);
+            data[4 * i + 1] = (unsigned char)((((i >> 5) & 63) * 255 + 31) / 63);
+            data[4 * i + 2] = (unsigned char)(((i & 31) * 255 + 15) / 31);
+        }
+        lookup = gfx::UploadRGBA(&data[0], 256, 256, false, false);
+        if (!lookup) return false;
+    }
+    gfx::UnbindVBOs();
+    gfx::Disable(gfx::Lighting);
+    gfx::Disable(gfx::Fog);
+    gfx::Disable(gfx::Blend);
+    gfx::Disable(gfx::CullFace);
+    gfx::AlphaTest(0);
+    gfx::EnableArray(gfx::VertexArray);
+    gfx::DisableArray(gfx::ColorArray);
+    gfx::DisableArray(gfx::NormalArray);
+    Matrix4 view;
+    gfx::GetMatrix(gfx::ModelView, view.m);
+    gfx::MatrixMode(gfx::ModelView);
+    gfx::PushMatrix();
+    if (shader) {
+        float p[35] = {0};
+        p[0] = p[5] = p[10] = p[15] = 1;
+#ifdef W3D_ANDROID_OLD
+        p[16] = surface ? -2.f : -1.f;
+#else
+        p[16] = -1;
+#endif
+        // The depth-only pass packs logarithmic eye depth into RGB565.
+        p[18] = logf(1.0f + range) * 1.44269504f;
+        memcpy(p + 19, p, 16 * sizeof(float));
+        gfx::Disable(gfx::Texture2D);
+        gfx::DisableArray(gfx::TexCoordArray);
+        gfx::SpecialPass(gfx::PassData, p);
+    } else {
+        gfx::Enable(gfx::Texture2D);
+        gfx::EnableArray(gfx::TexCoordArray);
+        gfx::BindTexture(lookup);
+        gfx::TexWrap(true);
+        gfx::TexFilter(false);
+        gfx::TexEnvReplace(true);
+    }
+    std::vector<Mesh*> meshes;
+    Meshes(root, meshes, true);
+    static std::vector<float> uv;
+    for (size_t i = 0; i < meshes.size(); ++i) {
+        MeshDrawing mesh;
+        if (!MeshOf(meshes[i], mesh)) continue;
+        Matrix4 world;
+        meshes[i]->GetWorldMatrix(world);
+        const Matrix4 eye = view * world;
+        gfx::LoadMatrix(eye.m);
+        gfx::VertexPointer3f(0, mesh.pos);
+#ifdef W3D_ANDROID_OLD
+        if (surface) {
+            Mesh* m = meshes[i];
+            const GLbyte* normals = mesh.pos == m->genVertex ? m->genNormals :
+                (mesh.pos == m->skinVertex && m->skinNormals ? m->skinNormals : m->normals);
+            if (normals) { gfx::EnableArray(gfx::NormalArray); gfx::NormalPointer3b(normals); }
+            else gfx::DisableArray(gfx::NormalArray);
+        }
+#endif
+        if (shader)
+            gfx::PrevPointer3f(mesh.pos);
+        else {
+            uv.resize(2 * (size_t)mesh.nV);
+            for (int v = 0; v < mesh.nV; ++v) {
+                const float* pt = mesh.pos + 3 * v;
+                const float d = -(eye.m[2] * pt[0] + eye.m[6] * pt[1] + eye.m[10] * pt[2] + eye.m[14]) / range;
+                uv[2 * v] = d * 256;
+                uv[2 * v + 1] = d;
+            }
+            gfx::TexCoordPointer2f(0, &uv[0]);
+        }
+        gfx::DrawTriangles(mesh.nIdx - mesh.nIdx % 3, mesh.idx);
+    }
+    if (shader) {
+        gfx::PrevPointer3f(NULL);
+        gfx::SpecialPass(gfx::PassNone, NULL);
+#ifdef W3D_ANDROID_OLD
+        if (surface) gfx::DisableArray(gfx::NormalArray);
+#endif
+    } else {
+        gfx::TexEnvReplace(false);
+        gfx::BindTexture(0);
+        gfx::DisableArray(gfx::TexCoordArray);
+    }
+    gfx::PopMatrix();
     return true;
 }
 void W3dVecBackgroundColorData(float* c) { c[0] = c[1] = c[2] = c[3] = 1.0f; }   // (lo mas lejos)

@@ -29,6 +29,7 @@ struct W3dShadowsOpt {
     float blur;       // 0..1: la PENUMBRA (el tamanio del sol): la sombra es nitida donde toca lo que la proyecta y se
                         // difumina a medida que se aleja (PCSS). 0 = nitida siempre. (Se llamaba "desenfoque lejano")
     int   resolution;   // texeles de cada cascada (256..4096)
+    int   previewResolution; // 0 hereda la resolución del render (proyectos anteriores)
     bool  smooth;       // bordes suaves (filtro de 2x2) o duras
     float intensity;    // 0..1: que tan oscura es la sombra
     float color[4];     // el COLOR de la sombra (negro = sin la luz del sol; un azul = la luz del cielo que llega igual)

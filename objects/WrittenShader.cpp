@@ -180,10 +180,35 @@ static bool ReadFile(Material* m, std::string& text) {
     return true;
 }
 
+// Scene lighting modulates the authored RGB. Alpha and the author's vertex deformation stay intact.
+static void WrapMaterialLight(int mode, std::string& vertex, std::string& fragment) {
+    if (!mode) return;
+    const char* light =
+        "uniform vec4 w3d_sceneAmbient; uniform vec4 w3d_sceneLamps[32];\n"
+        "vec3 w3d_Illuminance(vec3 eye,vec3 normal){vec3 n=normalize(normal), result=w3d_sceneAmbient.rgb; "
+        "for(int i=0;i<8;++i){ if(float(i)>=w3d_sceneAmbient.w) break; vec4 p=w3d_sceneLamps[4*i]; "
+        "vec4 diffuse=w3d_sceneLamps[4*i+1], att=w3d_sceneLamps[4*i+2], cone=w3d_sceneLamps[4*i+3]; "
+        "vec3 l=p.xyz; float k=1.0; if(p.w!=0.0){ l=l/p.w-eye; float d=length(l); l/=max(d,0.00001); "
+        "if(diffuse.w>0.0 && d>=diffuse.w) continue; k/=max(dot(att.xyz,vec3(1.0,d,d*d)),0.00001); "
+        "if(cone.w>-0.9999){float c=dot(-l,cone.xyz); if(c<cone.w) continue; k*=pow(max(c,0.0),att.w);} } "
+        "result+=diffuse.rgb*(max(dot(n,normalize(l)),0.0)*k); } return result; }\n";
+    const char* varying = "varying vec3 w3d_sceneVertexLight;\n";
+    if (mode == 1) {
+        const bool deforms = vertex.find("Vertex") != std::string::npos;
+        vertex = std::string(light)+varying+"#define Vertex w3d_AuthoredVertex\n"+vertex+
+            "\n#undef Vertex\nvoid Vertex(inout vec3 p,inout vec3 n){"+
+            (deforms ? "w3d_AuthoredVertex(p,n);" : "")+
+            "w3d_sceneVertexLight=w3d_Illuminance((w3d_mv*vec4(p,1.0)).xyz,w3d_nmat*n); }\n";
+    }
+    fragment = std::string(mode == 1 ? varying : light)+"#define Fragment w3d_AuthoredFragment\n"+fragment+
+        "\n#undef Fragment\nvec4 Fragment(){vec4 c=w3d_AuthoredFragment(); c.rgb*="+
+        (mode == 1 ? "w3d_sceneVertexLight" : "w3d_Illuminance(w3d_viewPos,w3d_normal)")+"; return c; }\n";
+}
 bool W3dShaderMaterialCompile(Material* m) {
     if (!m) return false;
     W3dShaderMaterialForget(m);
     m->shaderState = -1;
+    m->shaderCompiledLighting = m->CustomLightingMode();
     std::string text;
     if (!ReadFile(m, text)) return false;
     std::string vs, fs;
@@ -214,6 +239,7 @@ bool W3dShaderMaterialCompile(Material* m) {
         w3dLogf("[shader] %s: %s (@vertex en la CPU: %s)", m->name.c_str(), m->shaderFile.c_str(), m->shaderCPU ? "si" : "no hay");
         return true;
     }
+    WrapMaterialLight(m->shaderCompiledLighting,vs,fs);
     char log[2048]; log[0] = 0;
     const int id = w3dEngine::WrittenShaderCompile(vs.c_str(), fs.c_str(), log, (int)sizeof(log));
     if (id <= 0) {
@@ -231,7 +257,7 @@ bool W3dShaderMaterialCompile(Material* m) {
 
 int W3dShaderMaterial(Material* m) {
     if (!m || !m->shaderOn || m->shaderFile.empty() || !w3dEngine::ShadersWritten()) return 0;
-    if (m->shaderState == 0) W3dShaderMaterialCompile(m);   // (una sola vez: si no compila no se reintenta en cada cuadro)
+    if (m->shaderState == 0 || m->shaderCompiledLighting != m->CustomLightingMode()) W3dShaderMaterialCompile(m);   // (una sola vez: si no compila no se reintenta en cada cuadro)
     return m->shaderState == 1 ? m->shaderId : 0;
 }
 

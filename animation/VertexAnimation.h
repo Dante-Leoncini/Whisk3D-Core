@@ -9,6 +9,7 @@
 #endif
 
 #include <vector>
+#include <map>
 #ifdef W3D_SYMBIAN
     #include <GLES/gl.h>
 #else
@@ -32,7 +33,13 @@
 // (VertexAnimDeleteLayerNormals): un modelo sin iluminacion no la necesita y la
 // evaluacion se la saltea por completo. Si un frame trae varias capas, comparte
 // frame/interp/handles entre sus curvas (es UN cuadro).
-struct VertexFrame {
+struct VertexEase {
+    int interp, handleType;
+    float inDF, inDV, outDF, outDV;
+    VertexEase() : interp(KfLinear), handleType(HAuto), inDF(0), inDV(0), outDF(0), outDV(0) {}
+};
+
+struct VertexFrame : VertexEase {
     // capa VERTICES: floats [x,y,z,...] (NULL = este frame no keyframea posiciones)
     const GLfloat* positions;
     // capa NORMALES: 3 bytes por vertice (NULL = este frame no keyframea normales).
@@ -44,16 +51,21 @@ struct VertexFrame {
     // en otro -> el UV "resbala" entre ambos.
     const GLfloat* uvs;
     int frame;    // posicion en el timeline (antes era implicita por el indice)
-    int interp;   // interpolacion del tramo que SALE de aca: KfConstant/KfLinear/KfBezier
-    // handles del BEZIER (solo si interp==KfBezier). Como en el vertex anim no hay un
-    // "valor", la curva editable es el PROGRESO entre pose y pose: el editor de curvas la
-    // muestra con valor = indice del keyframe, y estos handles moldean el EASE. La mezcla
-    // se clampea a [0,1] (no tiene sentido "pasarse" de la pose A o la B). Offsets desde
-    // el keyframe en (frames, valor-indice), igual que keyFrame.
-    int handleType;   // HFree/HAligned/HVector/HAuto/HAutoClamped
-    float inDF, inDV, outDF, outDV;
-    VertexFrame() : positions(NULL), normals(NULL), uvs(NULL), frame(0), interp(KfLinear),
-                    handleType(HAuto), inDF(0.0f), inDV(0.0f), outDF(0.0f), outDV(0.0f) {}
+    // Legacy keys share their ease across layers. Fitting a removed span may
+    // require a different ease on just one layer of a surviving key.
+    std::map<int,VertexEase> localEase;
+    const VertexEase& Ease(int layer) const {
+        std::map<int,VertexEase>::const_iterator it = localEase.find(layer);
+        return it == localEase.end() ? static_cast<const VertexEase&>(*this) : it->second;
+    }
+    VertexEase& EditEase(int layer) {
+        return localEase.insert(std::make_pair(layer,static_cast<const VertexEase&>(*this))).first->second;
+    }
+    unsigned graphMask;
+    float graphValue[3];
+    VertexFrame() : positions(NULL), normals(NULL), uvs(NULL), frame(0), graphMask(0) {
+        graphValue[0] = graphValue[1] = graphValue[2] = 0;
+    }
 };
 
 class VertexAnimation {
@@ -230,9 +242,11 @@ void VertexAnimClampHandle(bool output, float spanFrames, float& dF, float& dV);
 // handles EFECTIVOS del tramo A->B (resuelve Auto/Vector/etc + clamp), en la
 // escala progreso 0..1
 void VertexAnimHandlesSegment(const VertexFrame& A, const VertexFrame& B,
-                            float& outDF, float& outDV, float& inDF, float& inDV);
+                            float& outDF, float& outDV, float& inDF, float& inDV, int layer = -1);
 // factor de mezcla 0..1 del tramo A->B en 'frame': monotono y sin overshoot
-float EvalCurveVertexAnim(const VertexFrame& A, const VertexFrame& B, float frame);
+float EvalCurveVertexAnim(const VertexFrame& A, const VertexFrame& B, float frame, int layer = -1);
+void VertexAnimGraphValues(const std::vector<VertexFrame*>& keys, int layer, std::vector<float>& values);
+void VertexAnimDeleteKeysKeepingShape(VertexAnimation& anim, int layer, const std::vector<int>& frames);
 
 // inserta/actualiza un keyframe en la posicion 'frame' (ordenado). SOLO pisa las
 // capas que vienen NO-NULL: positions(+normals) la capa de vertices, uvs la de

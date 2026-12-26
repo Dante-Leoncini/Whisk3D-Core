@@ -224,7 +224,8 @@ bool ReadCurve(Cursor& c, AnimProperty& ap, std::string& reason) {
     ap.mods.clear();
     if (hasMods) {   // la pila de modificadores (ver SetModsCurve)
         const unsigned nm = c.U32();
-        if (!c.ok || nm > 64) { reason = "curva con demasiados modificadores"; c.ok = false; return false; }
+        unsigned ordinaryMods = 0;
+        if (!c.ok || nm > 1000000 || !c.Has((size_t)nm * 4)) { reason = "curva con demasiados modificadores"; c.ok = false; return false; }
         for (unsigned i = 0; i < nm; i++) {
             const unsigned nf = c.U32();
             if (!c.ok || nf > 256 || !c.Has((size_t)nf * 4)) { reason = "modificador de curva cortado"; c.ok = false; return false; }
@@ -233,6 +234,7 @@ bool ReadCurve(Cursor& c, AnimProperty& ap, std::string& reason) {
             for (unsigned q = 0; q < nf; q++) { const float v = c.F32(); if (q < (unsigned)KfModifier::NFloats) f[q] = v; }
             if (f[0] == 4.0f) continue; // Antiguo modificador Tiempo: conservar las claves originales.
             KfModifier m; m.FromFloats(f, nf < (unsigned)KfModifier::NFloats ? (int)nf : (int)KfModifier::NFloats);
+            if (m.type != KfModPathSpeed && ++ordinaryMods > 64) { reason = "curva con demasiados modificadores"; return false; }
             ap.mods.push_back(m);
         }
     }

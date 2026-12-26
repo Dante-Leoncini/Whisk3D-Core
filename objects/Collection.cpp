@@ -88,10 +88,10 @@ static bool BatchEligible(Mesh* m) {
     if (m->flipbook || m->pvsFaces) return false;
     if (!m->vertex || m->vertexSize <= 0 || !m->faces || m->facesSize < 3) return false;
     for (size_t g = 0; g < m->materialsGroup.size(); g++) {
-        Material* mt = m->materialsGroup[g].material;
+        Material* mt = m->materialsGroup[g].DisplayMaterial();
         const std::vector<Material*>& layers = m->materialsGroup[g].layersMat;
         for (size_t c = 0; c < layers.size(); ++c)
-            if (layers[c] && layers[c]->UsesPSX()) return false;
+            if (layers[c] && Material::Display(layers[c])->UsesPSX()) return false;
         if (!mt) continue;   // material default: simple
         if (mt->UsesPSX() || mt->transparent || mt->chrome || mt->normalMap || !mt->layers.empty()) return false;
         if (mt->order_pass != 0 || mt->depth_bias != 0.0f || mt->bias_meters != 0.0f) return false;
@@ -247,7 +247,7 @@ bool Collection::BatchRender() {
     const bool withLight = !w3dRenderNoLight;
     for (size_t r = 0; r < batchData->ranges.size(); r++) {
         const W3dBatchRange& rg = batchData->ranges[r];
-        Material* mat = (solid || !rg.mat) ? MaterialDefault : rg.mat;
+        Material* mat = (solid || !rg.mat) ? MaterialDefault : Material::Display(rg.mat);
         rg.host->ApplyMaterial(mat, withLight, solid, false);
         // ApplyMaterial dejo los PUNTEROS de la malla host: pisarlos con los del lote
         if (batchData->uploaded) {

@@ -701,16 +701,15 @@ static int LSetFlipbook(lua_State* L) {
     }
     return 0;
 }
-// setUVRect(objeto, u0, v0, u1, v1): el RECORTE del atlas unico que muestra una
-// Image2D FIJA (sin flipbook). (0,0,1,1) = la textura entera, como siempre.
+// setUVRect(object, u0, v0, u1, v1): static image or button icon.
 static int LSetUVRect(lua_State* L) {
     Object* o = W3dScriptParamObject(L, 1);
-    if (o && o->getType() == ObjectType::image2d) {
-        Image2D* im = (Image2D*)o;
-        im->uvRect[0] = (float)luaL_optnumber(L, 2, 0.0);
-        im->uvRect[1] = (float)luaL_optnumber(L, 3, 0.0);
-        im->uvRect[2] = (float)luaL_optnumber(L, 4, 1.0);
-        im->uvRect[3] = (float)luaL_optnumber(L, 5, 1.0);
+    float* uv = NULL;
+    if (o && o->getType() == ObjectType::image2d) uv = ((Image2D*)o)->uvRect;
+    if (o && o->getType() == ObjectType::button2d) uv = ((Button2D*)o)->iconUV;
+    if (uv) {
+        for (int i = 0; i < 4; ++i)
+            uv[i] = (float)luaL_optnumber(L, i + 2, i < 2 ? 0.0 : 1.0);
         g_redraw = true;
     }
     return 0;

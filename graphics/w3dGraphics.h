@@ -17,6 +17,8 @@
 #include "crossplatform.h" // MeshIndex (16 bits N95 / 32 bits escritorio)
 
 #include "w3dBackend.h"   // (W3D_BACKEND_OPEN / CLOSE: varios backends en un ejecutable)
+struct PSXPixelUniforms;
+class Object;
 namespace w3dEngine {
 
     // --- capacidades que se prenden / apagan ---
@@ -241,7 +243,7 @@ W3D_BACKEND_CLOSE
     // datos (la profundidad de PassData o el movimiento de PassVectors) de texturas copiadas de la pantalla. uv4 = el
     // rectangulo de la imagen en la textura (u0, v0 abajo a la izquierda; u1, v1 arriba a la derecha)
     // Bloom extracts and reduces highlights, blurs each axis, then composites with the source.
-    enum PostShader { PostCopy = 0, PostGrain = 1, PostFocus = 2, PostMotion = 3, PostBloomBlur = 4, PostBloomMix = 5, PostBloomReduce = 6, PostFXAA = 7, PostTemporalAA = 8, PostColorGrade = 9 };
+    enum PostShader { PostCopy = 0, PostGrain = 1, PostFocus = 2, PostMotion = 3, PostBloomBlur = 4, PostBloomMix = 5, PostBloomReduce = 6, PostFXAA = 7, PostTemporalAA = 8, PostColorGrade = 9, PostCavity = 10 };
 W3D_BACKEND_OPEN
     bool PassesWithShader();
     void SpecialPass(int mode, const float* p);
@@ -265,6 +267,7 @@ W3D_BACKEND_CLOSE
         float builtins[20];
         float values[ShaderNumberInputs][4];
         unsigned textures[ShaderTextureInputs];
+        const PSXPixelUniforms* psxLighting;
     };
 W3D_BACKEND_OPEN
     bool ShadersWritten();
@@ -363,7 +366,7 @@ W3D_BACKEND_CLOSE
     //   [104..119] matriz de ojo a mundo para orientar las caras de las luces locales
     //   [120..123] columnas y filas del atlas, flag de luces locales, reservado
     //   [124..155] por GL light: primera cara del cubo + 1, cerca, lejos y sesgo en metros
-    enum { ShadowWorld = 104, ShadowAtlas = 120, ShadowLocal = 124, ShadowDataN = 156 };
+    enum { ShadowWorld = 104, ShadowAtlas = 120, ShadowLocal = 124, ShadowLocalOptions = 156, ShadowDataN = 188 };
 W3D_BACKEND_OPEN
     bool ShadowsSupported();
     int ShadowMapBegin(int w, int h);
@@ -389,6 +392,10 @@ W3D_BACKEND_OPEN
     // una GPU CHICA (la VideoCore IV de Android 2.3: un programa por draw): el editor dibuja con menos detalle lo que no
     // se nota (el cielo con menos triangulos, el 360 de los reflejos desde una copia chica)
     bool GpuLimited();
+#ifdef W3D_ANDROID_OLD
+    bool LegacyCavity(int x, int y, int w, int h, float p[8], float farClip,
+                      Object* scene, bool (*drawDepth)(Object*, float));
+#endif
     // EL ENTORNO COMO CUBEMAP (las GPU chicas): las 6 caras (RGBA, lado x lado, en el orden de GL: +X -X +Y -Y +Z -Z) y
     // el entorno con dos cubos (el nitido y el borroso) en vez de las dos imagenes 360. El shader lee el cubo con la
     // direccion: sin las cuentas de la imagen 360 (atan y acos en cada pixel). UploadCube da 0 donde no hay cubemaps

@@ -126,6 +126,14 @@ void EnqueueTexture(Material* mat, const std::string& path) { // (la usa tambien
 // outliner y el rename es la misma ruta que espera su turno, solo que no se carga hasta despertar.
 static std::vector<AsleepTex> g_asleepTex;
 
+std::string TakePendingTexture(Material* mat) {
+    for (size_t i=g_texPendIdx;i<g_pendingTex.size();++i) {
+        if (g_pendingTex[i].mat!=mat) continue;
+        g_pendingTex[i].mat=NULL;
+        return g_pendingTex[i].path;
+    }
+    return std::string();
+}
 std::string PendingTextureOf(const Material* mat) {
     for (size_t i = g_texPendIdx; i < g_pendingTex.size(); i++)
         if (g_pendingTex[i].mat == mat) return g_pendingTex[i].path;
@@ -189,14 +197,14 @@ static void WakeOne(const AsleepTex& d) {
     for (size_t c = 0; c < d.layers.size(); c++) {
         // (la LUZ HORNEADA con la mascara del sol en el alfa: donde no hay sombras por shader -el pipeline fijo: N95,
         //  PSP, 3DS, Dreamcast- el alfa no sirve y la textura sube OPACA, en 16 bits como siempre)
-        const bool noAlpha = d.layers[c].maskSun && !w3dEngine::ShadowsSupported();
+        const bool noAlpha = (d.layers[c].maskSun || d.layers[c].localDirectLights) && !w3dEngine::ShadowsSupported();
         if (noAlpha) w3dEngine::TexAlphaDiscard(true);
         Texture* t = TextureTake(d.layers[c].texture);
         if (noAlpha) w3dEngine::TexAlphaDiscard(false);
         if (!t) { w3dLogfW("[W3D] no pude cargar la textura '%s'", d.layers[c].texture.c_str()); continue; }
         TexLayer tl; tl.tex = t; tl.blend = d.layers[c].mix; tl.uvMap = d.layers[c].uv; tl.on = d.layers[c].on;
         tl.force = d.layers[c].force; tl.baked = d.layers[c].baked; tl.maskSun = d.layers[c].maskSun;
-        tl.shadowmask = d.layers[c].shadowmask;
+        tl.shadowmask = d.layers[c].shadowmask; tl.localDirectLights = d.layers[c].localDirectLights;
         layers.push_back(tl);
     }
     if (!layers.empty()) m->layers.insert(m->layers.begin(), layers.begin(), layers.end());
@@ -210,8 +218,12 @@ static void CollectMaterialsUsed(Object* o, std::set<const Material*>& out) {
         if (!h) continue;
         if (h->getType() == ObjectType::mesh) {
             const Mesh* m = (const Mesh*)h;
-            for (size_t g = 0; g < m->materialsGroup.size(); g++) out.insert(m->materialsGroup[g].material);
-            for (size_t g = 0; g < m->genMaterialsGroup.size(); g++) out.insert(m->genMaterialsGroup[g].material);
+            for (size_t g = 0; g < m->materialsGroup.size(); g++) {
+                const MaterialGroup& group = m->materialsGroup[g];
+                out.insert(group.DisplayMaterial());
+                for (size_t i = 0; i < group.layersMat.size(); ++i) out.insert(Material::Display(group.layersMat[i]));
+            }
+            for (size_t g = 0; g < m->genMaterialsGroup.size(); g++) out.insert(m->genMaterialsGroup[g].DisplayMaterial());
         }
         CollectMaterialsUsed(h, out);
     }
@@ -320,9 +332,10 @@ static void LoadPendingOne() {
     }
     extern bool g_redraw;
     PendingTex& tp = g_pendingTex[g_texPendIdx++];
+    if (!tp.mat) return; // La entrada se anuló al deshacer la importación o dormir el material.
     // el material pudo borrarse mientras tanto -> cargar solo si sigue vivo en Materials (sino quedaria colgado)
     bool live = false;
-    for (size_t i = 0; i < Materials.size(); i++) if (Materials[i] == tp.mat) { live = true; break; }
+    for (size_t i = 0; i < Materials.size(); i++) if (Materials[i] == tp.mat || (Materials[i] && Materials[i]->baked.data == tp.mat)) { live = true; break; }
     if (live) {
         // CACHE POR RUTA (Textures.h): si esa MISMA ruta ya esta cargada devuelve
         // la que hay y solo suma una referencia. Antes esto hacia `new Texture()`

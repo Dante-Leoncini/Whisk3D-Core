@@ -258,7 +258,7 @@ TextureMemory TexturesMemory() {
 }
 // 16 BITS SIN PERDIDA VISIBLE: cada canal se cuantiza (5 o 6 bits) y se vuelve a expandir; si TODOS quedan a <= 2/255
 // de su valor (la imagen ya era de pocos niveles: las texturas de la ROM, de 15 bits; la UI de colores planos) se
-// empaca. Opaca -> 565; alfa de un bit (0 o 255) -> 5551 (el color de un texel transparente no se mira). Devuelve el
+// empaca. Opaca -> 565; alfa de un bit (0 o 255) -> 5551 (el RGB sigue siendo dato aunque el alfa de una mascara valga cero). Devuelve el
 // tipo GL (0 = no entra: se sube RGBA de 8 bits) y el formato (GL_RGB / GL_RGBA)
 static inline bool Channel(int v, int bits, int& q) {
     const int maxq = (1 << bits) - 1;
@@ -280,13 +280,9 @@ void SetTexturesHalfFrom(int side) { g_texHalfFrom = side > 0 ? side : 0; }
 // promedio de cada 2x2 (un lado impar repite su ultima fila/columna). El COLOR pesado por el alfa: un texel
 // transparente (su color no se ve: suele ser negro) no oscurece el borde. Si el alfa era de un bit (0 / 255) sigue de
 // un bit (corte en la mitad, como el alfa test): asi entra en 5551 y no pasa a 8 bits por los bordes promediados
-unsigned char* ReduceHalfRGBA(const unsigned char* rgba, int w, int h, int& ow, int& oh) {
-    if (!rgba || w <= 0 || h <= 0) return NULL;
-    ow = (w + 1) / 2; oh = (h + 1) / 2;
+static void WriteHalfRGBA(const unsigned char* rgba, int w, int h, unsigned char* out, int ow, int oh) {
     bool alphaBit = true;
     for (size_t i = 0, n = (size_t)w * h; i < n && alphaBit; i++) alphaBit = rgba[i * 4 + 3] == 0 || rgba[i * 4 + 3] == 255;
-    unsigned char* out = new unsigned char[(size_t)ow * oh * 4];
-    if (!out) return NULL;
     for (int y = 0; y < oh; y++) {
         const int y0 = 2 * y, y1 = (2 * y + 1 < h) ? 2 * y + 1 : 2 * y;
         for (int x = 0; x < ow; x++) {
@@ -305,6 +301,13 @@ unsigned char* ReduceHalfRGBA(const unsigned char* rgba, int w, int h, int& ow, 
             o[3] = alphaBit ? (unsigned char)(a >= 2 * 255 ? 255 : 0) : (unsigned char)((a + 2) / 4);
         }
     }
+}
+
+unsigned char* ReduceHalfRGBA(const unsigned char* rgba, int w, int h, int& ow, int& oh) {
+    if (!rgba || w <= 0 || h <= 0) return NULL;
+    ow = (w + 1) / 2; oh = (h + 1) / 2;
+    unsigned char* out = new unsigned char[(size_t)ow * oh * 4];
+    if (out) WriteHalfRGBA(rgba,w,h,out,ow,oh);
     return out;
 }
 static GLenum Pack16(const unsigned char* rgba, int w, int h, std::vector<unsigned short>& out, GLenum& format) {
@@ -330,7 +333,7 @@ static GLenum Pack16(const unsigned char* rgba, int w, int h, std::vector<unsign
         } else {
             const bool ve = p[3] != 0;
             const bool ok = Channel(p[0], 5, r) & Channel(p[1], 5, g) & Channel(p[2], 5, b);
-            if (!ok && ve && !always) return 0;
+            if (!ok && !always) return 0;
             out[i] = (unsigned short)((r << 11) | (g << 6) | (b << 1) | (ve ? 1 : 0));
         }
     }
@@ -913,6 +916,18 @@ bool LoadTexture(const char* path, unsigned int& outId, int* outW, int* outH) {
     if (!data) {
         return false;
     }
+#ifdef W3D_ANDROID_OLD
+    // The Ace shares a small graphics heap with meshes and shadow maps. Keep full-resolution sources in the project.
+    if (GpuLimited() && (w>512 || h>512)) {
+        const int sourceW=w, sourceH=h;
+        while (w>512 || h>512) {
+            const int nextW=(w+1)/2, nextH=(h+1)/2;
+            WriteHalfRGBA(data,w,h,data,nextW,nextH);
+            w=nextW; h=nextH;
+        }
+        w3dLogf("[textura] GPU limitada: %dx%d -> %dx%d",sourceW,sourceH,w,h);
+    }
+#endif
 #ifdef W3D_TEX_POT_RGBA
     {   // la PVR: potencia de dos, RGBA (GLdc la pasa a 16 bits) y sin mipmaps: lo resuelve UploadRGBA
         outId = UploadRGBA(data, w, h, !w3dEngine::PixelatedGlobal(), false, true, false);

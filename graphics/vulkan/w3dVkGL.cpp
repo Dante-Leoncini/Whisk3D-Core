@@ -47,6 +47,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <limits.h>
 #include <math.h>
 
 #ifndef GL_CLAMP
@@ -823,8 +824,24 @@ static std::string Crop(const std::string& s) {
     return a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
 }
 struct VarGLSL { std::string cls, type, name; int arr; };
+// shaderc expands macros but leaves products such as psxLamps[6*8] intact.
+static bool ArrayExtent(const std::string& declaration, size_t bracket, int& count) {
+    const char* token = declaration.c_str() + bracket + 1;
+    count = 1;
+    for (;;) {
+        if (*token < '0' || *token > '9') return false;
+        char* end;
+        unsigned long factor = strtoul(token, &end, 0);
+        if (!factor || factor > (unsigned long)(INT_MAX / count)) return false;
+        count *= (int)factor;
+        if (*end == 'u' || *end == 'U') ++end;
+        if (*end == ']') return end[1] == 0;
+        if (*end != '*') return false;
+        token = end + 1;
+    }
+}
 // el texto preprocesado: las declaraciones globales (uniform / attribute / varying) aparte; el resto (las funciones) al cuerpo
-static void Parse(const std::string& pre, std::vector<VarGLSL>& vars, std::string& body) {
+static bool Parse(const std::string& pre, std::vector<VarGLSL>& vars, std::string& body, std::string& log) {
     // (fuera las directivas que deja el preprocesador: #version, #extension. Los #line SE QUEDAN: con ellos los errores
     //  dicen el renglon del texto que se paso, y el cuerpo conserva los saltos de linea para que la cuenta siga)
     std::string s;
@@ -869,13 +886,17 @@ static void Parse(const std::string& pre, std::vector<VarGLSL>& vars, std::strin
                 VarGLSL v; v.cls = cls; v.type = type; v.arr = 0;
                 const size_t c1 = d.find('[');
                 v.name = d.substr(0, c1);
-                if (c1 != std::string::npos) v.arr = atoi(d.c_str() + c1 + 1);
+                if (c1 != std::string::npos && !ArrayExtent(d, c1, v.arr)) {
+                    log = "dimension de arreglo GLSL no admitida: " + d;
+                    return false;
+                }
                 vars.push_back(v);
             }
             p = q + 1;
         }
     }
     body += chunk;
+    return true;
 }
 static std::string Decl(const VarGLSL& v) {
     char a[32] = ""; if (v.arr > 0) snprintf(a, sizeof(a), "[%d]", v.arr);
@@ -962,7 +983,7 @@ static bool Link(ProgGL* p) {
     ShaderGL* fs = gShaders.count(p->fs) ? gShaders[p->fs] : 0;
     if (!vs || !fs || !vs->ok || !fs->ok) { p->log = "falta un shader (o no compilo)"; return false; }
     std::vector<VarGLSL> vv, vf; std::string cv, cf;
-    Parse(vs->pre, vv, cv); Parse(fs->pre, vf, cf);
+    if (!Parse(vs->pre, vv, cv, p->log) || !Parse(fs->pre, vf, cf, p->log)) return false;
     // los uniforms de los dos (cada nombre una vez) y los samplers
     std::vector<VarGLSL> unis, samps;
     for (int k = 0; k < 2; k++) {
@@ -986,7 +1007,12 @@ static bool Link(ProgGL* p) {
         u.elems = unis[i].arr > 0 ? unis[i].arr : 1;
         u.stride = unis[i].arr > 0 ? (int)Align((VkDeviceSize)t->size, 16) : t->size;
         off = (int)Align((VkDeviceSize)off, unis[i].arr > 0 ? 16 : (VkDeviceSize)t->align);
-        u.off = off; off += u.stride * u.elems;
+        const uint64_t end = (uint64_t)off + (uint64_t)u.stride * u.elems;
+        if (Align(end,16) + 16 > gProps.limits.maxUniformBufferRange || end > INT_MAX - 31) {
+            p->log = "bloque de uniforms demasiado grande: " + u.name;
+            return false;
+        }
+        u.off = off; off = (int)end;
         u.loc0 = (int)p->locs.size();
         for (int e = 0; e < u.elems; e++) { LocGL l = { (int)p->unis.size(), e }; p->locs.push_back(l); }
         p->unis.push_back(u);
@@ -2082,16 +2108,16 @@ static void NewFrame() {
     if (c.inFlight) { vkWaitForFences(gDev, 1, &c.fence, VK_TRUE, UINT64_MAX); c.inFlight = false; }
     Restart(c);
 }
-void VkGLPresent() {
-    if (!gReady) return;
+bool VkGLPresent() {
+    if (!gReady) return false;
     int w = 0, h = 0; gShow.size(gShow.user, &w, &h);
     if (w > 0 && h > 0 && (w != gPan.w || h != gPan.h)) gScRedo = true;
     if (!gSc || gScRedo) {
         // (lo dibujado en este cuadro era para el tamanio de antes: se descarta)
         Redo();
-        if (!gSc) return;
+        if (!gSc) return false;
         NewFrame();
-        return;
+        return w > 0 && h > 0;
     }
     Frame& c = gFrames[gCur];
     uint32_t idx = 0;
@@ -2099,7 +2125,7 @@ void VkGLPresent() {
     if (r == VK_ERROR_OUT_OF_DATE_KHR || (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR)) {
         SendAndWait(); RecycleAll();
         gScRedo = true;
-        return;
+        return r == VK_ERROR_OUT_OF_DATE_KHR && w > 0 && h > 0;
     }
     FinishPass();
     VkCommandBuffer cb = Cmd();
@@ -2122,13 +2148,14 @@ void VkGLPresent() {
     }
     Barrier(cb, gScImgs[idx], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     Barrier(cb, gPan.color, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    if (!Send(c.semAdq, gScSem[idx])) { vkDeviceWaitIdle(gDev); RecycleAll(); return; }
+    if (!Send(c.semAdq, gScSem[idx])) { vkDeviceWaitIdle(gDev); RecycleAll(); return false; }
     VkPresentInfoKHR pi = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
     pi.waitSemaphoreCount = 1; pi.pWaitSemaphores = &gScSem[idx];
     pi.swapchainCount = 1; pi.pSwapchains = &gSc; pi.pImageIndices = &idx;
     r = vkQueuePresentKHR(gQueue, &pi);
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) gScRedo = true;
     NewFrame();
+    return r == VK_ERROR_OUT_OF_DATE_KHR && w > 0 && h > 0;
 }
 void VkGLVsync(int interval) {
     const int v = interval ? 1 : 0;

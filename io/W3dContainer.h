@@ -133,6 +133,9 @@ bool W3dContainerExtract(const std::string& entry, const std::string& diskPath);
 // entrada. Sin contenedor montado (proyecto v3) devuelve 'diskPath' tal cual, o
 // sea que el editor sigue funcionando igual con los proyectos viejos.
 // 'categoria' NULL = la que le toca por extension.
+// Store supplied bytes under a free project entry, reusing identical content.
+std::string W3dImportAssetBytes(const std::string& name, const char* category,
+                                const std::vector<unsigned char>& bytes);
 std::string W3dImportAsset(const std::string& diskPath, const char* category = 0);
 // CARGAR UN ARCHIVO DE AFUERA (el explorador de archivos, soltar un archivo en el editor): QUEDA AFUERA, referenciado por
 // su ruta ("ext:" en el .w3d). Lo que se carga de afuera es externo; adentro del .w3d vive lo que se CREA en el programa
@@ -250,6 +253,8 @@ public:
     // 'finalPath' = el .w3d destino (de ahi salen los temporales y la base de las
     // rutas relativas de los externos). 'viejo' = el contenedor montado (o NULL).
     void Start(const std::string& finalPath, W3dZipReader* old);
+    // Keep external references relative to the destination when staging a document-provider write.
+    void SetTemporaryBase(const std::string& base) { destinationPath = base; }
 
     // EL CORAZON: mete un asset adentro y devuelve lo que hay que ESCRIBIR en el
     // archivo (su nombre de entrada, o "ext:..." si queda afuera). 'ruta' se

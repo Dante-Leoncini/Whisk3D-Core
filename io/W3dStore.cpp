@@ -62,13 +62,19 @@ void StoreFolder::Close() { base.clear(); }
 
 // ruta real de una entrada. Vacia = la entrada no es un nombre usable.
 static std::string FolderPath(const std::string& base, const std::string& entry) {
-    if (base.empty() || !W3dZipNameSafe(entry)) return std::string();
-    return base + "/" + entry;
+    if (base.empty() || !W3dZipNameSafe(entry) ||
+        w3dFileSystem::InspectDiskEntry(base).kind != w3dFileSystem::DiskStamp::Directory) return std::string();
+    // Do not follow a link below the chosen root, including links in intermediate directories.
+    for (size_t slash = entry.find('/'); slash != std::string::npos; slash = entry.find('/', slash + 1))
+        if (w3dFileSystem::InspectDiskEntry(base + "/" + entry.substr(0, slash)).kind != w3dFileSystem::DiskStamp::Directory)
+            return std::string();
+    const std::string path = base + "/" + entry;
+    return w3dFileSystem::InspectDiskEntry(path).kind == w3dFileSystem::DiskStamp::File ? path : std::string();
 }
 
 bool StoreFolder::Exists(const std::string& entry) const {
     std::string r = FolderPath(base, entry);
-    return !r.empty() && w3dFileSystem::FileExists(r);
+    return !r.empty();
 }
 // OJO: fopen DIRECTO, no ReadFileBytes. ReadFileBytes consulta al almacen
 // montado ANTES de ir al disco, asi que si el montado es ESTE mismo la lectura
@@ -116,8 +122,9 @@ void StoreFolder::List(std::vector<std::string>& out) const {
         for (size_t k = 0; k < children.size(); k++) {
             if (children[k].name == "." || children[k].name == "..") continue;
             std::string sub = rel.empty() ? children[k].name : (rel + "/" + children[k].name);
-            if (children[k].isDir) pending.push_back(sub);
-            else                out.push_back(sub);
+            const w3dFileSystem::DiskStamp info = w3dFileSystem::InspectDiskEntry(base + "/" + sub);
+            if (info.kind == w3dFileSystem::DiskStamp::Directory) pending.push_back(sub);
+            else if (info.kind == w3dFileSystem::DiskStamp::File) out.push_back(sub);
         }
         // tope de cortesia: un layout de proyecto no tiene 100.000 archivos, y
         // un symlink circular no puede colgar el editor

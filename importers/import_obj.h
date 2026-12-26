@@ -88,6 +88,7 @@ bool ImportOBJ(const std::string& filepath, bool NoMerge);
 void EnqueueTexture(Material* mat, const std::string& path);
 // la ruta encolada de 'mat' que todavia no se decodifico ("" si no hay). La usa el importador glTF
 // para saber que textura va a tener un material recien importado (mat->texture todavia es NULL).
+std::string TakePendingTexture(Material* mat);
 std::string PendingTextureOf(const Material* mat);
 // idem pero DEVUELVE LA ENTRADA (NULL si no hay), para el que necesita REESCRIBIRLA.
 // El guardado ingiere la textura al .w3d y deja en la ruta el nombre de entrada; si
@@ -124,7 +125,7 @@ void ForgetPendingTextures();
 // no las espera y el juego compilado no las carga nunca. Sus RUTAS siguen siendo del material: el
 // guardado las escribe (PendingTextureRefOf + AsleepTexturesOf), el outliner por recursos las
 // cuenta como usuarios y el rename de una textura las sigue.
-struct TexAsleepLayer { std::string texture; int mix; int uv; bool on; float force; bool baked; bool maskSun;
+struct TexAsleepLayer { std::string texture; int mix; int uv; bool on; float force; bool baked; bool maskSun; unsigned char localDirectLights = 0;
                         bool shadowmask;   // (TexLayer::shadowmask)
                         TexAsleepLayer() : mix(0), uv(0), on(true), force(1.0f), baked(false), maskSun(false), shadowmask(false) {} };
 struct AsleepTex {

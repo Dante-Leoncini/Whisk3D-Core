@@ -2,6 +2,7 @@
 //  PostProcess.cpp - la pila de efectos de postprocesado (ver PostProcess.h): por GPU con shaders, por CPU sin ellos.
 // ============================================================================
 #include "render/PostProcess.h"
+#include "render/RenderOptions.h"
 #include "render/MotionVectors.h"   // W3dMotionBlur (el de la CPU)
 #include "objects/Camera.h"         // el foco de la camara activa
 #include "graphics/w3dGraphics.h"
@@ -21,14 +22,15 @@ const W3dPostOptions& W3dCurrentPost() { return *gPostCur; }
 
 const char* W3dPostName(int type) {
     static const char* const names[] = { "Film grain", "Depth of field", "Motion blur", "Bloom",
-        "RGB Curve", "Color Ramp", "Invert Colors", "Black and White" };
+        "RGB Curve", "Color Ramp", "Invert Colors", "Black and White", "Cavity" };
     return type >= 0 && type < W3dPostTypes ? names[type] : "?";
 }
-int W3dPostNumbers(int type) { return W3dPostColor(type) ? 1 : type == W3dPostBloom ? 6 : 4; }
+int W3dPostNumbers(int type) { return type == W3dPostCavity ? 3 : W3dPostColor(type) ? 1 : type == W3dPostBloom ? 6 : 4; }
 void W3dPostDefaults(W3dPostEffect& e, int type) {
     e.type = type; e.active = true; e.opt = (type == W3dPostFocus || type == W3dPostBloom);
     for (int k = 0; k < 8; k++) e.v[k] = 0.0f;
     e.col[0] = e.col[1] = e.col[2] = e.col[3] = 1.0f;
+    if (type == W3dPostCavity) { e.v[0] = e.v[1] = 1; }
     if (type == W3dPostGrain)           { e.v[0] = 0.12f; e.v[1] = 1.0f; }
     else if (type == W3dPostBloom)      { e.v[0] = 1.0f; e.v[1] = 0.8f; e.v[2] = 0.5f; e.v[3] = 1.0f; e.v[4] = 5.0f; e.v[5] = 0.0f; }
     else if (type == W3dPostFocus)       { e.v[0] = 5.0f; e.v[1] = 1.0f; e.v[2] = 1.5f; }
@@ -38,7 +40,24 @@ void W3dPostDefaults(W3dPostEffect& e, int type) {
 }
 // tildado y que HACE algo: el desenfoque de campo con el foco de la camara y la camara sin profundidad de campo no
 // cuenta (ni copia la pantalla ni pide el pase de profundidad)
+W3dCavity W3dPostCavitySettings(const W3dPostEffect& e) {
+    W3dCavity c;
+    c.on = e.active;
+    c.ridge = (std::min)(2.5f, (std::max)(0.f, e.v[0]));
+    c.valley = (std::min)(2.5f, (std::max)(0.f, e.v[1]));
+    c.space = (int)(std::min)(2.f, (std::max)(0.f, e.v[2]));
+    return c;
+}
+void W3dApplyCavityMask(unsigned char* rgba, const unsigned char* mask, int w, int h, const unsigned char* matte) {
+    for (size_t i = 0; i < (size_t)w * h * 4; i += 4) {
+        const int target = matte && mask[i] ? matte[i] : mask[i];
+        const int amount = mask[i + 1];
+        for (int k = 0; k < 3; ++k)
+            rgba[i + k] = (unsigned char)((rgba[i + k] * (255 - amount) + target * amount + 127) / 255);
+    }
+}
 static bool Live(const W3dPostEffect& e) {
+    if (e.type == W3dPostCavity) return W3dPostCavitySettings(e).Active();
     if (!e.active) return false;
     if (e.type == W3dPostFocus && e.opt && !(CameraActive && CameraActive->dof)) return false;
     if (W3dPostColor(e.type) && !(e.v[0] > 0.0f)) return false;
@@ -264,14 +283,17 @@ void W3dPostFilterCPU(unsigned char* rgba, int w, int h, const W3dPostEffect& e,
     else if (W3dPostColor(e.type)) PostColorCPU(rgba, (size_t)w * h, e, matte);
 }
 
-void W3dPostCPU(unsigned char* rgba, int w, int h, const float* prof, const unsigned char* vec, unsigned seed,
-                bool viewport, const unsigned char* premultipliedMatte) {
-    if (!rgba || w <= 0 || h <= 0 || !g_post.on) return;
+bool W3dPostCPU(unsigned char* rgba, int w, int h, const float* prof, const unsigned char* vec, unsigned seed,
+                bool viewport, const unsigned char* premultipliedMatte, W3dPostCavityFn cavity, void* ctx) {
+    if (!rgba || w <= 0 || h <= 0 || !g_post.on) return true;
+    const W3dPostOptions& stack=g_post;
     std::vector<unsigned char> tmp;
-    for (size_t i = 0; i < g_post.effects.size(); i++) {
-        const W3dPostEffect& e = g_post.effects[i];
+    for (size_t i = 0; i < stack.effects.size(); i++) {
+        const W3dPostEffect& e = stack.effects[i];
         if (!e.active) continue;
-        if (e.type == W3dPostFocus) FocusCPU(rgba, w, h, prof, e);
+        if (e.type == W3dPostCavity) {
+            if (Live(e) && (!cavity || !cavity(ctx,e,rgba))) return false;
+        } else if (e.type == W3dPostFocus) FocusCPU(rgba, w, h, prof, e);
         else if (e.type != W3dPostMotion)
             W3dPostFilterCPU(rgba, w, h, e, seed + (unsigned)i * 131u, viewport, premultipliedMatte);
         else if (e.type == W3dPostMotion && vec && e.v[0] > 0.0f) {
@@ -280,6 +302,7 @@ void W3dPostCPU(unsigned char* rgba, int w, int h, const float* prof, const unsi
             memcpy(rgba, &tmp[0], tmp.size());
         }
     }
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -319,6 +342,309 @@ static void ScreenUV(float* uv, int w, int h) {
     uv[2] = (float)w / gTexW;
     uv[3] = (float)h / gTexH;
     if (w3dEngine::CopyScreenFlipped()) std::swap(uv[1], uv[3]);
+}
+// Estimate the local tangent from the nearer one-sided depth derivative so a silhouette
+// does not tilt the receiving surface. Perspective planes are linear in reciprocal depth.
+static float CavityDelta(float sampleZ, float z, float pixel, bool perspective) {
+    return ((sampleZ - z) / pixel) * (perspective ? z / sampleZ : 1.f);
+}
+static float CavitySlope(float a, float z, float b, float pixel, bool perspective) {
+    const float left = a > 0 ? -CavityDelta(a, z, pixel, perspective) : 0;
+    const float right = b > 0 ? CavityDelta(b, z, pixel, perspective) : 0;
+    if (a <= 0)
+        return right;
+    if (b <= 0)
+        return left;
+    return fabsf(left) < fabsf(right) ? left : right;
+}
+struct CavityRelief {
+    float ridge, valley;
+    CavityRelief() : ridge(0), valley(0) {}
+};
+static CavityRelief CavityDisk(const std::vector<float>& depth, int w, int h, int x, int y, float radius, float pixel,
+                               bool perspective, const Vector3& n) {
+    static const float taps[8][2] = {{.29f, .29f}, {-.29f, .29f}, {.29f, -.29f}, {-.29f, -.29f},
+                                     {.80f, 0},    {-.80f, 0},    {0, .80f},     {0, -.80f}};
+    CavityRelief relief;
+    const float z = depth[y * w + x];
+    for (int j = 0; j < 8; ++j) {
+        const int dx = (int)(taps[j][0] * radius + (taps[j][0] < 0 ? -.5f : .5f));
+        const int dy = (int)(taps[j][1] * radius + (taps[j][1] < 0 ? -.5f : .5f));
+        const int sx = x + dx, sy = y + dy;
+        if (sx < 0 || sx >= w || sy < 0 || sy >= h)
+            continue;
+        const float sampleZ = depth[sy * w + sx];
+        if (sampleZ <= 0)
+            continue;
+        const float dz = CavityDelta(sampleZ, z, pixel, perspective);
+        const float length = sqrtf((float)(dx * dx + dy * dy) + dz * dz);
+        if (length < .001f)
+            continue;
+        const float t = Unit((length / radius - .45f) / .95f);
+        float weight = .125f * (1 - t * t * (3 - 2 * t));
+        const float horizon = (n.x * dx + n.y * dy + n.z * dz) / length;
+        const int bx = sx + (dx > 0) - (dx < 0), by = sy + (dy > 0) - (dy < 0);
+        if (bx < 0 || bx >= w || by < 0 || by >= h || fabsf(horizon) < .025f)
+            continue;
+        const float beyond = depth[by * w + bx];
+        if (beyond <= 0)
+            continue;
+        const float slope = (CavityDelta(beyond, z, pixel, perspective) - dz) * (std::max)(abs(dx), abs(dy));
+        const float back = (horizon > 0 ? 1.f : -1.f) * (dz - slope);
+        const float valid = Unit((back + 2.f) / 1.75f);
+        weight *= valid * valid * (3.f - 2.f * valid);
+        relief.ridge += (std::max)(0.f, -horizon - .025f) * weight;
+        relief.valley += (std::max)(0.f, horizon - .025f) * weight;
+    }
+    return relief;
+}
+static void CavityFixed(std::vector<unsigned char>& color, const std::vector<float>& depth, int w, int h,
+                        float pixelScale, const W3dCavity& settings, int samples) {
+    std::vector<float> mask(depth.size(), 0), temp(depth.size(), 0);
+    const bool persp = pixelScale > 0;
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            const int i = y * w + x;
+            const float z = depth[i];
+            CavityRelief relief;
+            if (z > 0) {
+                const float pixel = (std::max)(1e-6f, fabsf(pixelScale) * (persp ? z : 1));
+                const float nx = CavitySlope(x > 0 ? depth[i - 1] : -1, z, x + 1 < w ? depth[i + 1] : -1, pixel, persp);
+                const float ny = CavitySlope(y > 0 ? depth[i - w] : -1, z, y + 1 < h ? depth[i + w] : -1, pixel, persp);
+                const float inv = 1.f / sqrtf(1 + nx * nx + ny * ny);
+                const Vector3 n(nx * inv, ny * inv, -inv);
+                if (settings.space != W3dCavity::Screen) {
+            const float radius = (std::max)(2.f, (std::min)(56.f * abs(samples), .32f / pixel));
+            relief = CavityDisk(depth, w, h, x, y, radius, pixel, persp, n);
+            relief.ridge *= .55f;
+                }
+                if (settings.space != W3dCavity::World) {
+            const CavityRelief fine = CavityDisk(depth, w, h, x, y, 5.f * abs(samples), pixel, persp, n);
+            if (settings.space == W3dCavity::Screen)
+                relief = fine;
+            else {
+                relief.ridge = (std::max)(relief.ridge, .65f * fine.ridge);
+                relief.valley = (std::max)(relief.valley, .5f * fine.valley);
+            }
+                }
+            }
+            const float lift = .42f * (1 - expf(-1.80218f * settings.ridge * relief.ridge));
+            const float shade = .76f * (1 - expf(-2.77259f * settings.valley * relief.valley));
+            mask[i] = lift - shade;
+        }
+    static const float weights[5] = {.2042f, .1802f, .1238f, .0663f, .0276f};
+    for (int axis = 0; axis < 2; ++axis) {
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                const int i = y * w + x;
+                if (depth[i] <= 0) {
+            temp[i] = 0;
+            continue;
+                }
+                const float pixel = fabsf(pixelScale) * (persp ? depth[i] : 1.f);
+                const float radius = settings.space == W3dCavity::Screen
+                                         ? 5.f * abs(samples)
+                                         : (std::max)(2.f, (std::min)(56.f * abs(samples), .32f / pixel));
+                const float stride = (std::max)(1.f, .15f * radius);
+                float sum = mask[i] * weights[0], total = weights[0];
+                for (int k = 1; k <= 4; ++k)
+            for (int direction = -1; direction <= 1; direction += 2) {
+                const int d = direction * (int)(k * stride + .5f);
+                const int sx = (std::max)(0, (std::min)(w - 1, x + (axis ? 0 : d)));
+                const int sy = (std::max)(0, (std::min)(h - 1, y + (axis ? d : 0)));
+                const int j = sy * w + sx;
+                if (depth[j] <= 0)
+                    continue;
+                const float ratio = fabsf(depth[j] - depth[i]) / (1.f + depth[i]);
+                const float t = Unit((ratio - .08f) / .20f);
+                const float weight = weights[k] * (1 - t * t * (3 - 2 * t));
+                sum += mask[j] * weight;
+                total += weight;
+            }
+                temp[i] = sum / total;
+            }
+        mask.swap(temp);
+    }
+    for (size_t i = 0; i < depth.size(); ++i) {
+        const unsigned char target = mask[i] > 0 ? 255 : 0;
+        const float amount = fabsf(mask[i]);
+        if (samples < 0) {
+            color[4 * i] = target;
+            color[4 * i + 1] = (unsigned char)(255 * amount + .5f);
+        } else
+            for (int k = 0; k < 3; ++k) {
+                unsigned char& c = color[4 * i + k];
+                c = (unsigned char)(c + (target - c) * amount + .5f);
+            }
+    }
+}
+static bool BlitCavityFixed(const std::vector<unsigned char>& color, int w, int h) {
+    namespace gfx = w3dEngine;
+    static unsigned tex = 0;
+    static int tw = 0, th = 0;
+    if (!tex || tw < w || th < h) {
+        tw = Pot(w);
+        th = Pot(h);
+        gfx::DeleteTexture(tex);
+        std::vector<unsigned char> pixels((size_t)tw * th * 4, 0);
+        tex = gfx::UploadRGBA(&pixels[0], tw, th, false, false);
+    }
+    if (!tex || !gfx::UpdateRGBA(tex, 0, 0, w, h, &color[0], false)) return false;
+    gfx::UnbindVBOs();
+    gfx::Disable(gfx::DepthTest);
+    gfx::Disable(gfx::Blend);
+    gfx::Disable(gfx::Fog);
+    gfx::Disable(gfx::Lighting);
+    gfx::Disable(gfx::CullFace);
+    gfx::Enable(gfx::Texture2D);
+    gfx::BindTexture(tex);
+    gfx::TexFilter(false);
+    gfx::TexEnvReplace(true);
+    gfx::EnableArray(gfx::VertexArray);
+    gfx::EnableArray(gfx::TexCoordArray);
+    gfx::DisableArray(gfx::ColorArray);
+    gfx::DisableArray(gfx::NormalArray);
+    gfx::MatrixMode(gfx::Projection);
+    gfx::PushMatrix();
+    gfx::LoadIdentity();
+    gfx::MatrixMode(gfx::ModelView);
+    gfx::PushMatrix();
+    gfx::LoadIdentity();
+    const float s = (float)w / tw, t = (float)h / th;
+    const float xy[8] = {-1, -1, 1, -1, -1, 1, 1, 1}, uv[8] = {0, 0, s, 0, 0, t, s, t};
+    const unsigned char idx[6] = {0, 1, 2, 2, 1, 3};
+    gfx::VertexPointer2f(0, xy);
+    gfx::TexCoordPointer2f(0, uv);
+    gfx::DrawTrianglesByte(6, idx);
+    gfx::PopMatrix();
+    gfx::MatrixMode(gfx::Projection);
+    gfx::PopMatrix();
+    gfx::MatrixMode(gfx::ModelView);
+    gfx::TexEnvReplace(false);
+    gfx::BindTexture(0);
+    gfx::Enable(gfx::DepthTest);
+    return true;
+}
+
+// Smooth only the relief mask. The depth guide keeps the background and foreground separate.
+static bool ResolveCavity(unsigned scratch, int x, int y, int w, int h, const float* uv, float* p) {
+    namespace gfx = w3dEngine;
+    for (int pass = 2; pass <= 3; ++pass) {
+        gfx::CopyScreen(scratch, x, y, w, h);
+        p[5] = (float)pass;
+        if (!gfx::PostEffect(gfx::PostCavity, gTexImg, scratch, gTexW, gTexH, uv, p)) {
+            gfx::PostEffect(gfx::PostCopy, gTexImg, 0, gTexW, gTexH, uv, NULL);
+            return false;
+        }
+    }
+    return true;
+}
+bool W3dCavityScreen(int x, int y, int w, int h, const W3dCavity& settings, int samples, Object* root) {
+    namespace gfx = w3dEngine;
+    if (!settings.Active()) return true;
+    const bool packedLogDepth = gfx::PassesWithShader();
+    const bool shader = packedLogDepth && !gfx::GpuLimited();
+    if (w <= 0 || h <= 0 || !root) return false;
+    float proj[16];
+    gfx::GetMatrix(gfx::Projection, proj);
+    if (fabsf(proj[5]) < 1e-8f) return false;
+    const bool perspective = fabsf(proj[15]) < 0.5f;
+    float p[8] = {settings.ridge,
+                  settings.valley,
+                  (float)settings.space,
+                  (float)samples,
+                  (perspective ? 2.0f : -2.0f) / (h * fabsf(proj[5])),
+                  0,
+                  proj[10],
+                  proj[14]};
+#ifdef W3D_ANDROID_OLD
+    // In the editor the relief follows the camera on every redraw. File exports
+    // still use the full-resolution horizon filter, including across tile borders.
+    if (packedLogDepth && gfx::GpuLimited() && !gfx::w3dRenderFinal) {
+        float range = perspective ? proj[14] / (proj[10] + 1.f) : (proj[14] - 1.f) / proj[10];
+        if (!(range > 0 && range < 1000000.f)) range = 10000.f;
+        return gfx::LegacyCavity(x,y,w,h,p,range,root,W3dDrawCavityDepth);
+    }
+#endif
+    gfx::Viewport(x, y, w, h);
+    float uv[4];
+    static int dw = 0, dh = 0;
+    static unsigned depth = 0;
+    std::vector<unsigned char> color;
+    if (shader) {
+        if (!ReserveColor(w, h)) return false;
+        gfx::CopyScreen(gTexImg, x, y, w, h);
+        ScreenUV(uv, w, h);
+        if (!depth || dw != gTexW || dh != gTexH) {
+            depth = gfx::ReserveScreen(depth, gTexW, gTexH);
+            dw = gTexW;
+            dh = gTexH;
+        }
+        if (!depth) return false;
+        const float full[4]={0,0,1,1};
+        if (gfx::PostEffect(gfx::PostCavity,0,0,w,h,full,p))
+            return ResolveCavity(depth,x,y,w,h,uv,p);
+    } else {
+        color.resize((size_t)w * h * 4);
+        gfx::ReadPixelsRGBA(x, y, w, h, &color[0]);
+#if defined(W3D_MULTIBACKEND) && !defined(__ANDROID__)
+        extern bool W3dReadFixedDepth(int, int, int, int, float*);
+        std::vector<float> depths((size_t)w * h);
+        if (W3dReadFixedDepth(x, y, w, h, &depths[0])) {
+            for (size_t i = 0; i < depths.size(); ++i) {
+                const float d = 2 * depths[i] - 1;
+                depths[i] = d >= 1 ? -1 : (perspective ? proj[14] / (proj[10] + d) : (proj[14] - d) / proj[10]);
+            }
+            CavityFixed(color, depths, w, h, p[4], settings, samples);
+            return BlitCavityFixed(color, w, h);
+        }
+#endif
+    }
+    const bool clipped = gfx::IsEnabled(gfx::ScissorTest);
+    int sc[4];
+    gfx::GetScissor(sc);
+    gfx::Enable(gfx::ScissorTest);
+    gfx::Scissor(x, y, w, h);
+    gfx::ClearColor(1, 1, 1, 1);
+    gfx::Clear(gfx::ColorBuffer);
+    gfx::Enable(gfx::DepthTest);
+    gfx::DepthFunc(gfx::DepthLEqual);
+    gfx::DepthMask(false);
+    float range = perspective ? proj[14] / (proj[10] + 1.0f) : (proj[14] - 1.0f) / proj[10];
+    if (!(range > 0.0f && range < 1000000.0f)) range = 10000.0f;
+    const bool offsetEnabled = gfx::IsEnabled(gfx::PolygonOffsetFill);
+    gfx::Enable(gfx::PolygonOffsetFill);
+    gfx::PolygonOffset(-1, -1);
+    const bool drawn = W3dDrawCavityDepth(root, range);
+    gfx::PolygonOffset(0, 0);
+    if (!offsetEnabled) gfx::Disable(gfx::PolygonOffsetFill);
+    gfx::DepthMask(true);
+    gfx::DepthFunc(gfx::DepthLess);
+    bool ok;
+    if (shader) {
+        gfx::CopyScreen(depth, x, y, w, h);
+        p[6] = logf(1.0f + range) * 1.44269504f;
+        ok = drawn && gfx::PostEffect(gfx::PostCavity, gTexImg, depth, gTexW, gTexH, uv, p) && ResolveCavity(depth,x,y,w,h,uv,p);
+        if (!ok) gfx::PostEffect(gfx::PostCopy, gTexImg, 0, gTexW, gTexH, uv, 0);
+    } else {
+        if (drawn) {
+            std::vector<unsigned char> packed(color.size());
+            gfx::ReadPixelsRGBA(x, y, w, h, &packed[0]);
+            std::vector<float> depths((size_t)w * h);
+            const float depthScale = packedLogDepth ? logf(1.f + range) / 65536.f : range / 65536.f;
+            for (size_t i = 0; i < depths.size(); ++i) {
+                const unsigned char* d = &packed[i * 4];
+                const int code = (((d[0] * 31 + 127) / 255) << 11) | (((d[1] * 63 + 127) / 255) << 5) |
+                                 ((d[2] * 31 + 127) / 255);
+                depths[i] = code == 65535 ? -1.f : packedLogDepth ? expf(code * depthScale) - 1.f : code * depthScale;
+            }
+            CavityFixed(color, depths, w, h, p[4], settings, samples);
+        }
+        ok = BlitCavityFixed(color, w, h) && drawn;
+    }
+    gfx::Scissor(sc[0], sc[1], sc[2], sc[3]);
+    if (!clipped) gfx::Disable(gfx::ScissorTest);
+    return ok;
 }
 bool W3dFXAAScreen(int x, int y, int w, int h, bool quality) {
     namespace gfx = w3dEngine;
@@ -538,7 +864,7 @@ static unsigned PostColorLUT(const W3dPostEffect& e) {
     return texture;
 }
 
-bool W3dPostGPU(int x, int y, int w, int h, void (*drawData)(void*, bool), void* ctx, float far, unsigned seed) {
+bool W3dPostGPU(int x, int y, int w, int h, void (*drawData)(void*, bool), void* ctx, float far, unsigned seed, W3dPostCavityFn cavity) {
     namespace gfx = w3dEngine;
     if (!gfx::PassesWithShader() || w <= 0 || h <= 0 || !W3dPostHas()) return false;
     if (!ReserveTextures(w, h, W3dPostNeedsDepth(), W3dPostNeedsMotion(), HasFrom(W3dPostBloom))) return false;
@@ -581,6 +907,11 @@ bool W3dPostGPU(int x, int y, int w, int h, void (*drawData)(void*, bool), void*
         else if (e.type == W3dPostBloom && gTexBloom && e.v[0] > 0.0f) {
             if (!BloomGPU(x, y, w, h, e, uv, p)) return false;
             ef = gfx::PostBloomMix; dat = gTexBloom;
+        }
+        if (e.type == W3dPostCavity) {
+            if (!cavity || !cavity(ctx,e,NULL)) return false;
+            if (i < last) gfx::CopyScreen(gTexImg,x,y,w,h);
+            continue;
         }
         if (ef < 0) continue;
         if (!gfx::PostEffect(ef, gTexImg, dat, gTexW, gTexH, uv, p)) return false;

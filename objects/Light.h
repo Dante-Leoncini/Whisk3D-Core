@@ -42,6 +42,7 @@ class Light : public Object {
         //            -> penumbra, mas suave cuanto mas grande.
         //   rtRays: rayos de sombra por impacto hacia esta lampara; 0 = usar el global de la pestania Render.
         float rtRadius;
+        float shadowStrength;  // fraction of the global shadow intensity for this local light
         float rtRays;
         // INTENSIDAD: multiplica el color (difuso y especular) de la luz, en GL y en el trazado de rayos. 1 = el color
         // tal cual; mas = mas fuerte (el color queda en 0..1 como siempre y esto la sube). Animable (AnimLightIntens)

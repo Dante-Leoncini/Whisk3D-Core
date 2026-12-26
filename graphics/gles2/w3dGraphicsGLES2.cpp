@@ -22,6 +22,7 @@
 #include "render/ScreenShaderFrame.h"
 #include "w3dGraphics.h"
 #include "graphics/w3dTexture.h"
+#include "graphics/PSXRaster.h"
 #include "graphics/w3dBackend.h"   // el namespace propio del backend (varios en un ejecutable)
 #include "w3dlog.h"
 #include "math/Matrix4.h"
@@ -394,7 +395,7 @@ static float blurY = 0.0f;
 static float alphaRef = 0.0f;
 static int   alphaDown = 0;
 static GLint uMDiff,uMAmb,uMSpec,uMyME,uShine,uAmbGlobal,uNLights,uLPos,uLAmb,uLDif,uLSpec,uLAtt,uLCone,uMPbr,uGlass,uEnvTex,uEnvTexB,uEnvF0,uEnvF1,uEnvF2,uScene,uSceneVp,uMExtra,uSceneZ,uProj,uSceneZOn,uMapN,uMapR,uMapM,uMapA,uMapE,uMapOn,uMapEOn,uSHa,uSHb,uSHc,uSHOn,uEyeWorld,
-    uSHaV,uSHbV,uSHcV,uSHOnV,uEyeWorldV,uShadowLightV,uShadowNV,uShadowCV,uShadowOn,uShadowLight,uShadowTex,uShadowM0,uShadowM1,uShadowM2,uShadowM3,uShadowBox0,uShadowBox1,uShadowBox2,uShadowBox3,uShadowCuts,uShadowRad,uShadowP,uShadowQ,uShadowBake,uShadowRV,uShadowColor,uShadowBakeMode,uShadowFloor,uShadowWorld,uShadowAtlas,uLocalShadow;
+    uSHaV,uSHbV,uSHcV,uSHOnV,uEyeWorldV,uShadowLightV,uShadowNV,uShadowCV,uShadowOn,uShadowLight,uShadowTex,uShadowM0,uShadowM1,uShadowM2,uShadowM3,uShadowBox0,uShadowBox1,uShadowBox2,uShadowBox3,uShadowCuts,uShadowRad,uShadowP,uShadowQ,uShadowBake,uShadowRV,uShadowColor,uShadowBakeMode,uShadowFloor,uShadowWorld,uShadowAtlas,uLocalShadow,uLocalOptions;
 static GLint uFogColor,uFogStart,uFogEnd,uFogMode,uFogDens;
 // los atributos, en lugares fijos (los mismos en todos los programas, ver linkear)
 static const GLint aLpos=0, aLnrm=1, aLuv=2, aLcol=3, aLuv1=4;
@@ -748,69 +749,32 @@ static const char* FS =
 "vec3 ShadowF(float s,float floor){ return mix(vec3(1.0),floor+(1.0-floor)*uShadowColor.rgb,uShadowQ.x*(1.0-s)); }\n"
 "#ifdef W3D_LIGHT_PIXEL\n"
 "uniform W3D_HIGHP mat4 uShadowWorld; uniform W3D_HIGHP vec4 uShadowAtlas;\n"
-"uniform W3D_HIGHP vec4 uLocalShadow[W3D_NLIGHTS];\n"
-// Local tiles store separate depths for static and animated casters.
-"float LocalCompare(W3D_HIGHP vec2 uv,W3D_HIGHP float z){\n"
-"  W3D_HIGHP vec4 d=texture2D(uShadowTex,uv);\n"
-"  return step(z,min(dot(d.rg,vec2(1.0,1.0/255.0)),dot(d.ba,vec2(1.0,1.0/255.0)))); }\n"
-// A cubic filter smooths subpixel steps where a close-up magnifies the
-// dedicated high-resolution face, while keeping the contact shadow local.
-"vec4 ShadowCubic(float f){\n"
-"  float inv=1.0-f; float f2=f*f, inv2=inv*inv;\n"
-"  return vec4(inv2*inv,4.0-6.0*f2+3.0*f2*f,4.0-6.0*inv2+3.0*inv2*inv,f2*f)/6.0; }\n"
-"float LocalClosePCF(W3D_HIGHP vec2 p,W3D_HIGHP float z,W3D_HIGHP vec2 lo,W3D_HIGHP vec2 hi){\n"
-"  W3D_HIGHP vec2 t=p*uShadowP.xy-0.5; W3D_HIGHP vec2 texel=1.0/uShadowP.xy;\n"
-"  W3D_HIGHP vec2 base=(floor(t)-0.5)*texel;\n"
-"  vec4 wx=ShadowCubic(fract(t.x)), wy=ShadowCubic(fract(t.y));\n"
-"  float s=0.0;\n"
-"  for(int y=0;y<4;y++) for(int x=0;x<4;x++){\n"
-"    W3D_HIGHP vec2 uv=base+vec2(float(x),float(y))*texel;\n"
-"    s+=LocalCompare(clamp(uv,lo,hi),z)*wx[x]*wy[y];\n"
-"  }\n"
-"  return s; }\n"
-"float ShadowLocalLight(W3D_HIGHP vec3 delta,W3D_HIGHP vec4 data,W3D_HIGHP float dz){\n"
-"  if(dz<uShadowQ.z || dz>=uShadowP.w) return 1.0;\n"
-"  W3D_HIGHP vec3 d=mat3(uShadowWorld)*delta; W3D_HIGHP vec3 a=abs(d);\n"
-"  W3D_HIGHP vec3 q; float face;\n"
-"  if(a.x>=a.y && a.x>=a.z){ face=d.x>0.0?0.0:1.0; q=vec3(d.x>0.0?-d.z:d.z,d.y,a.x); }\n"
-"  else if(a.y>=a.z){ face=d.y>0.0?2.0:3.0; q=vec3(d.x,d.y>0.0?-d.z:d.z,a.y); }\n"
-"  else { face=d.z>0.0?4.0:5.0; q=vec3(d.z>0.0?d.x:-d.x,d.y,a.z); }\n"
-"  if(q.z<=data.y || q.z>=data.z) return 1.0;\n"
-"  W3D_HIGHP vec2 grid=uShadowAtlas.xy;\n"
-"  W3D_HIGHP float tile=data.x-1.0+face;\n"
-"  W3D_HIGHP vec2 cell; W3D_HIGHP float cells=1.0;\n"
-"  if(uShadowAtlas.w>0.0){\n"
-"    if(tile==uShadowAtlas.w-1.0){ cell=vec2(0.0); cells=4.0; }\n"
-"    else {\n"
-"      W3D_HIGHP float side=grid.x-4.0;\n"
-"      if(tile<4.0*side) cell=vec2(mod(tile,side)+4.0,floor(tile/side));\n"
-"      else { tile+=16.0; cell=vec2(mod(tile,grid.x),floor(tile/grid.x)); }\n"
-"    }\n"
-"  } else cell=vec2(mod(tile,grid.x),floor(tile/grid.x));\n"
-"  W3D_HIGHP vec2 uv=(cell+cells*(0.5+0.5*q.xy/q.z))/grid;\n"
-"  W3D_HIGHP vec2 texel=1.0/uShadowP.xy;\n"
-"  W3D_HIGHP vec2 lo=cell/grid+0.5*texel, hi=(cell+cells)/grid-0.5*texel;\n"
-"  W3D_HIGHP float depth=max(data.y,q.z-max(0.001,2.0*q.z*texel.x*grid.x/cells)*data.w);\n"
-"  W3D_HIGHP float z=data.z*(1.0-data.y/depth)/(data.z-data.y)-0.00002;\n"
-"  float s;\n"
-"  if(uShadowQ.w<0.5) s=LocalCompare(clamp(uv,lo,hi),z);\n"
-"  else if(cells>1.0) s=LocalClosePCF(uv,z,lo,hi);\n"
-"  else {\n"
-"    W3D_HIGHP vec2 t=uv*uShadowP.xy-0.5; vec2 f=fract(t); W3D_HIGHP vec2 b=(floor(t)+0.5)*texel;\n"
-"    float s0=LocalCompare(clamp(b,lo,hi),z), s1=LocalCompare(clamp(b+vec2(texel.x,0.0),lo,hi),z);\n"
-"    float s2=LocalCompare(clamp(b+vec2(0.0,texel.y),lo,hi),z), s3=LocalCompare(clamp(b+texel,lo,hi),z);\n"
-"    s=mix(mix(s0,s1,f.x),mix(s2,s3,f.x),f.y);\n"
-"  }\n"
-"  return mix(s,1.0,clamp((dz-uShadowP.z)/max(uShadowP.w-uShadowP.z,1e-4),0.0,1.0)); }\n"
+"uniform W3D_HIGHP vec4 uLocalShadow[W3D_NLIGHTS], uLocalOptions[W3D_NLIGHTS];\n"
+"#define LS_HP W3D_HIGHP\n"
+"#define LS_TEXTURE uShadowTex\n"
+"#define LS_GRID uShadowAtlas\n"
+"#define LS_RANGE uShadowP\n"
+"#define LS_OPTIONS uShadowQ\n"
+"#define LS_WORLD uShadowWorld\n"
+W3D_POINT_SHADOW_FUNCTIONS
 "#endif\n"
 // LA SOMBRA DE LO QUE SE MUEVE SOBRE LA LUZ HORNEADA: L es la luz de la textura horneada
 // en el texel y 'a' su MASCARA DEL SOL (el alfa: que fraccion de L es la directa del sol). La sombra le saca solo esa
 // parte (tenida por el color, por la intensidad): queda la luz del ambiente y de los rebotes, la misma que hay en la
 // sombra horneada, y donde las dos se tocan no hay costura ni se oscurece dos veces. Sin mascara (un horneado de antes)
 // baja hasta el PISO -el ambiente- sin pasarse: lo que ya estaba mas oscuro (la sombra horneada) no se toca
+"#ifdef W3D_LIGHT_PIXEL\n"
+"vec3 BakedLocalLight(vec3 baked, float sunPart, bool combined);\n"
+"#endif\n"
 "vec3 ShadowBakeL(vec3 L,float a){ float q=uShadowQ.x*(1.0-Shadow());\n"
-"  if(uShadowFloor.a>0.5) return L*(vec3(1.0)-a*q*(vec3(1.0)-uShadowColor.rgb));\n"
-"  return min(L,mix(L,uShadowFloor.rgb,q)); }\n"
+"#ifdef W3D_LIGHT_PIXEL\n"
+"  vec3 local=BakedLocalLight(L,uShadowFloor.a>0.5 ? a : 0.0,false);\n"
+"#else\n"
+"  vec3 local=vec3(0.0);\n"
+"#endif\n"
+"  if(uShadowFloor.a>1.5) return L+local;\n"
+"  if(uShadowFloor.a>0.5) return local+L*(vec3(1.0)-a*q*(vec3(1.0)-uShadowColor.rgb));\n"
+"  return local+min(L,mix(L,uShadowFloor.rgb,q)); }\n"
 "#endif\n"
 "varying vec3 vP; varying vec2 vT; varying vec2 vT1; varying vec4 vC; varying float vFogZ;\n"
 "#ifdef W3D_LEGACY_LIGHTING\n"
@@ -926,6 +890,59 @@ W3D_FINITE_LIGHT_GLSL
 "#else\n"
 "#define AREA_VARS\n#define AREA_LIGHT(i)\n#define AREA_DK\n#define AREA_DIF(i)\n#define AREA_EXPO expo\n"
 "#endif\n"
+// With a full lightmap the base is already lit. Apply only the change in local light.
+"#if defined(W3D_LIGHT_PIXEL) && defined(W3D_SHADOW)\n"
+"vec3 BakedLocalLight(vec3 baked,float sunPart,bool combined){\n"
+"  vec3 total=vec3(0.0), blocked=vec3(0.0);\n"
+"  bool measured=!combined && uShadowFloor.a>1.5; const vec3 lum=vec3(0.299,0.587,0.114);\n"
+"  float direct=0.0, count=0.0; vec4 increase=vec4(0.0), decrease=vec4(0.0);\n"
+"  vec3 availableUp=vec3(0.0), availableDown=vec3(0.0);\n"
+"  W3D_HIGHP vec3 N=normalize(vNe);\n"
+"  for(int i=0;i<W3D_NLIGHTS;++i) W3D_LIGHT_ACTIVE(i){\n"
+"    if(uLocalShadow[i].x<=0.0 || uLocalOptions[i].w<0.5 || uLPos[i].w==0.0 || uLCone[i].w < -1.5) continue;\n"
+"    W3D_HIGHP vec3 delta=uLPos[i].xyz/uLPos[i].w-vPe; W3D_HIGHP float dist=length(delta);\n"
+"    vec3 L=delta/max(dist,1e-6); float ndl=LightDiffuseCosine(dot(N,L),LightHalfAngle(uLCone[i],1.0,dist));\n"
+"    float att=1.0/max(dot(vec3(1.0,dist,dist*dist),uLAtt[i].xyz),1.0);\n"
+"    if(uLCone[i].w>-0.5){float cone=dot(-L,normalize(uLCone[i].xyz)); att*=cone>=uLCone[i].w ? pow(max(cone,0.0),uLAtt[i].w) : 0.0;}\n"
+"    if(uLDif[i].a>0.0){float d=min(dist/uLDif[i].a,1.0); float f=1.0-d*d*d*d; att*=f*f;}\n"
+"    count+=1.0; vec3 energy=uLDif[i].rgb*(ndl*att); if(max(max(energy.r,energy.g),energy.b)<=0.0) continue;\n"
+// Static atlas coverage and the bake can have different footprints. Alpha measures
+// actual local direct irradiance, so their difference belongs to the static edge,
+// never to indirect lighting. Allocate it only to shadowable lamp energy.
+"    vec4 opt=uLocalOptions[i]; opt.z=0.0;\n"
+"    vec3 layers=pointShadowLayers(-delta,uLocalShadow[i],opt,-vPe.z,N,ndl); float both=layers.x;\n"
+"    float fixedVis=layers.z; opt.z=2.0;\n"
+"    if(!measured && both<1.0) fixedVis=pointShadowVisibility(-delta,uLocalShadow[i],opt,-vPe.z,N,ndl);\n"
+"    float loss=max(0.0,fixedVis-both);\n"
+"    total+=energy; blocked+=energy*(vec3(1.0)-ShadowF(1.0-loss,0.0));\n"
+"    if(measured){\n"
+"      float strength=opt.y*(1.0-smoothstep(uShadowP.z,uShadowP.w,-vPe.z));\n"
+"      vec3 fixedEnergy=energy*ShadowF(fixedVis,0.0); direct+=dot(fixedEnergy,lum);\n"
+"      if(strength>0.0001){\n"
+"        float f=clamp(1.0-(1.0-fixedVis)/strength,0.0,1.0);\n"
+"        float covered=0.0;\n"
+"        if(both<1.0){\n"
+"          if(f>0.01) covered=clamp(loss/(strength*f),0.0,1.0);\n"
+"          else covered=clamp((1.0-layers.y)/strength,0.0,1.0);\n"
+"        }\n"
+"        float edge=0.0001+f*(1.0-f);\n"
+"        vec3 hi=max(energy-fixedEnergy,vec3(0.0));\n"
+"        vec3 lo=max(fixedEnergy-energy*ShadowF(1.0-strength,0.0),vec3(0.0));\n"
+"        availableUp+=hi*covered; availableDown+=lo*covered;\n"
+"        increase+=edge*vec4(hi*covered,dot(hi,lum)); decrease+=edge*vec4(lo*covered,dot(lo,lum));\n"
+"      }\n"
+"    }\n"
+"  }\n"
+"  vec3 budget=measured ? baked : baked*(1.0-sunPart);\n"
+"  if(measured && abs(count+1.0-uShadowFloor.a)<0.5){\n"
+"    float error=2.0*sunPart-direct; if(error<0.0) error*=1.0-smoothstep(0.98,1.0,sunPart); vec4 share=error>0.0 ? increase : decrease;\n"
+"    blocked+=sign(error)*min(error>0.0 ? availableUp : availableDown,abs(error)*share.rgb/max(share.a,0.0001));\n"
+"    blocked=clamp(blocked,vec3(0.0),total);\n"
+"  }\n"
+"  if(combined) return -min(total,budget)*blocked/max(total,vec3(1e-6));\n"
+"  return -min(blocked,budget);\n"
+"}\n"
+"#endif\n"
 "void main(){\n"
 "#ifdef W3D_CLIP\n"
 "  vec4 Pe = vec4(vP,1.0);\n"   // recorte por planos (desenrollado: GLSL ES 1.00 no indexa uniforms por variable)
@@ -1029,7 +1046,7 @@ W3D_FINITE_LIGHT_GLSL
 "    vec3 shadow=(uShadowOn>0.5)?ShadowF(Shadow(),0.0):vec3(1.0);\n"
 "#define SHADOW_LIGHT(i) if(i==uShadowLight) tint*=shadow; "
 "  else if(uShadowOn>0.5 && uLocalShadow[i].x>0.0 && uLPos[i].w!=0.0 && at>0.0) "
-"    tint*=ShadowF(ShadowLocalLight(eye-uLPos[i].xyz/uLPos[i].w,uLocalShadow[i],-vShadowP.z),0.0);\n"
+"    tint*=ShadowF(pointShadowVisibility(eye-uLPos[i].xyz/uLPos[i].w,uLocalShadow[i],uLocalOptions[i],-vShadowP.z,N,ndl),0.0);\n"
 "#else\n"
 "#define SHADOW_LIGHT(i)\n"
 "#endif\n"
@@ -1255,7 +1272,11 @@ W3D_FINITE_LIGHT_GLSL
 "#endif\n"
 "#ifdef W3D_SHADOW\n"   // (sobre la luz HORNEADA: esta pasada ES la textura horneada -3 / 4- o no se sabe donde esta -1: se
 "  if(uShadowBakeMode>2.5){ float k=(uShadowBakeMode>3.5)?2.0:1.0; col.rgb=ShadowBakeL(col.rgb*k,col.a)/k; col.a=1.0; }\n"
-"  else if(uShadowBakeMode>0.5 && uShadowBakeMode<1.5) col.rgb*=ShadowF(Shadow(),0.25);\n"   //  oscurece el color hasta un 75%)
+"  else if(uShadowBakeMode>0.5 && uShadowBakeMode<1.5){ col.rgb*=ShadowF(Shadow(),0.25);\n"
+"#ifdef W3D_LIGHT_PIXEL\n"
+"    col.rgb*=vec3(1.0)+BakedLocalLight(vec3(1.0),0.0,true);\n"
+"#endif\n"
+"  }\n"   //  oscurece el color hasta un 75%)
 "#endif\n"
 "#ifdef W3D_FOG\n"
 "#ifdef W3D_FOG_MODE\n"
@@ -1375,7 +1396,7 @@ static const int kLightsByDraw = 4;
     X(uSHaV) X(uSHbV) X(uSHcV) X(uSHOnV) X(uEyeWorldV) \
     X(uShadowLightV) X(uShadowNV) X(uShadowCV) X(uShadowOn) X(uShadowLight) X(uShadowTex) X(uShadowM0) X(uShadowM1) X(uShadowM2) X(uShadowM3) \
     X(uShadowBox0) X(uShadowBox1) X(uShadowBox2) X(uShadowBox3) X(uShadowCuts) X(uShadowRad) X(uShadowP) X(uShadowQ) X(uShadowBake) X(uShadowRV) X(uShadowColor) \
-    X(uShadowBakeMode) X(uShadowFloor) X(uShadowWorld) X(uShadowAtlas) X(uLocalShadow)
+    X(uShadowBakeMode) X(uShadowFloor) X(uShadowWorld) X(uShadowAtlas) X(uLocalShadow) X(uLocalOptions)
 // lo ultimo que se subio a un uniform (n = 0: nada todavia). Una llamada a GL que no cambia nada no se hace: en la
 // VideoCore IV de Android 2.3 cada una es un mensaje al chip, y un draw subia ~40 uniforms
 struct UCache { unsigned char b[64]; int n; };
@@ -1411,7 +1432,7 @@ static int progShadow[2][2][LightsMax + 1][2][2];
 static bool shadowActive = false;     // hay sombras en este pase (ShadowReceptors)
 static int  shadowMode = 0;           // el material que se dibuja las recibe (ShadowReceive: 1 luz de tiempo real, 2 horneada;
                                    // 3 su luz horneada en la unidad 1, 4 / 5 esta pasada es la horneada Multiply / 2x)
-static bool shadowMasc = false;       // (2..5) la textura horneada trae la mascara del sol en el alfa
+static int shadowMasc = 0; // 1: solar fraction, 2+: measured local lighting and lamp count
 // los vertices de cada draw como arreglos del cliente (el driver los copia en el draw) y no subidos a un VBO: en la
 // misma GPU (la VideoCore IV de Android 2.3) un glBufferData por draw al mismo VBO a veces deja a un draw con los datos
 // del siguiente (los rotulos "X" "Y" "Z" de Properties salian "X" "Z" "Z"), y ademas cuesta mas
@@ -1616,10 +1637,11 @@ static int WindowHeight(){
 }
 #endif
 #if defined(W3D_ES2_NATIVE)
-static const char* ColorOf(const unsigned char* p){
+enum CopyProbeColor { ProbeOther, ProbeRed, ProbeBlue, ProbeGreen, ProbeYellow };
+static CopyProbeColor ColorOf(const unsigned char* p){
     const bool r = p[0] > 128, g = p[1] > 128, b = p[2] > 128;
-    return (r && !g && !b) ? "red" : (!r && !g && b) ? "blue" : (!r && g && !b) ? "green" : (r && g && !b) ? "yellow"
-                                                                                                        : "other";
+    return (r && !g && !b) ? ProbeRed : (!r && !g && b) ? ProbeBlue :
+           (!r && g && !b) ? ProbeGreen : (r && g && !b) ? ProbeYellow : ProbeOther;
 }
 static void TestScreenCopy(){
     GLint box[4], vp[4]; W3D_GLC(glGetIntegerv(GL_SCISSOR_BOX,box)); W3D_GLC(glGetIntegerv(GL_VIEWPORT,vp));
@@ -1654,12 +1676,13 @@ static void TestScreenCopy(){
     W3D_GLC(glClearColor(background[0],background[1],background[2],background[3]));
     for(int i=0;i<8 && glGetError()!=GL_NO_ERROR;i++){}
     if(!fbo){ w3dLogf("[w3dGLES2] la copia de la pantalla: sin FBO para probarla (se supone bien)"); return; }
-    const char* c0 = ColorOf(copy); const char* c1 = ColorOf(copy + 4);
-    copyFromUp = strcmp(c0,"amarillo")==0;
-    givenCopyTurn = copyFromUp || strcmp(c0,"blue")==0;
-    w3dLogf("[w3dGLES2] la copia de la pantalla: fila 0 %s, fila 1 %s (%s); la lectura de abajo: %s", c0, c1,
+    const CopyProbeColor first = ColorOf(copy);
+    copyFromUp = first == ProbeYellow;
+    givenCopyTurn = copyFromUp || first == ProbeBlue;
+    static const char* const names[] = {"other", "red", "blue", "green", "yellow"};
+    w3dLogf("[w3dGLES2] la copia de la pantalla: fila 0 %s, fila 1 %s (%s); la lectura de abajo: %s", names[first], names[ColorOf(copy + 4)],
             copyFromUp ? "CUENTA LAS FILAS DESDE ARRIBA: se le pide la espejada y las UV se dan vuelta" :
-            givenCopyTurn ? "DADA VUELTA: las UV de las capturas se dan vuelta" : "good", ColorOf(reading));
+            givenCopyTurn ? "DADA VUELTA: las UV de las capturas se dan vuelta" : "good", names[ColorOf(reading)]);
 }
 #endif
 bool CopyScreenFlipped(){ return givenCopyTurn; }
@@ -1680,6 +1703,10 @@ static void buildProgram(){
     memset(progFast, 0, sizeof(progFast));
     memset(progPixel, 0, sizeof(progPixel));
     memset(progShadow, 0, sizeof(progShadow));
+#ifdef W3D_ANDROID_OLD
+    extern void ForgetCavityTargets();
+    ForgetCavityTargets();
+#endif
     ShadowsForgetGL();   // (el mapa de sombras del contexto anterior ya no existe)
     ForgetProgramsEsp(); ForgetProgramsPost(); ForgetWrittenPrograms();
     { const char* r = getenv("W3D_TEST_FILL"); noFill = r && r[0] == '1'; }
@@ -2084,8 +2111,7 @@ static void ShadowMapDelete(){
     if(shadowTex){ texParamGL.erase(shadowTex); W3D_GLC(glDeleteTextures(1, &shadowTex)); shadowTex = 0; }
     shadowW = shadowH = 0; shadowTexInUnit = 0;
 }
-bool ShadowsSupported(){
-    if(byDraw) return false;   // (un programa por draw: las GPU chicas, sin sombras)
+static bool ShadowAtlasSupported(){
 #if defined(W3D_VKGL)
     return true;
 #else
@@ -2097,8 +2123,9 @@ bool ShadowsSupported(){
     return units >= 7;
 #endif
 }
+bool ShadowsSupported(){ return !byDraw && ShadowAtlasSupported(); }
 int ShadowMapBegin(int w, int h){
-    if(!ready || w <= 0 || h <= 0 || !ShadowsSupported()) return 0;
+    if(!ready || w <= 0 || h <= 0 || !ShadowAtlasSupported()) return 0;
     if(shadowMaxSide == 0){
         GLint textureLimit = 0, depthLimit = 0;
         W3D_GLC(glGetIntegerv(GL_MAX_TEXTURE_SIZE, &textureLimit));
@@ -2173,6 +2200,7 @@ void ShadowMapBox(int x, int y, int w, int h, bool clear){
 void ShadowMapFinish(){
     if(passEsp != 5) return;
     BatchEmpty();
+    W3dPSXAtlasTexture()=shadowTex;
     passEsp = 0;
     W3D_GLC(glBindFramebuffer(GL_FRAMEBUFFER, capActive ? capFbo : 0));
     Viewport((int)shadowVpPrev[0], (int)shadowVpPrev[1], (int)shadowVpPrev[2], (int)shadowVpPrev[3]);
@@ -2237,7 +2265,7 @@ void ShadowReceptors(const float* d){
     if(!d || !shadowTex){ shadowActive = false; return; }
     memcpy(shadowD, d, sizeof(shadowD)); shadowActive = true;
 }
-void ShadowReceive(int mode){ shadowMode = mode & 7; shadowMasc = (mode & 8) != 0; }
+void ShadowReceive(int mode){ shadowMode = mode & 7; shadowMasc = mode >> 3; }
 static void UploadShadows(){
     int idx = -1;   // (la luz que da sombra, en el lugar que le toco entre las prendidas: ver UploadLights)
     { const int slot = (int)shadowD[100];
@@ -2246,25 +2274,30 @@ static void UploadShadows(){
     //  sombra lo que se mueve, la profundidad de BA)
     const bool rtLight = shadowMode == 1 || shadowMode == 6;
     U_1I(uShadowLightV, idx); U_1I(uShadowLight, idx); U_1F(uShadowOn, shadowActive && rtLight ? 1.0f : 0.0f);
-    U_1F(uShadowBake, shadowActive && shadowMode >= 2 ? 1.0f : 0.0f);
+    const int sunSlot=(int)shadowD[100];
+    const bool realtimeSun=shadowMode==6 && sunSlot>=0 && sunSlot<LightsMax &&
+                           shadowD[ShadowLocalOptions+4*sunSlot+3]==0.f;
+    U_1F(uShadowBake, shadowActive && shadowMode >= 2 && !realtimeSun ? 1.0f : 0.0f);
     U_1F(uShadowBakeMode, shadowActive && shadowMode >= 2 && shadowMode <= 5 ? (float)(shadowMode - 1) : 0.0f);
     {   // el PISO sin mascara: el ambiente de este objeto mas el color de la sombra (hasta 1)
         GLfloat pz[4];
         for (int k = 0; k < 3; k++) { const float v = ambGlobal[k] + shadowD[101 + k]; pz[k] = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
-        pz[3] = shadowMasc ? 1.0f : 0.0f;
+        pz[3] = (float)shadowMasc;
         U_4F(uShadowFloor, pz);
     }
     U_4F(uShadowNV, &shadowD[88]); U_4F(uShadowCV, &shadowD[80]);
     U_1F(uShadowRV, 0.0f);   // (antes: el desenfoque lejano corria mas la normal lejos; la penumbra de contacto no lo necesita)
     { const GLfloat c[4] = { shadowD[101], shadowD[102], shadowD[103], 1.0f }; U_4F(uShadowColor, c); }   // el color de la sombra
     if(uLocalShadow >= 0){
-        float local[LightsMax * 4] = {};
+        float local[LightsMax * 4] = {}, options[LightsMax * 4] = {};
         int active = 0;
         for(int slot = 0; slot < LightsMax; ++slot){
             if(!lights[slot].on) continue;
+            memcpy(options + active * 4, shadowD + ShadowLocalOptions + slot * 4, 4 * sizeof(float));
             memcpy(local + active * 4, shadowD + ShadowLocal + slot * 4, 4 * sizeof(float));
             ++active;
         }
+        if(active && uLocalOptions>=0) W3D_GLC(glUniform4fv(uLocalOptions,active,options));
         if(active) W3D_GLC(glUniform4fv(uLocalShadow, active, local));
         U_M4(uShadowWorld, &shadowD[ShadowWorld]);
         U_4F(uShadowAtlas, &shadowD[ShadowAtlas]);
@@ -2293,25 +2326,8 @@ static GLenum CopyTypeScreen(){
     }
     return type;
 }
-void SceneCopy(bool on){
-    escVp[2] = 0.0f; escZ = false;
-    if(!on) return;
-    const int x = (int)vpCurrent[0], y = (int)vpCurrent[1], w = (int)vpCurrent[2], h = (int)vpCurrent[3];
-    if(w <= 0 || h <= 0) return;
-    W3D_GLC(glActiveTexture(GL_TEXTURE4));
-    if(!texScene){ W3D_GLC(glGenTextures(1, &texScene)); texEscW = texEscH = 0; }
-    W3D_GLC(glBindTexture(GL_TEXTURE_2D, texScene));
-    if(w != texEscW || h != texEscH){
-        W3D_GLC(glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, CopyTypeScreen(), 0));
-        W3D_GLC(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR));
-        W3D_GLC(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR));
-        W3D_GLC(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE));
-        W3D_GLC(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE));
-        texEscW = w; texEscH = h;
-    }
-    // (la fila que entiende el driver: el del Galaxy Ace cuenta desde ARRIBA y la deja dada vuelta. Sin esto el vidrio
-    //  mostraba otra parte de la pantalla: la interfaz de abajo. Dada vuelta, el alto va negativo y el shader da vuelta la V)
-    W3D_GLC(glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, x, CopyScreenRow(y, h), w, h));
+static bool CopySceneDepth(int x, int y, int w, int h){
+    escZ = false;
 #if defined(W3D_VKGL)
     // (Vulkan: la profundidad de la pantalla se copia tal cual, con la fila de arriba primero: el shader la lee dada vuelta)
     if(escZState >= 0){
@@ -2357,6 +2373,28 @@ void SceneCopy(bool on){
     }
 #endif
     W3D_GLC(glActiveTexture(GL_TEXTURE0)); W3D_GLC(glBindTexture(GL_TEXTURE_2D, boundTex));
+    return escZ;
+}
+void SceneCopy(bool on){
+    escVp[2] = 0.0f; escZ = false;
+    if(!on) return;
+    const int x = (int)vpCurrent[0], y = (int)vpCurrent[1], w = (int)vpCurrent[2], h = (int)vpCurrent[3];
+    if(w <= 0 || h <= 0) return;
+    W3D_GLC(glActiveTexture(GL_TEXTURE4));
+    if(!texScene){ W3D_GLC(glGenTextures(1, &texScene)); texEscW = texEscH = 0; }
+    W3D_GLC(glBindTexture(GL_TEXTURE_2D, texScene));
+    if(w != texEscW || h != texEscH){
+        W3D_GLC(glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, CopyTypeScreen(), 0));
+        W3D_GLC(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR));
+        W3D_GLC(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR));
+        W3D_GLC(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE));
+        W3D_GLC(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE));
+        texEscW = w; texEscH = h;
+    }
+    // (la fila que entiende el driver: el del Galaxy Ace cuenta desde ARRIBA y la deja dada vuelta. Sin esto el vidrio
+    //  mostraba otra parte de la pantalla: la interfaz de abajo. Dada vuelta, el alto va negativo y el shader da vuelta la V)
+    W3D_GLC(glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, x, CopyScreenRow(y, h), w, h));
+    CopySceneDepth(x, y, w, h);
     escVp[0] = (float)x; escVp[1] = (float)y; escVp[2] = (float)w; escVp[3] = givenCopyTurn ? -(float)h : (float)h;
 }
 // el entorno como CUBEMAP (ver w3dGraphics.h): las 6 caras en el orden de GL, sin piramide (lineal)
@@ -2595,9 +2633,10 @@ static bool HasHardSpot(int count) {
 static void PickProgramInteger(){
     const bool light = cap_light && !(cap_tex && texEnv==1);
     const bool receiveShadow = shadowActive && ((shadowMode == 1 && light) || shadowMode >= 2);
-    const bool localShadows = receiveShadow && (shadowMode == 1 || shadowMode == 6) && shadowD[ShadowAtlas + 2] > 0.0f;
+    const bool localShadows = receiveShadow && shadowD[ShadowAtlas + 2] > 0.0f;
     const bool fast = light && matPbr[1] == -2.0f && !localShadows;
-    const bool pix = (lightPixel || localShadows) && light && !fast;
+    const bool bakedLocals = localShadows && shadowMode >= 2 && shadowMode <= 5;
+    const bool pix = ((lightPixel || localShadows) && light && !fast) || bakedLocals;
     // Los shaders más costosos compilan solo las luces activas, sin el cálculo de área si ninguna lo necesita.
     int count = 0;
     bool area = false;
@@ -2796,6 +2835,11 @@ static const char* VS_ESP =
 "varying vec3 vN; varying vec2 vT; varying vec4 vAct; varying vec4 vAnt; varying float vZ;\n"
 "void main(){\n"
 "  gl_Position=uMVP*vec4(aPos,1.0);\n"
+#ifdef W3D_ANDROID_OLD
+"#ifdef W3D_P_CAVITY_DATA\n"
+"    vN=uNMat*aNrm; vZ=-(uMV*vec4(aPos,1.0)).z;\n"
+"#endif\n"
+#endif
 "#if defined(W3D_P_NORMAL) || defined(W3D_P_SOLID)\n"
 "  vN=uNMat*aNrm; vT=aUV.xy;\n"
 "#endif\n"
@@ -2820,6 +2864,14 @@ static const char* FS_ESP =
 // 128 + d * 2 (render/MotionVectors.h), de 1 a 255
 "float Cod(float d){ return clamp(128.0+d*2.0,1.0,255.0)/255.0; }\n"
 "void main(){\n"
+#ifdef W3D_ANDROID_OLD
+"#ifdef W3D_P_CAVITY_DATA\n"
+"    vec3 n=normalize(vN);\n"
+"    if(n.z<0.0) n=-n;\n"
+"    W3D_HIGHP float q=min(254.0,255.0*log2(1.0+max(vZ,0.0))/uFar);\n"
+"    gl_FragColor=vec4(n.xy*0.5+0.5,floor(q)/255.0,fract(q)); return;\n"
+"#endif\n"
+#endif
 "#if defined(W3D_P_NORMAL)\n"
 "  vec3 N=normalize(vN); float a=1.0;\n"
 "  if(uUseTex==1) a=texture2D(uTex,vT).a;\n"   // (los transparentes: solo el alfa de su textura, como la CPU)
@@ -2838,34 +2890,47 @@ static const char* FS_ESP =
 "  vec3 c=uMyME.rgb+uMAmb.rgb*uAmbGlobal.rgb+uMAmb.rgb*uLAmb.rgb+uMDiff.rgb*uLDif.rgb*ndl;\n"
 "  if(ndl>0.0){ float nh=max(dot(N,normalize(L+vec3(0.0,0.0,1.0))),0.0); c+=uMSpec.rgb*uLSpec.rgb*((uShine>0.0)?pow(nh,uShine):1.0); }\n"
 "  gl_FragColor=vec4(clamp(c,0.0,1.0),uMDiff.a);\n"
+"#elif defined(W3D_P_DATA)\n"
+// Pack normalized eye depth one byte at a time; even mediump devices never multiply by 2^24.
+// Cavity depth must also survive a 565 framebuffer. Log eye depth keeps small creases resolvable near the lens.
+"  if(uSize.x<0.0){\n"
+"    W3D_HIGHP float hi=clamp(log2(1.0+max(vZ,0.0))/uFar,0.0,0.99998)*32.0;\n"
+"    W3D_HIGHP float mid=fract(hi)*64.0;\n"
+"    gl_FragColor=vec4(vec3(floor(hi),floor(mid),floor(fract(mid)*32.0))/vec3(31.0,63.0,31.0),1.0); return;\n"
+"  }\n"
+"  W3D_HIGHP float z=clamp(vZ/uFar,0.0,1.0);\n"
+"  W3D_HIGHP float hi=z*256.0; W3D_HIGHP float mid=fract(hi)*256.0;\n"
+"  gl_FragColor=z>=1.0 ? vec4(1.0) : vec4(floor(hi),floor(mid),floor(fract(mid)*256.0),255.0)/255.0;\n"
 "#else\n"
 "  W3D_HIGHP vec2 a=vAct.xy/vAct.w, b=vAnt.xy/max(vAnt.w,1e-6);\n"
 "  W3D_HIGHP vec2 d=(a-b)*0.5*uSize.xy; d.y=-d.y;\n"
 "  if(vAnt.w<=1e-6) d=vec2(0.0);\n"   // (el anterior detras de la camara: quieto, como la CPU)
-"#if defined(W3D_P_DATA)\n"
-// la PROFUNDIDAD (distancia de la camara / uFar) en 24 bits: R la parte alta, G la del medio, B la baja. Sin el alfa:
-// la pantalla y las copias de la pantalla pueden no tenerlo (el movimiento va en su propio pase, PassVectors)
-"  W3D_HIGHP float z=clamp(vZ/uFar,0.0,1.0)*16777215.0;\n"
-"  W3D_HIGHP float r=floor(z/65536.0); W3D_HIGHP float g=floor((z-r*65536.0)/256.0); W3D_HIGHP float b=z-r*65536.0-g*256.0;\n"
-"  gl_FragColor=vec4(r/255.0,g/255.0,b/255.0,1.0); d.x+=0.0;\n"
-"#else\n"
 "  gl_FragColor=vec4(Cod(d.x),Cod(d.y),1.0,1.0);\n"
-"#endif\n"
 "#endif\n"
 "}\n";
 struct ProgEsp { GLuint id; bool built; GLint uMVP, uMV, uNMat, uVPAnt, uVPAct, uSize, uFar, uUseTex, uTex, uTwoFaces,
                  uMDiff, uMAmb, uMSpec, uMyME, uShine, uAmbGlobal, uLPos, uLAmb, uLDif, uLSpec; };
-static ProgEsp progEsp[6];          // por modo (PassNormal .. PassData, 5 = el mapa de sombras)
+#ifdef W3D_ANDROID_OLD
+static const int legacyCavityData = 6;
+static const int lastSpecial = legacyCavityData;
+#else
+static const int lastSpecial = 5;
+#endif
+static ProgEsp progEsp[lastSpecial+1];          // por modo (PassNormal .. PassData, 5 = el mapa de sombras)
 // (passEsp: el pase prendido, 0 = ninguno; declarado arriba con las sombras, que prenden el 5)
 static float passP[35];             // sus parametros (VP del anterior, tamanio de la imagen, el lejos, VP de ahora)
 static const float* prevPtr = 0;
 static ProgEsp* ProgOfPass(int mode){
-    if(mode < 1 || mode > 5) return 0;
+    if(mode < 1 || mode > lastSpecial) return 0;
     ProgEsp& p = progEsp[mode];
     if(p.built) return p.id ? &p : 0;
     p.built = true;
     static const char* kDef[] = { "", "#define W3D_P_NORMAL\n", "#define W3D_P_SOLID\n", "#define W3D_P_VEC\n", "#define W3D_P_DATA\n",
-                                   "#define W3D_P_SHADOW\n" };
+                                   "#define W3D_P_SHADOW\n"
+#ifdef W3D_ANDROID_OLD
+                                  , "#define W3D_P_CAVITY_DATA\n"
+#endif
+    };
     GLuint vs = compile(GL_VERTEX_SHADER, kDef[mode], VS_ESP), fs = compile(GL_FRAGMENT_SHADER, kDef[mode], FS_ESP);
     GLuint id = W3D_GLC(glCreateProgram()); W3D_GLC(glAttachShader(id, vs)); W3D_GLC(glAttachShader(id, fs));
     W3D_GLC(glBindAttribLocation(id, aLpos, "aPos")); W3D_GLC(glBindAttribLocation(id, aLnrm, "aNrm"));
@@ -2884,11 +2949,16 @@ static ProgEsp* ProgOfPass(int mode){
 #undef W3D_UE
     return &p;
 }
-static void ForgetProgramsEsp(){ for(int i=0;i<6;i++){ progEsp[i].id = 0; progEsp[i].built = false; } }
+static void ForgetProgramsEsp(){ for(int i=0;i<=lastSpecial;i++){ progEsp[i].id = 0; progEsp[i].built = false; } }
 // el draw en un pase especial: su programa, sus uniforms (pocos: se suben siempre) y solo los atributos que lee.
 // false = el pase no tiene programa en esta GPU (el draw sigue con el normal)
 static bool setupSpecial(int nV){
-    ProgEsp* p = ProgOfPass(passEsp);
+    int program = passEsp;
+    bool nrm = (passEsp == 1 || passEsp == 2);
+#ifdef W3D_ANDROID_OLD
+    if (passEsp == PassData && passP[16] == -2.f) { program = legacyCavityData; nrm = true; }
+#endif
+    ProgEsp* p = ProgOfPass(program);
     if(!p) return false;
     if(activeProg != p->id){ W3D_GLC(glUseProgram(p->id)); activeProg = p->id; AttrForget(); }
     Matrix4 mvp = curProj * curMV;
@@ -2915,7 +2985,6 @@ static bool setupSpecial(int nV){
     }
     static const float defNrm[4] = { 0, 0, 1, 0 }, defUV[4] = { 0, 0, 0, 1 };
     static const Arr off = { false, 3, GL_FLOAT, 0, 0 };
-    const bool nrm = (passEsp == 1 || passEsp == 2);
     bindAttr(aLpos, aPos, vboP, nV, defNrm, false);
     bindAttr(aLnrm, nrm ? aNrm : off, vboN, nV, defNrm, true);
     bindAttr(aLuv, tex ? aUV : off, vboT, nV, defUV, false);
@@ -2944,7 +3013,8 @@ void PrevPointer3f(const float* p){ prevPtr = p; }
 // ============================================================================
 static const char* VS_ESC_PRE =
 "uniform mat4 w3d_mvp; uniform mat4 w3d_mv; uniform mat3 w3d_nmat; uniform float w3d_time;\n"
-"attribute vec3 aPos; attribute vec3 aNrm; attribute vec4 aUV; attribute vec4 aCol;\n"
+"attribute vec4 w3d_position; attribute vec3 aNrm; attribute vec4 aUV; attribute vec4 aCol;\n"
+"#define aPos w3d_position.xyz\n"
 "varying vec2 w3d_uv; varying vec3 w3d_normal; varying vec3 w3d_viewPos; varying vec4 w3d_vertexColor;\n";
 static const char* VS_ESC_MAIN =
 "\nvoid main(){\n"
@@ -2953,7 +3023,7 @@ static const char* VS_ESC_MAIN =
 "  Vertex(p,n);\n"
 "#endif\n"
 "  w3d_uv=aUV.xy; w3d_normal=w3d_nmat*n; w3d_viewPos=(w3d_mv*vec4(p,1.0)).xyz; w3d_vertexColor=aCol;\n"
-"  gl_Position=w3d_mvp*vec4(p,1.0);\n"
+"  gl_Position=w3d_mvp*vec4(p,w3d_position.w);\n"
 "}\n";
 static const char* FS_ESC_PRE =
 "#ifdef GL_ES\n"
@@ -2987,10 +3057,14 @@ static const char* FS_ESC_PRE =
 "float w3d_FresnelF0(float f0){ return f0+(1.0-f0)*pow(1.0-max(dot(w3d_Normal(),w3d_ToCamera()),0.0),5.0); }\n"
 "float w3d_Fresnel(){ float r=(w3d_ior-1.0)/(w3d_ior+1.0); return w3d_FresnelF0(r*r); }\n";
 static const char* FS_ESC_MAIN = "\nvoid main(){ gl_FragColor=Fragment(); }\n";
+#include "../PSXAtlasUniforms.inl"
 struct WrittenProg {
+    PSXAtlasLocations atlas;
     std::string vs, fs; bool withVertex, screen;
     GLuint id; bool built, live;
     GLint uMVP, uMV, uNMat, uTime, uColor, uEmission, uMaterial, uTex, uHasTex, uPant, uView, uFrameRegion, uAAScale, uLightPos, uLightColor, uAmb, uAWorld;
+    GLint sceneLamps, sceneAmbient;
+    GLint psxEye, psxSurface, psxTransmission, psxLamps;
     GLint values[ShaderNumberInputs], textures[ShaderTextureInputs];
 };
 static std::vector<WrittenProg> written;   // (el id es el lugar + 1)
@@ -3017,8 +3091,9 @@ static bool BuildWritten(WrittenProg& p, std::string& log){
     GLuint vs = CompileWritten(GL_VERTEX_SHADER, defs, VS_ESC_PRE, p.vs, VS_ESC_MAIN, log);
     GLuint fs = CompileWritten(GL_FRAGMENT_SHADER, "", FS_ESC_PRE, p.fs, FS_ESC_MAIN, log);
     GLuint id = W3D_GLC(glCreateProgram()); W3D_GLC(glAttachShader(id, vs)); W3D_GLC(glAttachShader(id, fs));
-    W3D_GLC(glBindAttribLocation(id, aLpos, "aPos")); W3D_GLC(glBindAttribLocation(id, aLnrm, "aNrm"));
+    W3D_GLC(glBindAttribLocation(id, aLpos, "w3d_position")); W3D_GLC(glBindAttribLocation(id, aLnrm, "aNrm"));
     W3D_GLC(glBindAttribLocation(id, aLuv, "aUV")); W3D_GLC(glBindAttribLocation(id, aLcol, "aCol"));
+    W3D_GLC(glBindAttribLocation(id, aLuv1, "w3d_psxEye"));
     W3D_GLC(glLinkProgram(id)); W3D_GLC(glDeleteShader(vs)); W3D_GLC(glDeleteShader(fs));
     if(!Linked(id)){
         char l[2048]; l[0] = 0; W3D_GLC(glGetProgramInfoLog(id, sizeof(l), 0, l));
@@ -3034,6 +3109,10 @@ static bool BuildWritten(WrittenProg& p, std::string& log){
     W3D_UE(uFrameRegion, "w3d_frameRegion") W3D_UE(uAAScale, "w3d_aaScale")
     W3D_UE(uLightPos, "w3d_lightPos") W3D_UE(uLightColor, "w3d_lightColor") W3D_UE(uAmb, "w3d_ambient")
     W3D_UE(uAWorld, "w3d_viewToWorld")
+    W3D_UE(sceneLamps,"w3d_sceneLamps[0]") W3D_UE(sceneAmbient,"w3d_sceneAmbient")
+    W3D_UE(psxEye,"psxEyeFromClip") W3D_UE(psxSurface,"psxSurface")
+    if (p.psxSurface>=0) p.atlas.Locate(id);
+    W3D_UE(psxTransmission,"psxTransmission") W3D_UE(psxLamps,"psxLamps[0]")
 #undef W3D_UE
     char name[32];
     for(int i=0;i<ShaderNumberInputs;i++){
@@ -3153,6 +3232,33 @@ static bool setupWritten(int nV){
     const W3dScreenShaderFrame& frame = w3dPassProbe ? full : g_w3dScreenShaderFrame;
     if(p.uFrameRegion >= 0) W3D_GLC(glUniform4fv(p.uFrameRegion, 1, frame.region));
     if(p.uAAScale >= 0) W3D_GLC(glUniform1f(p.uAAScale, frame.samples));
+    if (p.sceneAmbient >= 0 && !writtenP.psxLighting) {
+        float ambient[4] = {ambGlobal[0],ambGlobal[1],ambGlobal[2],0};
+        float data[8][4][4] = {};
+        int count=0;
+        if (!cap_light) std::fill(ambient,ambient+3,1.f);
+        for (int i=0;cap_light && i<LightsMax && count<8;++i) {
+            const Light& l=lights[i];
+            if (!l.on) continue;
+            float (*d)[4]=data[count++];
+            memcpy(d[0],l.pos,4*sizeof(float));
+            for (int k=0;k<3;++k) {
+                ambient[k]+=l.amb[k]; d[1][k]=l.dif[k]; d[2][k]=l.att[k]; d[3][k]=l.dir[k];
+            }
+            d[1][3]=l.range; d[2][3]=l.expo; d[3][3]=l.cutCos;
+        }
+        ambient[3]=(float)count;
+        glUniform4fv(p.sceneAmbient,1,ambient);
+        if (count) glUniform4fv(p.sceneLamps,4*count,data[0][0]);
+    }
+    if (writtenP.psxLighting && p.psxSurface >= 0) {
+        const PSXPixelUniforms& u = *writtenP.psxLighting;
+        p.atlas.Upload(u);
+        W3D_GLC(glUniformMatrix4fv(p.psxEye,1,GL_FALSE,u.eyeFromClip));
+        W3D_GLC(glUniform4fv(p.psxSurface,1,u.surface));
+        W3D_GLC(glUniform4fv(p.psxTransmission,1,u.transmission));
+        if (u.surface[3]>0) W3D_GLC(glUniform4fv(p.psxLamps,6*(int)u.surface[3],u.lamps[0][0]));
+    }
     UploadWrittenInputs(p);
     {   // la luz 0 (la que ilumina los previews y la primera de la escena) y el ambiente
         const Light& L = lights[0];
@@ -3170,7 +3276,9 @@ static bool setupWritten(int nV){
     bindAttr(aLuv, aUV, vboT, nV, defUV, false);
     bindAttr(aLcol, aCol, vboC, nV, col, true);
     static const Arr off = { false, 3, GL_FLOAT, 0, 0 };
-    bindAttr(aLuv1, off, vboT1, nV, defUV, false);
+    const float* eyes=writtenP.psxLighting ? writtenP.psxLighting->eyePositions : NULL;
+    const Arr eye = { true, 3, GL_FLOAT, 0, eyes, 0 };
+    bindAttr(aLuv1, eyes ? eye : off, vboT1, nV, defUV, false);
     return true;
 }
 
@@ -3191,6 +3299,87 @@ static const char* FS_POST =
 "varying W3D_HIGHP vec2 vT;\n"
 "W3D_HIGHP float Prof(W3D_HIGHP vec2 t){ vec4 d=texture2D(uDat,t); return (d.r*255.0*65536.0+d.g*255.0*256.0+d.b*255.0)/16777215.0; }\n"
 "W3D_HIGHP vec2 Inside(W3D_HIGHP vec2 t){ return clamp(t,min(uUV.xy,uUV.zw)+0.5*uTexel.xy,max(uUV.xy,uUV.zw)-0.5*uTexel.xy); }\n"
+#ifdef W3D_ANDROID_OLD
+// A ridge turns neighboring normals apart, a valley turns them together. Extrapolate
+// the two tangent planes to their meeting point to fade the band and reject silhouettes.
+"#ifdef W3D_POST_CAVITY_LIGHT\n"
+"W3D_HIGHP float LogDepth(vec4 d) { return d.b+d.a/255.0; }\n"
+"float SampleBend(vec2 dir, float radius, vec3 centerN, W3D_HIGHP float centerZ, W3D_HIGHP float scale) {\n"
+"    vec4 data=texture2D(uDat,Inside(vT+dir*radius*uTexel.xy));\n"
+"    if(data.b>0.998) return 0.0;\n"
+"    vec2 n=data.rg*2.0-1.0;\n"
+"    float turn=dot(n-centerN.xy,dir);\n"
+"    if(abs(turn)<0.03) return 0.0;\n"
+"    float nz=sqrt(max(0.01,1.0-dot(n,n)));\n"
+"    float slopeA=dot(centerN.xy,dir)/centerN.z, slopeB=dot(n,dir)/nz;\n"
+"    float delta=slopeA-slopeB;\n"
+"    if(abs(delta)<0.04) return 0.0;\n"
+"    W3D_HIGHP float rise=(LogDepth(data)-centerZ)*scale/radius;\n"
+"    float crossAt=(rise-slopeB)/delta;\n"
+"    return turn*smoothstep(-0.32,-0.02,crossAt)*(1.0-smoothstep(0.0,1.05,crossAt));\n"
+"}\n"
+"float BendAt(vec3 n,W3D_HIGHP float z,W3D_HIGHP float scale,float r) {\n"
+"    return SampleBend(vec2(1,0),r,n,z,scale)+SampleBend(vec2(-1,0),r,n,z,scale)\n"
+"        + SampleBend(vec2(0,1),r,n,z,scale)+SampleBend(vec2(0,-1),r,n,z,scale);\n"
+"}\n"
+"#endif\n"
+#endif
+"#ifdef W3D_POST_CAVITY\n"
+"W3D_HIGHP float EyeDepth(W3D_HIGHP vec2 uv) {\n"
+"    uv = Inside(uv);\n"
+"    if (uP1.y == 0.0) {\n"
+"        W3D_HIGHP vec3 bits=floor(texture2D(uDat,uv).rgb*vec3(31.0,63.0,31.0)+0.5);\n"
+"        if(all(equal(bits,vec3(31.0,63.0,31.0)))) return -1.0;\n"
+"        return exp2(dot(bits,vec3(0.03125,0.00048828125,0.00001525879))*uP1.z)-1.0;\n"
+"    }\n"
+"    uv = (uv-uUV.xy)/(uUV.zw-uUV.xy);\n"
+"    if (uP1.y < 0.0) uv.y=1.0-uv.y;\n"
+"    W3D_HIGHP float d=texture2D(uDat,uv).r;\n"
+"    if (d >= 1.0) return -1.0;\n"
+"    d=2.0*d-1.0;\n"
+"    return uP1.x>0.0 ? uP1.w/(uP1.z+d) : (uP1.w-d)/uP1.z;\n"
+"}\n"
+"W3D_HIGHP float DepthDelta(W3D_HIGHP float sampleZ, W3D_HIGHP float z, W3D_HIGHP float pixel) {\n"
+"    return ((sampleZ-z)/pixel)*(uP1.x>0.0 ? z/sampleZ : 1.0);\n"
+"}\n"
+"W3D_HIGHP float Slope(W3D_HIGHP vec2 stepUV, W3D_HIGHP float z, W3D_HIGHP float pixel) {\n"
+"    W3D_HIGHP float a=EyeDepth(vT-stepUV), b=EyeDepth(vT+stepUV);\n"
+"    W3D_HIGHP float left=a>0.0 ? -DepthDelta(a,z,pixel) : 0.0;\n"
+"    W3D_HIGHP float right=b>0.0 ? DepthDelta(b,z,pixel) : 0.0;\n"
+"    if(a<=0.0) return right;\n"
+"    if(b<=0.0) return left;\n"
+"    return abs(left)<abs(right) ? left : right;\n"
+"}\n"
+"vec2 Horizon(W3D_HIGHP vec2 offset, W3D_HIGHP float radius, W3D_HIGHP float z,\n"
+"             W3D_HIGHP float pixel, W3D_HIGHP vec3 normal) {\n"
+"    offset=sign(offset)*floor(abs(offset)*radius+0.5);\n"
+"    W3D_HIGHP vec2 t=vT+offset*uTexel.xy;\n"
+"    if(any(lessThan(t,min(uUV.xy,uUV.zw))) || any(greaterThan(t,max(uUV.xy,uUV.zw)))) return vec2(0.0);\n"
+"    W3D_HIGHP float sampleZ=EyeDepth(t);\n"
+"    if(sampleZ<=0.0) return vec2(0.0);\n"
+"    W3D_HIGHP vec3 delta=vec3(offset,DepthDelta(sampleZ,z,pixel));\n"
+"    W3D_HIGHP float distanceToSample=length(delta);\n"
+"    W3D_HIGHP float influence=1.0-smoothstep(0.45,1.4,distanceToSample/radius);\n"
+"    W3D_HIGHP float horizon=dot(normal,delta)/max(distanceToSample,0.001);\n"
+// Reject projected silhouettes: extrapolate the sampled face back to the receiver. On two
+// faces meeting at a crease the two tangent-plane tests have the same sign.
+"    W3D_HIGHP vec2 onward=t+sign(offset)*uTexel.xy;\n"
+"    W3D_HIGHP float beyond=EyeDepth(onward);\n"
+"    if(beyond<=0.0 || abs(horizon)<0.025) return vec2(0.0);\n"
+"    W3D_HIGHP float slope=(DepthDelta(beyond,z,pixel)-delta.z)*max(abs(offset.x),abs(offset.y));\n"
+"    W3D_HIGHP float back=sign(horizon)*(delta.z-slope);\n"
+"    influence*=smoothstep(-2.0,-0.25,back);\n"
+"    return max(vec2(-horizon,horizon)-0.025,vec2(0.0))*influence;\n"
+"}\n"
+"vec2 CavityDisk(W3D_HIGHP float radius,W3D_HIGHP float z,W3D_HIGHP float pixel,W3D_HIGHP vec3 n) {\n"
+"    vec2 sum=vec2(0.0);\n"
+"#define CAVITY_SAMPLE(X,Y) sum+=Horizon(vec2(X,Y),radius,z,pixel,n);\n"
+"    CAVITY_SAMPLE(0.29,0.29) CAVITY_SAMPLE(-0.29,0.29) CAVITY_SAMPLE(0.29,-0.29) CAVITY_SAMPLE(-0.29,-0.29)\n"
+"    CAVITY_SAMPLE(0.80,0.0) CAVITY_SAMPLE(-0.80,0.0) CAVITY_SAMPLE(0.0,0.80) CAVITY_SAMPLE(0.0,-0.80)\n"
+"#undef CAVITY_SAMPLE\n"
+"    return sum*0.125;\n"
+"}\n"
+"#endif\n"
 "#if defined(W3D_POST_BLOOM_REDUCE)\n"
 // lo que BRILLA (uP0: umbral, rodilla, tope): recortado al tope, por encima del umbral con la rodilla suave (cuadratica)
 "vec3 Brightness(vec3 s){ s=min(s,vec3(uP0.z)); float br=max(s.r,max(s.g,s.b)); float k=uP0.y;"
@@ -3203,8 +3392,77 @@ static const char* FS_POST =
 "vec4 EdgeSample(W3D_HIGHP vec2 t){ return texture2D(uImg,Inside(t)); }\n"
 "#endif\n"
 "void main(){\n"
-"  vec4 c=texture2D(uImg,vT);\n"
-"#if defined(W3D_POST_GRAIN)\n"
+"  vec4 c;\n"
+"#ifndef W3D_POST_CAVITY\n"
+"  c=texture2D(uImg,vT);\n"
+"#endif\n"
+#ifdef W3D_ANDROID_OLD
+"#if defined(W3D_POST_CAVITY_LIGHT)\n"
+"vec4 data=texture2D(uDat,vT); W3D_HIGHP float code=LogDepth(data);\n"
+"    float bend=0.0;\n"
+"    if(data.b<0.998) {\n"
+"        vec2 xy=data.rg*2.0-1.0; vec3 n=vec3(xy,sqrt(max(0.01,1.0-dot(xy,xy))));\n"
+"        W3D_HIGHP float z1=exp2(code*uP1.z);\n"
+"        W3D_HIGHP float pixel=max(0.00001,abs(uP1.x)*(uP1.x>0.0 ? z1-1.0 : 1.0));\n"
+"        W3D_HIGHP float scale=z1*(0.69314718*uP1.z)/pixel;\n"
+"        if(uP0.z!=1.0) bend=BendAt(n,code,scale,clamp(0.16/pixel,2.0,28.0*abs(uP0.w)));\n"
+"        if(uP0.z!=0.0) {\n"
+"            float fine=BendAt(n,code,scale,3.0*abs(uP0.w));\n"
+"            bend=uP0.z==1.0 ? fine : 0.75*bend+0.25*fine;\n"
+"        }\n"
+"    }\n"
+"    gl_FragColor=vec4(clamp(0.14*bend*uP0.x,0.0,0.36),clamp(-0.27*bend*uP0.y,0.0,0.68),0.0,1.0);\n"
+"    return;\n"
+"#elif defined(W3D_POST_CAVITY_UPSAMPLE)\n"
+"    vec2 stepUV=0.6*uTexel.xy;\n"
+"    vec2 relief=0.25*(texture2D(uDat,Inside(vT+stepUV)).rg+texture2D(uDat,Inside(vT-stepUV)).rg\n"
+"        +texture2D(uDat,Inside(vT+vec2(stepUV.x,-stepUV.y))).rg+texture2D(uDat,Inside(vT+vec2(-stepUV.x,stepUV.y))).rg);\n"
+"    float amount=c.b>0.998 ? 0.0 : relief.r-relief.g, target=amount>0.0 ? 1.0 : 0.0;\n"
+"    gl_FragColor=uP0.w<0.0 ? vec4(target,abs(amount),0.0,1.0) : vec4(vec3(target),abs(amount));\n"
+"    return;\n"
+"#elif defined(W3D_POST_CAVITY)\n"
+#else
+"#if defined(W3D_POST_CAVITY)\n"
+#endif
+"    W3D_HIGHP float z=EyeDepth(vT);\n"
+"vec2 relief=vec2(0.0);\n"
+"    if(z>0.0) {\n"
+"        W3D_HIGHP float pixel=max(0.000001,abs(uP1.x)*(uP1.x>0.0?z:1.0));\n"
+"        W3D_HIGHP vec3 n=normalize(vec3(Slope(vec2(uTexel.x,0.0),z,pixel),Slope(vec2(0.0,uTexel.y),z,pixel),-1.0));\n"
+"        if(uP0.z!=1.0) {\n"
+"            W3D_HIGHP float radius=clamp(0.32/pixel,2.0,56.0*abs(uP0.w));\n"
+"            relief=CavityDisk(radius,z,pixel,n)*vec2(0.55,1.0);\n"
+"        }\n"
+"        if(uP0.z!=0.0) {\n"
+"            vec2 fine=CavityDisk(5.0*abs(uP0.w),z,pixel,n);\n"
+"            relief=uP0.z==1.0 ? fine : max(relief,fine*vec2(0.65,0.5));\n"
+"        }\n"
+"    }\n"
+"    float lift=0.42*(1.0-exp2(-2.6*uP0.x*relief.x));\n"
+"    float shade=0.76*(1.0-exp2(-4.0*uP0.y*relief.y));\n"
+"gl_FragColor=vec4(lift,shade,z>0.0 ? min(0.94,log2(1.0+z)/16.0) : 1.0,1.0);\n"
+"    return;\n"
+"#elif defined(W3D_POST_CAVITY_FILTER)\n"
+"    vec3 center=texture2D(uDat,vT).rgb;\n"
+"    W3D_HIGHP float z=exp2(16.0*center.b)-1.0;\n"
+"    W3D_HIGHP float pixel=abs(uP1.x)*(uP1.x>0.0 ? z : 1.0);\n"
+"    W3D_HIGHP float radius=uP0.z==1.0 ? 5.0*abs(uP0.w) : clamp(.32/max(pixel,0.000001),2.0,56.0*abs(uP0.w));\n"
+"    W3D_HIGHP float stepSize=max(1.0,0.15*radius);\n"
+"    W3D_HIGHP vec2 axis=uP1.y==2.0 ? vec2(stepSize*uTexel.x,0.0) : vec2(0.0,stepSize*uTexel.y);\n"
+"    vec2 sum=center.rg*0.2042; float total=0.2042;\n"
+"    if(center.b<0.98) {\n"
+"#define CAVITY_BLUR(K,W) { vec3 m=texture2D(uDat,Inside(vT+axis*(K))).rgb; float d=abs(m.b-center.b); float weight=(W)*(1.0-smoothstep(0.007,0.025,d)); sum+=m.rg*weight; total+=weight; }\n"
+"        CAVITY_BLUR(-4.0,0.0276) CAVITY_BLUR(-3.0,0.0663) CAVITY_BLUR(-2.0,0.1238) CAVITY_BLUR(-1.0,0.1802)\n"
+"        CAVITY_BLUR(1.0,0.1802) CAVITY_BLUR(2.0,0.1238) CAVITY_BLUR(3.0,0.0663) CAVITY_BLUR(4.0,0.0276)\n"
+"#undef CAVITY_BLUR\n"
+"    }\n"
+"    vec2 lighting=sum/total;\n"
+"    if(uP1.y==2.0) { gl_FragColor=vec4(lighting,center.b,1.0); return; }\n"
+"    float amount=lighting.x-lighting.y, target=amount>0.0 ? 1.0 : 0.0;\n"
+"    if(uP0.w<0.0) gl_FragColor=vec4(target,abs(amount),0.0,1.0);\n"
+"    else gl_FragColor=vec4(mix(c.rgb,vec3(target),abs(amount)),c.a);\n"
+"    return;\n"
+"#elif defined(W3D_POST_GRAIN)\n"
 // uP0: intensidad, tamanio del grano (px), semilla, color (0/1). El ruido de cada grano (un hash del pixel)
 "  W3D_HIGHP vec2 g=floor(gl_FragCoord.xy/max(uP0.y,1.0));\n"
 "  W3D_HIGHP float s=uP0.z*0.618;\n"
@@ -3324,17 +3582,29 @@ static const char* FS_POST =
 "  gl_FragColor=vec4(c.rgb,1.0);\n"
 "}\n";
 struct ProgPost { GLuint id; bool built; GLint uImg, uDat, uP0, uP1, uTexel, uUV; };
-static ProgPost progPost[PostColorGrade + 1];
-static void ForgetProgramsPost(){ for(int i=0;i<=PostColorGrade;i++){ progPost[i].id = 0; progPost[i].built = false; } }
+static const int cavityFilterProgram = PostCavity + 1;
+#ifdef W3D_ANDROID_OLD
+static const int cavityLightProgram = cavityFilterProgram + 1;
+static const int cavityUpsampleProgram = cavityLightProgram + 1;
+static const int lastPostProgram = cavityUpsampleProgram;
+#else
+static const int lastPostProgram = cavityFilterProgram;
+#endif
+static ProgPost progPost[lastPostProgram + 1];
+static void ForgetProgramsPost(){ for(int i=0;i<=lastPostProgram;i++){ progPost[i].id = 0; progPost[i].built = false; } }
 static ProgPost* ProgOfPost(int e){
-    if(e < 0 || e > PostColorGrade) return 0;
+    if(e < 0 || e > lastPostProgram) return 0;
     ProgPost& p = progPost[e];
     if(p.built) return p.id ? &p : 0;
     p.built = true;
     static const char* kDef[] = { "", "#define W3D_POST_GRAIN\n", "#define W3D_POST_FOCUS\n", "#define W3D_POST_MOTION\n",
                                    "#define W3D_POST_BLOOM_BLUR\n", "#define W3D_POST_BLOOM_MIX\n",
                                    "#define W3D_POST_BLOOM_REDUCE\n", "#define W3D_POST_FXAA\n",
-                                   "#define W3D_POST_TEMPORAL_AA\n", "#define W3D_POST_COLOR_GRADE\n" };
+                                   "#define W3D_POST_TEMPORAL_AA\n", "#define W3D_POST_COLOR_GRADE\n", "#define W3D_POST_CAVITY\n", "#define W3D_POST_CAVITY_FILTER\n"
+#ifdef W3D_ANDROID_OLD
+                                   , "#define W3D_POST_CAVITY_LIGHT\n", "#define W3D_POST_CAVITY_UPSAMPLE\n"
+#endif
+    };
     GLuint vs = compile(GL_VERTEX_SHADER, kDef[e], VS_POST), fs = compile(GL_FRAGMENT_SHADER, kDef[e], FS_POST);
     GLuint id = W3D_GLC(glCreateProgram()); W3D_GLC(glAttachShader(id, vs)); W3D_GLC(glAttachShader(id, fs));
     W3D_GLC(glBindAttribLocation(id, aLpos, "aPos")); W3D_GLC(glBindAttribLocation(id, aLuv, "aUV"));
@@ -3351,13 +3621,27 @@ static ProgPost* ProgOfPost(int e){
     return &p;
 }
 bool PostEffect(int effect, unsigned int texImg, unsigned int texDat, int texW, int texH, const float* uv4, const float* p8){
-    if(!ready || !texImg || texW <= 0 || texH <= 0 || !uv4) return false;
-    ProgPost* p = ProgOfPost(effect);
+    const bool nativeCavity = effect == PostCavity && !texImg;
+    if(!ready || (!texImg && !nativeCavity) || texW <= 0 || texH <= 0 || !uv4) return false;
+    const bool filterCavity = effect == PostCavity && p8 && p8[5] >= 2;
+    bool linearData = effect == PostBloomMix || filterCavity;
+#ifdef W3D_ANDROID_OLD
+    if (effect == cavityUpsampleProgram) linearData = true;
+#endif
+    ProgPost* p = ProgOfPost(filterCavity ? cavityFilterProgram : effect);
     if(!p) return false;
     BatchEmpty();
     if(activeProg != p->id){ W3D_GLC(glUseProgram(p->id)); activeProg = p->id; }
     static const float zero[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
     const float* q = p8 ? p8 : zero;
+    float cavityParams[8];
+    if (nativeCavity) {
+        if (!CopySceneDepth((int)vpCurrent[0], (int)vpCurrent[1], (int)vpCurrent[2], (int)vpCurrent[3])) return false;
+        memcpy(cavityParams, q, sizeof(cavityParams));
+        cavityParams[5] = escZTurn ? -1.0f : 1.0f;
+        texImg = texDat = texEscZ;
+        q = cavityParams;
+    }
     if(p->uImg >= 0) W3D_GLC(glUniform1i(p->uImg, 0));
     if(p->uDat >= 0) W3D_GLC(glUniform1i(p->uDat, 1));
     if(p->uP0 >= 0) W3D_GLC(glUniform4fv(p->uP0, 1, q));
@@ -3367,7 +3651,7 @@ bool PostEffect(int effect, unsigned int texImg, unsigned int texDat, int texW, 
     W3D_GLC(glActiveTexture(GL_TEXTURE1)); W3D_GLC(glBindTexture(GL_TEXTURE_2D, texDat ? texDat : texImg));
     if(texDat){
         // Encoded depth and motion data need nearest; the reduced bloom is color.
-        const GLint filter = effect == PostBloomMix ? GL_LINEAR : GL_NEAREST;
+        const GLint filter = linearData ? GL_LINEAR : GL_NEAREST;
         W3D_GLC(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter));
         W3D_GLC(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter));
     }
@@ -3377,6 +3661,10 @@ bool PostEffect(int effect, unsigned int texImg, unsigned int texDat, int texW, 
     W3D_GLC(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, imageFilter));
     W3D_GLC(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, imageFilter));
     W3D_GLC(glDisable(GL_DEPTH_TEST)); W3D_GLC(glDisable(GL_BLEND)); W3D_GLC(glDisable(GL_CULL_FACE));
+#ifdef W3D_ANDROID_OLD
+    const bool overScene = effect == cavityUpsampleProgram && q[3] > 0;
+    if (overScene) { BlendAlpha(); W3D_GLC(glEnable(GL_BLEND)); }
+#endif
     W3D_GLC(glDepthMask(GL_FALSE));
     // el quad: (x, y, u, v) x 4, en un solo arreglo
     const float q4[16] = { -1, -1, uv4[0], uv4[1],   1, -1, uv4[2], uv4[1],   -1, 1, uv4[0], uv4[3],   1, 1, uv4[2], uv4[3] };
@@ -3391,11 +3679,112 @@ bool PostEffect(int effect, unsigned int texImg, unsigned int texDat, int texW, 
     W3D_GLC(glActiveTexture(GL_TEXTURE1)); W3D_GLC(glBindTexture(GL_TEXTURE_2D, mixOn ? mixTex : 0));
     W3D_GLC(glActiveTexture(GL_TEXTURE0)); W3D_GLC(glBindTexture(GL_TEXTURE_2D, boundTex));
     if(cap_depth) W3D_GLC(glEnable(GL_DEPTH_TEST));
+#ifdef W3D_ANDROID_OLD
+    if (overScene && !cap_blend) W3D_GLC(glDisable(GL_BLEND));
+#endif
     if(cap_blend) W3D_GLC(glEnable(GL_BLEND));
     if(cap_cull) W3D_GLC(glEnable(GL_CULL_FACE));
     W3D_GLC(glDepthMask(GL_TRUE));
     return true;
 }
+
+#ifdef W3D_ANDROID_OLD
+// Tile GPUs stall when the window is copied between passes. Keep eye depth and
+// relief in their own small attachments and blend the mask onto the original target.
+struct CavityTargets {
+    GLuint fb[2], tex[2], depth;
+    int w, h;
+};
+static CavityTargets cavityTargets;
+void ForgetCavityTargets() { memset(&cavityTargets, 0, sizeof(cavityTargets)); }
+
+// VideoCore IV accepts non-power-of-two FBOs but can address their tiles
+// with a different stride when rendering and sampling. Keep storage padded,
+// and use only the original viewport's rectangle for both passes.
+static int CavityBackingSize(int used) {
+    int size = 1;
+    while (size < used) size *= 2;
+    return size;
+}
+static bool SizeCavityTargets(int w, int h) {
+    CavityTargets& t = cavityTargets;
+    if (t.w == w && t.h == h) return true;
+    if (!t.depth) {
+        glGenFramebuffers(2, t.fb);
+        glGenTextures(2, t.tex);
+        glGenRenderbuffers(1, &t.depth);
+    }
+    glBindRenderbuffer(GL_RENDERBUFFER, t.depth);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, w, h);
+    t.w = t.h = 0;
+    for (int i = 0; i < 2; ++i) {
+        glBindTexture(GL_TEXTURE_2D, t.tex[i]);
+        const int tw = i ? (w+1)/2 : w, th = i ? (h+1)/2 : h;
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, i ? GL_LINEAR : GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, i ? GL_LINEAR : GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindFramebuffer(GL_FRAMEBUFFER, t.fb[i]);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.tex[i], 0);
+        if (!i) glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, t.depth);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            glBindTexture(GL_TEXTURE_2D, boundTex);
+            return false;
+        }
+    }
+    glBindTexture(GL_TEXTURE_2D, boundTex);
+    t.w = w; t.h = h;
+    return true;
+}
+
+bool LegacyCavity(int x, int y, int w, int h, float p[8], float farClip, Object* scene,
+                  bool (*drawDepth)(Object*, float)) {
+    BatchEmpty();
+    GLint destination;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &destination);
+    const bool maskOnly = p[3] < 0;
+    const int mw = (w+3)/4, mh = (h+3)/4;
+    const int dw = 2*mw, dh = 2*mh;
+    const int tw = CavityBackingSize(dw), th = CavityBackingSize(dh);
+    if (!SizeCavityTargets(tw, th)) {
+        glBindFramebuffer(GL_FRAMEBUFFER, destination);
+        return false;
+    }
+    const bool clipped = cap_scissor, oldDepth = cap_depth;
+    const unsigned channels = maskColor;
+    const int oldDepthMask = depthMaskRequest, oldFunc = depthFuncRequest;
+    float oldClear[4];
+    memcpy(oldClear, clearCol, sizeof(oldClear));
+    CavityTargets& t = cavityTargets;
+    glBindFramebuffer(GL_FRAMEBUFFER, t.fb[0]);
+    Disable(ScissorTest);
+    Enable(DepthTest); DepthMask(true); DepthFunc(DepthLEqual);
+    ColorMask(true,true,true,true);
+    Viewport(0,0,dw,dh);
+    ClearColor(1,1,1,1);
+    Clear(ColorBuffer | DepthBuffer);
+    bool ok = drawDepth(scene,farClip);
+    // Exact 2:1 between the two content rectangles gives both samplers the same UVs.
+    const float uv[4] = {0,0,(float)dw/tw,(float)dh/th};
+    glBindFramebuffer(GL_FRAMEBUFFER, t.fb[1]);
+    Viewport(0,0,mw,mh);
+    p[3] *= (float)dh/h;
+    p[4] *= (float)h/dh;
+    p[6] = logf(1.f+farClip)*1.44269504f;
+    ok = ok && PostEffect(cavityLightProgram,t.tex[0],t.tex[0],tw,th,uv,p);
+    glBindFramebuffer(GL_FRAMEBUFFER, destination);
+    Viewport(x,y,w,h);
+    ColorMask(channels&1,channels&2,channels&4,maskOnly && (channels&8));
+    ok = ok && PostEffect(cavityUpsampleProgram,t.tex[0],t.tex[1],tw/2,th/2,uv,p);
+    if (clipped) Enable(ScissorTest);
+    ColorMask(channels&1,channels&2,channels&4,channels&8);
+    ClearColor(oldClear[0],oldClear[1],oldClear[2],oldClear[3]);
+    DepthFunc((DepthCmp)oldFunc); DepthMask(oldDepthMask!=0);
+    if (!oldDepth) Disable(DepthTest);
+    return ok;
+}
+#endif
 
 static int gSetupNV = 0; static bool gTestDraw = false;   // (ver ProgramNotEntered)
 static void setupState(int nV){

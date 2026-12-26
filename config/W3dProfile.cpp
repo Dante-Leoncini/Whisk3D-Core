@@ -90,7 +90,9 @@ static void W3dProfSamples() {
     const char* e = getenv("W3D_PERFIL");
     if (!e || !*e) { state = 2; return; }
     if (state == 0) {
-        if (++frame < 60) return;
+        // Slow scenes can take minutes to reach frame 60. Let device benchmarks select their warm-up.
+        static const char* firstFrame=getenv("W3D_PERFIL_DESDE");
+        if (++frame < (firstFrame ? atoi(firstFrame) : 60)) return;
         gPerfPc = (unsigned long*)malloc(sizeof(unsigned long) * kPerfMax);
         if (!gPerfPc) { state = 2; return; }
         struct sigaction sa; memset(&sa, 0, sizeof(sa));

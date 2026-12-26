@@ -148,6 +148,16 @@ RenderType StringToRenderType(const std::string& s);
 
 // LAS OPCIONES DEL RENDER A ARCHIVO (tarjeta Render): son del PROGRAMA, no de un panel. F12 / Ctrl+F12 y los botones
 // renderizan con esto aunque no haya ningun panel de Propiedades; los paneles solo lo muestran y lo editan
+struct W3dCavity {
+    enum Space { World, Screen, Both };
+    bool on;
+    int space;
+    float ridge, valley;
+    W3dCavity() : on(false), space(World), ridge(1.0f), valley(1.0f) {}
+    bool Active() const { return on && (ridge > 0 || valley > 0); }
+    static const char* SpaceName(int space) { return space == Screen ? "Screen space" : space == Both ? "Both" : "World"; }
+};
+
 struct W3dRenderOpt {
     std::string folder, name;         // la salida (carpeta vacia = la de salida por defecto: en Android, Descargas)
     float w, h;                       // el tamano en pixeles (puede ser mayor que la ventana: va por tiles)
@@ -168,6 +178,11 @@ struct W3dRenderOpt {
     // Valores del proyecto: 1 = apagado, 2 a 4 = supermuestreo por eje, 5 y 6 = FXAA, 7 = TAA.
     enum { FXAAFast = 5, FXAAQuality = 6, TemporalAA = 7 };
     int antialias;
+    float pixelScale;  // integer output magnification, after compositing
+    float psxSnap; // Vertex grid spacing in pixels at 240 lines; zero disables snapping.
+    bool psxDithering;
+    bool psxAffineTextures;
+    bool psxTextureCorrection;
     W3dRenderOpt();
 };
 extern W3dRenderOpt g_render;

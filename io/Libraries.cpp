@@ -24,7 +24,7 @@ namespace {
 // lo que ya se cargo de ella siguen andando hasta entonces)
 struct MountedLib {
     std::string path;               // el .w3d de disco que se monto ("" = empaquetada: el juego compilado)
-    StoreZip* store;                // su almacen con nombre (NULL = empaquetada o no se pudo abrir)
+    W3dStore* store;                // su almacen con nombre (NULL = empaquetada o no se pudo abrir)
     bool registered;                // sus recursos ya se registraron (con su prefijo)
     bool failed;                    // no se pudo leer (no se reintenta hasta que cambie su ruta)
     std::string reason;
@@ -34,9 +34,10 @@ struct MountedLib {
     // OCULTA: la monto OTRA libreria (una de adentro, W3dLibsNested): no esta en el registro del proyecto. Su nombre
     // lleva '~' ("Personajes~Armas"), que un nombre del registro no puede tener: un proxy o un recurso del PROYECTO
     // nunca la nombra por error
+    bool directory;
     bool hidden;
     std::vector<W3dLibRow> sub;       // SU registro "librerias" (las de adentro), resuelto contra SU carpeta
-    MountedLib() : store(0), registered(false), failed(false), hidden(false) {}
+    MountedLib() : store(0), registered(false), failed(false), directory(false), hidden(false) {}
 };
 }
 static std::vector<W3dLibRow> gRows;
@@ -155,9 +156,9 @@ static void RetryIfFailed(const std::string& name) {
     std::map<std::string, MountedLib>::iterator it = gMounted.find(name);
     if (it != gMounted.end() && it->second.failed) { it->second.failed = false; it->second.reason.clear(); }
 }
-int W3dLibsAdd(const std::string& name, const std::string& diskPath) {
+int W3dLibsAdd(const std::string& name, const std::string& diskPath, bool directory) {
     if (name.empty() || W3dLibsFind(name) >= 0) return -1;
-    W3dLibRow f; f.name = name; f.diskPath = diskPath; f.jsonPath = W3dLibsPathForJson(diskPath);
+    W3dLibRow f; f.directory = directory; f.name = name; f.diskPath = diskPath; f.jsonPath = W3dLibsPathForJson(diskPath);
     gRows.push_back(f);
     RetryIfFailed(name);
     return (int)gRows.size() - 1;
@@ -189,6 +190,8 @@ static bool JsonRow(JVal* e, W3dLibRow& f) {
         if (p != std::string::npos && p > 0) b = b.substr(0, p);
         n = b;
     }
+    if (n.empty() || n == "." || n == ".." || n.find_first_of("/\\:") != std::string::npos) return false;
+    f.directory = JS(e, "type", "") == "directory";
     f.name = n; f.jsonPath = r; f.diskPath.clear();
     return true;
 }
@@ -228,6 +231,7 @@ void W3dLibsReadJson(JVal* root, bool mountFromDisk) {
             continue;
         }
         f.diskPath = mountFromDisk ? ResolveJson(f.jsonPath) : std::string();   // (la carpeta del .w3d ya esta fijada)
+        if (mountFromDisk && f.directory) f.diskPath = w3dFileSystem::AbsoluteDiskPath(f.diskPath);
         gRows.push_back(f);
     }
 }
@@ -243,8 +247,10 @@ void W3dLibsSaveJson(std::string& s) {
     for (size_t i = 0; i < gRows.size(); i++) {
         s += (i ? ", " : " ");
         // (el "ext:" se recalcula contra la carpeta del .w3d que se esta guardando: puede ser otra)
-        const std::string file = gRows[i].diskPath.empty() ? gRows[i].jsonPath : W3dLibsPathForJson(gRows[i].diskPath);
+        const std::string file = gRows[i].directory ? "ext:" + w3dFileSystem::RelativeDiskPath(W3dLibsDiskPath((int)i), g_w3dDirProject) :
+                                 gRows[i].diskPath.empty() ? gRows[i].jsonPath : W3dLibsPathForJson(gRows[i].diskPath);
         s += "{ \"name\": "; JText(s, gRows[i].name);
+        if (gRows[i].directory) s += ", \"type\": \"directory\"";
         s += ", \"file\": "; JText(s, file);
         s += " }";
     }
@@ -322,7 +328,9 @@ static void ReadSub(MountedLib& L, JVal* root) {
 static bool Mount(const std::string& name, MountedLib& L, std::string* reason) {
     const int i = W3dLibsFind(name);
     const std::string path = (i >= 0) ? W3dLibsDiskPath(i) : L.path;
-    if (L.store && L.path == path) return true;
+    const bool directory = i >= 0 ? gRows[i].directory : L.directory;
+    if (L.store && L.path == path && directory == L.directory) return true;
+    L.directory = directory;
     if (L.store) {   // (la ruta cambio: se vuelve a montar)
         W3dStoreRegister(name, NULL);
         delete L.store;
@@ -330,8 +338,8 @@ static bool Mount(const std::string& name, MountedLib& L, std::string* reason) {
     }
     L.path = path;
     if (!gMountFromDisk || path.empty()) return true;   // (empaquetada: la lee el fallback de ReadFileBytes)
-    StoreZip* a = new StoreZip();
-    if (!a->Open(path) || !a->Exists("project.json")) {
+    W3dStore* a = directory ? static_cast<W3dStore*>(new StoreFolder()) : new StoreZip();
+    if (!a->Open(path) || (!directory && !a->Exists("project.json"))) {
         delete a;
         if (reason) *reason = "The library file can't be opened";
         w3dLogfE("[librerias] no pude montar '%s' (%s)", name.c_str(), path.c_str());
@@ -352,7 +360,7 @@ static bool RequestStore(const std::string& name) {
     const bool hidden = W3dLibsFind(name) < 0 && it != gMounted.end() && it->second.hidden;
     if (W3dLibsFind(name) < 0 && !hidden) return false;
     MountedLib& L = gMounted[name];
-    if (L.failed && L.path == W3dLibsDiskPathOf(name)) return false;
+    if (L.failed && !L.directory && L.path == W3dLibsDiskPathOf(name)) return false;
     std::string m;
     if (!Mount(name, L, &m)) { L.failed = true; L.reason = m; return false; }
     return L.store != NULL;
@@ -385,9 +393,10 @@ bool W3dLibsEnsure(const std::string& name, std::string* reason) {
     }
     if (it == gMounted.end()) it = gMounted.insert(std::make_pair(name, MountedLib())).first;
     MountedLib& L = it->second;
-    if (L.failed && L.path == W3dLibsDiskPathOf(name)) { if (reason) *reason = L.reason; return false; }
+    if (L.failed && !L.directory && L.path == W3dLibsDiskPathOf(name)) { if (reason) *reason = L.reason; return false; }
     L.failed = false;
     if (!Mount(name, L, reason)) { L.failed = true; L.reason = reason ? *reason : std::string(); return false; }
+    if (L.directory) { L.registered = true; return true; }
     std::vector<unsigned char> data;
     if (!w3dFileSystem::ReadFileBytes("lib:" + name + "/project.json", data) || data.empty()) {
         L.failed = true; L.reason = "The library has no project.json";
@@ -430,6 +439,12 @@ std::string W3dLibsDiskPathOf(const std::string& name) {
     std::map<std::string, MountedLib>::const_iterator it = gMounted.find(name);
     return (it == gMounted.end()) ? std::string() : it->second.path;
 }
+bool W3dLibsIsDirectory(const std::string& name) {
+    const int i = W3dLibsFind(name);
+    if (i >= 0) return gRows[i].directory;
+    std::map<std::string, MountedLib>::const_iterator it = gMounted.find(name);
+    return it != gMounted.end() && it->second.directory;
+}
 bool W3dLibsFromDisk() { return gMountFromDisk; }
 
 std::string W3dLibsExternalEntry(const std::string& rel) {
@@ -446,6 +461,7 @@ std::string W3dLibsExternalEntry(const std::string& rel) {
 
 std::string W3dLibsLoosePath(const std::string& lib, const std::string& rel) {
     if (!gMountFromDisk || lib.empty() || rel.empty() || w3dFileSystem::IsAbsolutePath(rel)) return std::string();
+    if (W3dLibsIsDirectory(lib)) return std::string(); // folder assets already resolve through the named store
     const std::string dir = w3dFileSystem::ParentPath(W3dLibsDiskPathOf(lib));
     if (dir.empty()) return std::string();
     const std::string r = Normalize(dir + "/" + rel);
@@ -486,9 +502,9 @@ std::string W3dLibsNested(const std::string& of, const std::string& name) {
     if (!W3dLibsEnsure(of, NULL)) return name;
     const std::vector<W3dLibRow>& sub = gMounted[of].sub;
     std::string path;
-    bool is = false;
+    bool is = false, directory = false;
     for (size_t i = 0; i < sub.size() && !is; i++)
-        if (sub[i].name == name) { is = true; path = sub[i].diskPath; }
+        if (sub[i].name == name) { is = true; path = sub[i].diskPath; directory = sub[i].directory; }
     if (!is || path.empty()) return name;   // (no es de su registro: la del nivel con ese nombre, si hay)
     std::string g;
     // 1) el NIVEL vincula ese mismo archivo: es esa (comparten memoria). Se mira SIEMPRE antes que el cache: el nivel
@@ -508,6 +524,7 @@ std::string W3dLibsNested(const std::string& of, const std::string& name) {
         for (int k = 1; NameUsed(g); k++) { char b[16]; sprintf(b, ".%03d", k); g = base + b; }
         MountedLib& N = gMounted[g];
         N.hidden = true;
+        N.directory = directory;
         N.path = path;
         w3dLogf("[librerias] '%s' de adentro de '%s' se monta oculta como '%s' (%s)", name.c_str(), of.c_str(),
                 g.c_str(), path.c_str());

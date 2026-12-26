@@ -334,6 +334,16 @@ std::string W3dImportAsset(const std::string& diskPath, const char* category) {
         return diskPath;
     }
     if (!category || !*category) category = W3dCategoryByExtension(diskPath);
+    const std::string entry = W3dImportAssetBytes(diskPath, category, data);
+    if (entry.empty()) return diskPath;
+    W3dAssetOriginAnnotate(entry, diskPath);
+    return entry;
+}
+
+std::string W3dImportAssetBytes(const std::string& name, const char* category,
+                                const std::vector<unsigned char>& data) {
+    if (!category || !*category || !W3dContainerEnsure()) return std::string();
+    const std::string prefix = std::string(category) + "/";
     const unsigned size = (unsigned)data.size();
     // DEDUP POR CONTENIDO: la misma imagen importada dos veces es UNA entrada
     // (misma regla que el guardado; si no, cada "Cargar textura" engordaba el .w3d)
@@ -341,13 +351,13 @@ std::string W3dImportAsset(const std::string& diskPath, const char* category) {
         std::vector<std::string> all;
         gStore->List(all);
         for (size_t i = 0; i < all.size(); i++) {
-            if (gStore->Size(all[i]) != size) continue;
+            if (all[i].compare(0, prefix.size(), prefix) != 0 || gStore->Size(all[i]) != size) continue;
             std::vector<unsigned char> other;   // (mismo tamano: decide la comparacion byte a byte)
-            if (gStore->Read(all[i], other) && other == data) { W3dAssetOriginAnnotate(all[i], diskPath); return all[i]; }
+            if (gStore->Read(all[i], other) && other == data) return all[i];
         }
     }
     // nombre de entrada libre ("textures/piso.png", "textures/piso-2.png"...)
-    std::string base = diskPath, ext;
+    std::string base = name, ext;
     { size_t s = base.find_last_of("/\\"); if (s != std::string::npos) base = base.substr(s + 1); }
     size_t p = base.find_last_of('.');
     if (p != std::string::npos && p > 0) { ext = base.substr(p); base = base.substr(0, p); }
@@ -360,9 +370,8 @@ std::string W3dImportAsset(const std::string& diskPath, const char* category) {
         cand = std::string(category) + "/" + root + s + suffix;
     }
     gStore->edited[cand] = data;
-    W3dAssetOriginAnnotate(cand, diskPath);
     w3dLogf("[W3D] importado %s -> %s (%u bytes, adentro del proyecto)",
-            diskPath.c_str(), cand.c_str(), size);
+            name.c_str(), cand.c_str(), size);
     return cand;
 }
 

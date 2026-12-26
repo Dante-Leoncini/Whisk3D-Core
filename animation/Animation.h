@@ -351,7 +351,7 @@ enum { KfCycleNo = 0, KfCycleRepeats = 1, KfCycleOffset = 2 };
 // Los TIEMPOS (Ciclos, Escalon) se aplican del ultimo al primero y los VALORES (Ruido, Suave, el offset de los
 // ciclos) del primero al ultimo. POD + floats: se guarda como una lista fija de numeros.
 // ============================================================================
-enum { KfModCycles = 0, KfModNoise = 1, KfModStep = 2, KfModSmooth = 3, KfModTypes = 4 };
+enum { KfModCycles = 0, KfModNoise = 1, KfModStep = 2, KfModSmooth = 3, KfModPathSpeed = 5, KfModTypes = 6 };
 enum { KfCyclesNo = 0, KfCyclesRepeats = 1, KfCyclesOffset = 2, KfCyclesMirror = 3 };
 enum { KfNoiseReplaces = 0, KfNoiseSum = 1, KfNoiseSubtract = 2, KfNoiseMultiplies = 3 };
 struct KfModifier {
@@ -367,6 +367,8 @@ struct KfModifier {
     float step, stepOffset; bool useStart, useEnd; float start, end;
     // Suave
     float sigma, width;
+    // Velocidad relativa en los extremos del tramo espacial [start, end].
+    float startSpeed, endSpeed;
     KfModifier(int t = KfModCycles);
     enum { NFloats = 32 };              // los numeros que se guardan (el orden es el formato: solo se agrega al final)
     void AFloats(float* f) const;
