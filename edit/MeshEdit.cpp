@@ -5713,6 +5713,29 @@ void Mesh::GenerateMeshModified() {
 // <mergeDist del plano se SNAPEAN al plano y se COMPARTEN (mir[i]=i) -> al re-mergear GenerateRender la costura
 // queda soldada y el shading fluye continuo (por simetria la normal de la costura sale alineada al plano sola).
 // Las capas se rehacen despues con FreeLayers+PopulateLayers (leen uv[]/color[] por corner, ya con los espejados).
+// "leftArm" <-> "rightArm", "arm.L" <-> "arm.R", "J_Bip_L_Hand" <-> "J_Bip_R_Hand"; sin lado, igual
+static std::string FlipSideName(const std::string& s) {
+    static const char* const words[][2] = { { "left", "right" }, { "Left", "Right" }, { "_L_", "_R_" } };
+    for (int w = 0; w < 3; w++)
+        for (int side = 0; side < 2; side++) {
+            const std::string from = words[w][side];
+            const size_t at = s.find(from);
+            if (at != std::string::npos) return s.substr(0, at) + words[w][1 - side] + s.substr(at + from.size());
+        }
+    const size_t n = s.size();
+    if (n > 2 && (s[n - 2] == '.' || s[n - 2] == '_')) {
+        std::string out = s;
+        const char c = s[n - 1];
+        out[n - 1] = c == 'L' ? 'R' : c == 'R' ? 'L' : c == 'l' ? 'r' : c == 'r' ? 'l' : c;
+        return out;
+    }
+    return s;
+}
+static std::vector<VertexGroup> SnapshotGroups(const Mesh* m) {
+    std::vector<VertexGroup> out;
+    for (size_t g = 0; g < m->vertexGroups.size(); g++) out.push_back(*m->vertexGroups[g]);
+    return out;
+}
 static void MirrorEditableAxis(Mesh* m, const Vector3& c, const Vector3& n, bool merge, float mergeDist) {
     const int nV = m->vertexSize;
     if (nV <= 0 || !m->vertex) return;
@@ -5785,6 +5808,36 @@ static void MirrorEditableAxis(Mesh* m, const Vector3& c, const Vector3& n, bool
                 newValue.push_back(Mesh::SharpEdgeKey(&m->vertex[ja*3], &m->vertex[jb*3]));
             }
             for (size_t k=0;k<newValue.size();k++) dst.insert(newValue[k]);
+        }
+    }
+    // PESOS de la mitad espejada: cada control-point nuevo copia los de su original. Espejando en X, el grupo
+    // pasa al del otro lado por NOMBRE (leftHand <-> rightHand, brazo.L <-> brazo.R), como en Blender.
+    if ((int)m->vertCtrlPoint.size() == nV) {
+        int next = 0;
+        for (int i = 0; i < nV; i++) if (m->vertCtrlPoint[i] >= next) next = m->vertCtrlPoint[i] + 1;
+        std::map<int,int> twin;   // control-point original -> el de su espejo (las costuras lo comparten)
+        m->vertCtrlPoint.resize((size_t)nN, -1);
+        for (int i = 0; i < nV; i++) {
+            const int cp = m->vertCtrlPoint[i];
+            if (mir[i] == i || cp < 0) { if (mir[i] != i) m->vertCtrlPoint[(size_t)mir[i]] = -1; continue; }
+            std::map<int,int>::const_iterator it = twin.find(cp);
+            if (it == twin.end()) it = twin.insert(std::make_pair(cp, next++)).first;
+            m->vertCtrlPoint[(size_t)mir[i]] = it->second;
+        }
+        const bool flip = n.x > 0.7f || n.x < -0.7f;
+        const std::vector<VertexGroup> before = SnapshotGroups(m);   // no releer lo que se va agregando
+        for (size_t g = 0; g < before.size(); g++) {
+            const std::string name = flip ? FlipSideName(before[g].name) : before[g].name;
+            VertexGroup* to = NULL;
+            for (size_t k = 0; k < before[g].verts.size() && k < before[g].weights.size(); k++) {
+                std::map<int,int>::const_iterator it = twin.find(before[g].verts[k]);
+                if (it == twin.end()) continue;
+                for (size_t h = 0; !to && h < m->vertexGroups.size(); h++)
+                    if (m->vertexGroups[h]->name == name) to = m->vertexGroups[h];
+                if (!to) { to = new VertexGroup(name); m->vertexGroups.push_back(to); }
+                to->verts.push_back(it->second);
+                to->weights.push_back(before[g].weights[k]);
+            }
         }
     }
     // duplicar cada cara con winding REVERTIDO (quad->quad, ngon->ngon: NO triangula)
