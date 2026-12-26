@@ -2082,16 +2082,16 @@ static void NewFrame() {
     if (c.inFlight) { vkWaitForFences(gDev, 1, &c.fence, VK_TRUE, UINT64_MAX); c.inFlight = false; }
     Restart(c);
 }
-void VkGLPresent() {
-    if (!gReady) return;
+bool VkGLPresent() {
+    if (!gReady) return false;
     int w = 0, h = 0; gShow.size(gShow.user, &w, &h);
     if (w > 0 && h > 0 && (w != gPan.w || h != gPan.h)) gScRedo = true;
     if (!gSc || gScRedo) {
         // (lo dibujado en este cuadro era para el tamanio de antes: se descarta)
         Redo();
-        if (!gSc) return;
+        if (!gSc) return false;
         NewFrame();
-        return;
+        return w > 0 && h > 0;
     }
     Frame& c = gFrames[gCur];
     uint32_t idx = 0;
@@ -2099,7 +2099,7 @@ void VkGLPresent() {
     if (r == VK_ERROR_OUT_OF_DATE_KHR || (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR)) {
         SendAndWait(); RecycleAll();
         gScRedo = true;
-        return;
+        return r == VK_ERROR_OUT_OF_DATE_KHR && w > 0 && h > 0;
     }
     FinishPass();
     VkCommandBuffer cb = Cmd();
@@ -2122,13 +2122,14 @@ void VkGLPresent() {
     }
     Barrier(cb, gScImgs[idx], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     Barrier(cb, gPan.color, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    if (!Send(c.semAdq, gScSem[idx])) { vkDeviceWaitIdle(gDev); RecycleAll(); return; }
+    if (!Send(c.semAdq, gScSem[idx])) { vkDeviceWaitIdle(gDev); RecycleAll(); return false; }
     VkPresentInfoKHR pi = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
     pi.waitSemaphoreCount = 1; pi.pWaitSemaphores = &gScSem[idx];
     pi.swapchainCount = 1; pi.pSwapchains = &gSc; pi.pImageIndices = &idx;
     r = vkQueuePresentKHR(gQueue, &pi);
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) gScRedo = true;
     NewFrame();
+    return r == VK_ERROR_OUT_OF_DATE_KHR && w > 0 && h > 0;
 }
 void VkGLVsync(int interval) {
     const int v = interval ? 1 : 0;

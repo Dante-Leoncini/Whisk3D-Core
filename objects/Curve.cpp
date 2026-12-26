@@ -216,17 +216,19 @@ void Curve::RenderObject() {
         shape->projectsShadow = projectsShadow; shape->receivesShadow = receivesShadow;
         shape->bouncesLight = bouncesLight; shape->catchesShadows = catchesShadows; shape->inProbes = inProbes;
         shape->select = select && !editing;   // (el contorno de seleccion lo dibuja la malla)
-        // EDITANDO, el tubo no escribe z: los puntos y las manijas van por ADENTRO de un cable y si
-        // lo escribiera no se podrian ver ni agarrar. (La puerta "sin z" es la del pase del espejo:
-        // es la unica que el material de la malla respeta, ver w3dPassMirrorNoZ.)
-        const bool noZ = editing && !finalRender && !w3dEngine::w3dPassMirrorNoZ;
-        if (noZ) { w3dEngine::Enable(w3dEngine::DepthTest); w3dEngine::w3dPassMirrorNoZ = true; }
         shape->RenderObject();
-        if (noZ) { w3dEngine::w3dPassMirrorNoZ = false; w3dEngine::DepthMask(true); }
     }
+    if (editing || shape) return;
+    RenderWireOverlay();
+}
+
+void Curve::RenderWireOverlay() {
     { extern bool g_showCurves; if (!g_showCurves) return; } // toggle "Curves" del overlay: ocultar la linea del riel
     // con tubo/cinta la linea del medio sobra (queda adentro); editando si se dibuja: es la que se edita
-    if (shape && !editing) return;
+
+    w3dEngine::UnbindVBOs();
+    w3dEngine::EnableArray(w3dEngine::VertexArray);
+    if (editing) w3dEngine::Disable(w3dEngine::DepthTest);
 #ifdef W3D_SYMBIAN
     if (!vertex || vertexSize < 2) return;
     const float* c;
@@ -251,7 +253,7 @@ void Curve::RenderObject() {
     if (lightWas) w3dEngine::Enable(w3dEngine::Lighting);
     return;
 #else
-    if (!showOverlayGlobal || ViewFromCameraActiveGlobal) return;
+    if (!showOverlayGlobal || (ViewFromCameraActiveGlobal && !editing)) return;
     if (!vertex || vertexSize < 2) return; // curva vacia (LoadFromFile fallido): nada que dibujar (como la rama Symbian)
 
     if (ActiveObj == this && select){
@@ -264,7 +266,7 @@ void Curve::RenderObject() {
         w3dEngine::Color4fv(gRenderColors[RC_wireframe]);
     }
 
-    w3dEngine::Enable(w3dEngine::DepthTest);
+    if (!editing) w3dEngine::Enable(w3dEngine::DepthTest);
     w3dEngine::Disable(w3dEngine::Lighting);
     w3dEngine::Disable(w3dEngine::ColorMaterial);
     w3dEngine::Disable(w3dEngine::Texture2D);

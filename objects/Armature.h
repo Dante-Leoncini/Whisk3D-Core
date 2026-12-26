@@ -61,6 +61,7 @@ struct W3dBone {
     // (con ambas puntas prendidas); una punta sola = solo su flag. Una punta COMPARTIDA (head del
     // hijo conectado == tail del padre) se selecciona/mueve como UNA sola (lo sincroniza BoneEdit).
     bool    selHead;   // punta head seleccionada (Edit Mode)
+    unsigned char activeTip; // Last directly selected endpoint (1=head, 2=tail, 0=whole bone).
     bool    selTail;   // punta tail seleccionada (Edit Mode)
     // CONECTADO al padre: con el flag prendido Y las puntas coincidentes (head == tail del padre)
     // la punta compartida es UNA sola (soldada). "Disconnect Bone" (Alt+P) lo apaga SIN tocar el
@@ -78,7 +79,7 @@ struct W3dBone {
     // usan los constraints (que eje es "X"/"Z" del hueso para Track To, Limit Rotation local...): un
     // rig convertido de Blender lo trae para que sus ejes coincidan. 0 = el de siempre.
     float   roll;
-    W3dBone() : parent(-1), restS(1,1,1), poseS(1,1,1), rotOrder(0), hasRest(false), hasSkin(false), select(false), selHead(false), selTail(false), connected(true), roll(0.0f) {
+    W3dBone() : parent(-1), restS(1,1,1), poseS(1,1,1), rotOrder(0), hasRest(false), hasSkin(false), select(false), selHead(false), activeTip(0), selTail(false), connected(true), roll(0.0f) {
         bind.Identity(); clusterTransform.Identity(); skinA.Identity(); skinInvBind.Identity(); skinMatrix.Identity();
         poseWorld.Identity();
     }

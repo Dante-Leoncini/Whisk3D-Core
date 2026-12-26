@@ -819,12 +819,6 @@ void W3dScene3DPass(void (*afterScene)()) {
     g_w3dRefImagesAfterClearHook = NULL;
     g_emptyImagesPrePass = false;
 #ifndef W3D_NO_EDITOR
-    // PROXY de edicion de una Curve (sus nodos, o sus puntos y manijas): vive FUERA del arbol a proposito y se
-    // dibuja explicito, solo mientras se edita (como en el render a archivo, ViewPort3D::RenderStripes). Sin esto
-    // la vista no mostraba los puntos que se estaban editando.
-    { extern Object* W3dActiveCurveProxy();
-      Object* px = W3dActiveCurveProxy();
-      if (px) px->Render(); }
     // LAS OTRAS ESCENAS ABIERTAS en el editor (varias a la vez, W3dRoots.h): se ven juntas, en su orden, con las luces
     // de la activa. Jugando no: el Play dibuja su base y lo que cargo encima (cargarEscena)
     if (!W3dScriptHasSession()) {

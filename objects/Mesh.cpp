@@ -782,7 +782,7 @@ static bool PerPixelEf(const Material* m) {
 // el material va con el normal map EN EL SHADER (y no con la pasada DOT3)
 static bool NormalInShader(const Material* m, bool withLight, bool solid) {
     namespace gfx = w3dEngine;
-    return m && m->normalMap && m->normalTexture && m->normalTexture->iID && !solid && withLight && m->LightRealTime() && PerPixelEf(m) &&
+    return m && !m->UsesFastShader() && m->normalMap && m->normalTexture && m->normalTexture->iID && !solid && withLight && m->LightRealTime() && PerPixelEf(m) &&
            gfx::ShadingPerPixelSupported() && gfx::MaterialMaps(0, 0, 0, 0, 0);
 }
 
@@ -3129,7 +3129,7 @@ void Mesh::RenderObject() {
             // NORMAL MAPPING (DOT3) — pass 2 sobre la base: textura normal + el relieve RELATIVO n.L / N.L (color = L' por
             // vertice, ver UpdateNormalMapColors) en blend MULTIPLY 2x -> base * (n.L / N.L). Textura UNICA (sin
             // multitextura) -> portable PC + N95. Excluyente con chrome.
-            if (!solid && !mat->UsesFastShader() && mat->normalMap && mat->normalTexture && mat->normalTexture->iID &&
+            if (!solid && (!mat->UsesFastShader() || (withLight && mat->LightRealTime())) && mat->normalMap && mat->normalTexture && mat->normalTexture->iID &&
                 uv && !NormalInShader(mat, withLight, solid)) {
                 ComputeTangents();
                 if (tangents) {
