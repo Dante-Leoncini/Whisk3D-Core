@@ -2454,6 +2454,32 @@ void Mesh::RenderObject() {
     // SKINNING: si hay esqueleto asignado, deformar a la pose (posBuf = skinVertex). Posiciones + normales rotadas.
     GLfloat* posBuf = vertex;
     GLbyte*  norBuf = normals;
+    // SHAPE KEYS SIN ESQUELETO: base + deltas en un buffer de paso (vertex[] no se toca). Con armature las
+    // aplica SkinMesh. Las normales quedan las de la base.
+    bool shaped = false;
+    if (!skinArmature && HasShapesActive() && (int)vertCtrlPoint.size() >= vertexSize) {
+        static std::vector<GLfloat> shapedPos;   // solo se usa durante este dibujo
+        static std::vector<float> cpDelta;
+        int nCp = 0;
+        for (int i = 0; i < vertexSize; i++) if (vertCtrlPoint[i] + 1 > nCp) nCp = vertCtrlPoint[i] + 1;
+        cpDelta.assign((size_t)nCp * 3, 0.0f);
+        for (size_t k = 0; k < shapeKeys.size() && k < shapeWeights.size(); k++) {
+            const float w = shapeWeights[k];
+            if (w == 0.0f) continue;
+            const W3dShapeKey& sk = shapeKeys[k];
+            for (size_t j = 0; j < sk.idx.size() && j * 3 + 2 < sk.d.size(); j++) {
+                const int c = sk.idx[j];
+                if (c < 0 || c >= nCp) continue;
+                for (int a = 0; a < 3; a++) cpDelta[(size_t)c * 3 + a] += w * sk.d[j * 3 + a];
+            }
+        }
+        shapedPos.assign(vertex, vertex + (size_t)vertexSize * 3);
+        for (int i = 0; i < vertexSize; i++) {
+            const int c = vertCtrlPoint[i];
+            if (c >= 0) for (int a = 0; a < 3; a++) shapedPos[(size_t)i * 3 + a] += cpDelta[(size_t)c * 3 + a];
+        }
+        if (!shapedPos.empty()) { posBuf = &shapedPos[0]; shaped = true; }
+    }
     if (skinnedNow) {
         // normales rotadas SOLO si algun mesh part tiene luz (sino no vale la pena; N95). w3dRenderNoLight -> todo unlit.
         // El pase Normal View tambien las necesita (colorea por normal en view-space) aunque el material sea unlit.
@@ -2876,10 +2902,13 @@ void Mesh::RenderObject() {
             if ((comp & W3DMD_UV) && vboUV)     { gfx::DeleteBuffer(vboUV);  vboUV = 0; }
             if ((comp & W3DMD_FACES) && vboIdx) { gfx::DeleteBuffer(vboIdx); vboIdx = 0; }
             unsigned geomShow = skinGeomVersion;
-            unsigned poseBe   = skinnedNow ? skinArmature->poseSerial : 0u; // pose ACTUAL del esqueleto (sube al posar/animar)
+            // (+ el serial de las SHAPE KEYS: mover un deslizador cambia la malla sin cambiar la pose; sin esto el VBO quedaba con la forma
+            //  vieja y la expresion solo se veia en Edit Mode, que dibuja por otro camino)
+            unsigned poseBe   = skinnedNow ? (skinArmature->poseSerial ^ (shapeSerial * 0x9E3779B1u))
+                              : shaped ? ((shapeSerial * 0x9E3779B1u) | 1u) : 0u; // pose ACTUAL (esqueleto y/o formas)
             const bool posOwn = !(comp & W3DMD_POS);
             // atributos ESTATICOS (col/uv/idx + pos/nor base): re-subir solo al cambiar la geometria
-            if (vboGeomVer != geomShow || vboVertN != vertexSize || (posOwn && !vboPos)) { UploadVBO(posBuf, norBuf, false); vboGeomVer = geomShow; vboSkinFrame = lastSkinFrame; vboPoseSerial = poseBe; vboPoseSkinned = skinnedNow; }
+            if (vboGeomVer != geomShow || vboVertN != vertexSize || (posOwn && !vboPos)) { UploadVBO(posBuf, norBuf, false); vboGeomVer = geomShow; vboSkinFrame = lastSkinFrame; vboPoseSerial = poseBe; vboPoseSkinned = skinnedNow || shaped; }
             // POSE skinneada: el VBO de pos/nor ya tiene la pose ACTUAL? Se compara por SERIAL, no por # de frame: posar
             // un hueso o elegir un clip en el MISMO frame cambia la pose sin cambiar el frame -> el chequeo por frame la
             // daba por "ya subida" y quedaba la malla STALL (el bug: el esqueleto se movia pero la malla no).
@@ -2892,7 +2921,10 @@ void Mesh::RenderObject() {
                 // beneficio de orbitar un personaje pausado).
                 bool animatingActive = (poseBe != vboPoseSerialPrev);
                 if (!animatingActive) { UploadVBO(posBuf, norBuf, true); vboSkinFrame = lastSkinFrame; vboPoseSerial = poseBe; vboPoseSkinned = true; poseInVBO = true; }
-            } else if (!skinnedNow && vboPoseSkinned) {
+            } else if (shaped && (vboPoseSerial != poseBe || !vboPoseSkinned)) {
+                // formas sin esqueleto: subir cuando se mueve un deslizador
+                UploadVBO(posBuf, norBuf, true); vboPoseSerial = poseBe; vboPoseSkinned = true;
+            } else if (!skinnedNow && !shaped && vboPoseSkinned) {
                 // armature removido, o la malla paso a dibujarse RIGIDA -> re-subir el bind (sino queda la ultima pose)
                 UploadVBO(posBuf, norBuf, true); vboPoseSkinned = false;
             }
@@ -3351,17 +3383,74 @@ void Mesh::RenderObject() {
         if (!solid && !useGen && !drawVBO && !w3dRenderNoLight && !w3dRenderNormalColor && !w3dRenderAlpha &&
             norBuf && posBuf && vertexSize > 0 && passFilter <= 0) {
             float thickness = 0.0f;
+            Material* outlineMat = NULL;   // el de mayor grosor: de el sale el color del borde
             for (size_t g = 0; g < materialsGroup.size(); g++) {
                 Material* mt = materialsGroup[g].DisplayMaterial();
-                if (mt && mt->outline > thickness) thickness = mt->outline;
+                if (mt && mt->outline > thickness) { thickness = mt->outline; outlineMat = mt; }
             }
             if (thickness > 0.0f) {
+                gfx::WrittenShaderUse(0, NULL);   // el casco va en un color plano: sin el shader escrito del ultimo material dibujado
+                // color del borde: negro, o el de la entrada "mtOutline" de un shader escrito (el MToon de un VRM)
+                float outlineRGB[3] = { 0.0f, 0.0f, 0.0f };
+                if (outlineMat->shaderOn && !outlineMat->shaderValues.empty()) {
+                    W3dShaderValues::const_iterator oc = outlineMat->shaderValues.find("mtOutline");
+                    if (oc != outlineMat->shaderValues.end() && oc->second.type == W3dShaderColor && oc->second.explicitValue)
+                        for (int k = 0; k < 3; k++) outlineRGB[k] = oc->second.value[k];
+                }
                 Matrix4 W; GetWorldMatrix(W);
                 const float dx = W.m[12] - g_renderCamPos.x, dy = W.m[13] - g_renderCamPos.y, dz = W.m[14] - g_renderCamPos.z;
-                const float k = thickness * sqrtf(dx * dx + dy * dy + dz * dz) / 127.0f;   // (normales de 8 bits)
+                // "mundo" (mtMeta.x = 1, ver VrmMToon): ancho fijo en la escena, se achica al alejarse. El resto
+                // ("pantalla" y los materiales comunes): parejo en la pantalla, crece con la distancia
+                float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+                W3dShaderValues::const_iterator mm = outlineMat->shaderValues.find("mtMeta");
+                if (mm != outlineMat->shaderValues.end() && mm->second.value[0] > 0.5f && mm->second.value[0] < 1.5f)
+                    dist = 1.5f;   // la distancia de referencia con la que se convirtio el ancho (kOutlineRefDist)
+                const float k = thickness * dist / 127.0f;   // (normales de 8 bits)
                 outlinePos.resize((size_t)vertexSize * 3);
                 GLfloat* cp = &outlinePos[0];
-                for (int v = 0; v < vertexSize * 3; v++) cp[v] = posBuf[v] + norBuf[v] * k;
+                // en una arista dura cada cara tiene SUS vertices con normales distintas y el casco se abria: se empuja
+                // con la normal PROMEDIO de los vertices que comparten posicion (solo el contorno; el sombreado no cambia)
+                // los grupos se arman ACA, por posicion base (posRep / vertCtrlPoint pueden no estar o no estar soldados)
+                {
+                    static std::vector<int> same, table;   // solo se usan durante este dibujo
+                    static std::vector<float> sum;
+                    size_t cap = 16;
+                    while (cap < (size_t)vertexSize * 2) cap *= 2;
+                    table.assign(cap, -1);
+                    same.resize((size_t)vertexSize);
+                    for (int v = 0; v < vertexSize; v++) {
+                        const GLfloat* a = &vertex[v * 3];
+                        unsigned h = 2166136261u;
+                        for (int c = 0; c < 3; c++) {
+                            union { float f; unsigned u; } bits;
+                            bits.f = a[c] + 0.0f;   // -0 y 0 son el mismo punto
+                            h = (h ^ bits.u) * 16777619u;
+                        }
+                        size_t at = (size_t)(h ^ (h >> 15)) & (cap - 1);
+                        while (table[at] >= 0) {
+                            const GLfloat* b = &vertex[table[at] * 3];
+                            if (a[0] == b[0] && a[1] == b[1] && a[2] == b[2]) break;
+                            at = (at + 1) & (cap - 1);
+                        }
+                        if (table[at] < 0) table[at] = v;
+                        same[(size_t)v] = table[at];
+                    }
+                    sum.assign((size_t)vertexSize * 3, 0.0f);
+                    for (int v = 0; v < vertexSize; v++) {
+                        const int g = same[(size_t)v];
+                        for (int c = 0; c < 3; c++) sum[(size_t)g * 3 + c] += (float)norBuf[v * 3 + c];
+                    }
+                    for (int v = 0; v < vertexSize; v++) {
+                        const int g = same[(size_t)v];
+                        const float x = sum[(size_t)g * 3], y = sum[(size_t)g * 3 + 1], z = sum[(size_t)g * 3 + 2];
+                        const float len = sqrtf(x * x + y * y + z * z);
+                        const float s = len > 0.001f ? 127.0f * k / len : 0.0f;
+                        // normales opuestas (lamina de dos caras): se anulan, queda la propia
+                        cp[v * 3]     = posBuf[v * 3]     + (s > 0.0f ? x * s : norBuf[v * 3] * k);
+                        cp[v * 3 + 1] = posBuf[v * 3 + 1] + (s > 0.0f ? y * s : norBuf[v * 3 + 1] * k);
+                        cp[v * 3 + 2] = posBuf[v * 3 + 2] + (s > 0.0f ? z * s : norBuf[v * 3 + 2] * k);
+                    }
+                }
                 gfx::Disable(gfx::Texture2D);
                 gfx::MixTexturesOff();
                 gfx::Disable(gfx::Lighting);
@@ -3370,7 +3459,7 @@ void Mesh::RenderObject() {
                 gfx::Disable(gfx::ColorMaterial);
                 gfx::AlphaTest(0.0f);
                 gfx::Disable(gfx::Blend);
-                gfx::Color4f(0.0f, 0.0f, 0.0f, 1.0f);
+                gfx::Color4f(outlineRGB[0], outlineRGB[1], outlineRGB[2], 1.0f);
                 gfx::Enable(gfx::CullFace);
                 gfx::CullFrontalFaces(true);
                 gfx::VertexPointer3f(0, cp);
@@ -3380,8 +3469,27 @@ void Mesh::RenderObject() {
                     if (!mt || mt->outline <= 0.0f) continue;
                     const MaterialGroup& dgrp = usePvs ? pvsGroups[g] : materialsGroup[g];
                     if (dgrp.indicesDrawnCount < 3) continue;
+                    // material con recorte por alfa (MASK de un VRM): la textura esconde parte de la malla. El casco tiene que
+                    // respetarlo, o esas partes ocultas aparecen en el color del borde. Mismo truco del pase plano: RGB = color
+                    // plano del borde, ALPHA = el de la textura (+ el recorte)
+                    const bool cut = mt->alphaTest > 0.0f && mt->texture && mt->textureOn && uv != NULL;
+                    if (cut) {
+                        gfx::Enable(gfx::Texture2D);
+                        gfx::BindTexture(mt->texture->iID);
+                        gfx::TexFilter(!gfx::PixelatedGlobal() && mt->filtered); gfx::TexWrap(mt->repeat);
+                        gfx::EnableArray(gfx::TexCoordArray);
+                        gfx::TexCoordPointer2f(0, uv);
+                        gfx::TexEnvAlphaOnly(true);
+                        gfx::AlphaTest(mt->alphaTest);
+                    }
                     if (iboRam) { gfx::BindIndexVBO(iboRam); gfx::DrawTrianglesVBO(dgrp.indicesDrawnCount, dgrp.startDrawn); }
                     else gfx::DrawTriangles(dgrp.indicesDrawnCount, &idxC[dgrp.startDrawn]);
+                    if (cut) {
+                        gfx::TexEnvAlphaOnly(false);
+                        gfx::Disable(gfx::Texture2D);
+                        gfx::DisableArray(gfx::TexCoordArray);
+                        gfx::AlphaTest(0.0f);
+                    }
                 }
                 gfx::CullFrontalFaces(false);
                 gfx::VertexPointer3f(0, posBuf);

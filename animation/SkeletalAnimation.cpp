@@ -1,9 +1,11 @@
+#include "animation/W3dSpring.h"   // spring bones (pelo/ropa)
 #include "animation/SkeletalAnimation.h"
 #include "W3dNames.h"   // LA regla de nombres unicos (compartida)
 #include <algorithm>   // sort (frames del motion trail)
 #include "objects/Armature.h"
 #include "animation/W3dAnimSet.h"   // clips COMPARTIDOS: copy-on-write antes de editar (W3dOwnArmatureAnims)
 #include "objects/Mesh.h"
+#include "base/W3dInteractionState.h"   // InteractionMode/EditMode: en Edicion de huesos se ve el REPOSO (como Blender)
 #include "math/Matrix4.h"
 #include <cstdio>
 #include <stdio.h>  // sprintf GLOBAL (C99): en Symbian/STLport <cstdio> puede dejarlo solo en std::
@@ -351,12 +353,26 @@ static Vector3 NodeToYup(const Vector3& v){ return Vector3(v.x, v.z, -v.y); }
 Matrix4 SkelNodeToYupMat(){ return MatrixNodeToYup(); }
 Matrix4 SkelMatRotEuler(const Vector3& deg, int order){ return MatRotEuler(deg, order); }
 // world (rot+trans) del hueso 'bone' en espacio NODO, con la POSE actual (poseT/R/S). Identidad si no hay hueso/padre.
+// TRASLACION BLOQUEADA de un hueso (Pose Mode): como en Blender, un hueso CONECTADO a su padre no se separa.
+// En un rig glTF/VRM/autorado el flag 'connected' arranca en true en TODOS los huesos (el importador no lo
+// toca), asi que solo traba si de verdad esta soldado (head == tail del padre, misma tolerancia que BoneEdit).
+// Un hueso con la punta suelta conserva su traslacion (se puede mover con G). FBX: el flag a secas, como siempre.
+// UNICA regla: la comparten el evaluador de pose, el world de pose y el transform G/R/S.
+bool W3dBoneTranslationLocked(const Armature* a, int i){
+    if (!a || i < 0 || i >= (int)a->bones.size()) return false;
+    const W3dBone& b = a->bones[i];
+    if (!b.connected || b.parent < 0 || b.parent >= (int)a->bones.size()) return false;
+    if (a->skinGltf) return (b.head - a->bones[b.parent].tail).LengthSq() < 1e-8f;
+    return true;
+}
 Matrix4 SkelBoneWorldNode(Armature* a, int bone){
     Matrix4 I; I.Identity();
     if (!a || bone < 0 || bone >= (int)a->bones.size()) return I;
     size_t N = a->bones.size();
     std::vector<Matrix4> local(N);
-    for (size_t i = 0; i < N; i++){ W3dBone& b = a->bones[i]; local[i] = LocalMat(b.poseT, b.poseR, b.poseS, b.preRot, b.rotOrder); }
+    for (size_t i = 0; i < N; i++){ W3dBone& b = a->bones[i];
+        // con la traslacion bloqueada el world sale del reposo, igual que lo dibuja EvaluatePoseSkeleton
+        local[i] = LocalMat(W3dBoneTranslationLocked(a, (int)i) ? b.restT : b.poseT, b.poseR, b.poseS, b.preRot, b.rotOrder); }
     return WorldMat(a->bones, local, bone);
 }
 // extrae el euler (grados) de la parte rotacional de M en el orden FBX. Inversa exacta de MatRotEuler para order 0
@@ -1210,6 +1226,66 @@ float W3dSkeletonTrackClipFrame(int start, float scale, float repeat, int c0, in
 }
 
 float g_poseFraction = 0.0f;   // (ver SkeletalAnimation.h)
+// RIG IMPORTADO (glTF/VRM) EDITADO en Edit Mode: head/tail son DATA del usuario, pero el FK de la pose sale de
+// restT/restR (el reposo del importador). PrepareAuthoredSkin no toca un rig importado, asi que al mover una
+// punta en Edicion el FK seguia con el reposo VIEJO: en Pose los huesos volvian a su sitio viejo con la punta
+// nueva y quedaban despegados ("deformados y desconectados"). Aca el reposo SIGUE a las cabezas editadas:
+//   - SOLO la traslacion local de cada hueso cambia (restT = inv(lineal del padre) * (head - head del padre)); la
+//     orientacion de cada marco no se toca (los clips y los constraints siguen hablando el mismo idioma);
+//   - el skin se corrige con E = mundoNuevo * inv(mundoViejo): inverseBind' = inv(E) * inverseBind, asi en reposo la
+//     malla queda EXACTAMENTE donde estaba (como Blender: mover un hueso en Edicion no arrastra la malla);
+//   - la pose ya editada se conserva (poseT corre el mismo delta).
+// Idempotente (se puede llamar en cada paso del arrastre) y sin costo si nada cambio. No-op en autorados/FBX.
+void W3dResyncImportedRest(Armature* a){
+    if (!a || a->bones.empty() || !a->skinGltf || a->skinAuthored) return;
+    const size_t N = a->bones.size();
+    for (size_t i = 0; i < N; i++) if (!a->bones[i].hasRest) return;
+    std::vector<Matrix4> local(N), wOld(N), wNew(N);
+    for (size_t i = 0; i < N; i++) local[i] = LocalOf(a->bones[i]);
+    WorldAll(a->bones, local, wOld, N);
+    std::vector<Vector3> newT(N);
+    bool any = false;
+    for (size_t i = 0; i < N; i++){
+        const W3dBone& b = a->bones[i];
+        Vector3 t;
+        if (b.parent >= 0 && b.parent < (int)N)
+            t = LinearInverse(wOld[(size_t)b.parent]) * (b.head - a->bones[(size_t)b.parent].head);
+        else t = b.head;                       // raiz: el local es el mundo
+        newT[i] = t;
+        if ((t - b.restT).LengthSq() > 1e-10f) any = true;
+    }
+    if (!any) return;
+    for (size_t i = 0; i < N; i++){ W3dBone& b = a->bones[i];
+        const Vector3 d = newT[i] - b.restT;
+        b.restT = newT[i];
+        b.poseT = b.poseT + d;                 // lo posado se conserva
+    }
+    for (size_t i = 0; i < N; i++) local[i] = LocalOf(a->bones[i]);
+    WorldAll(a->bones, local, wNew, N);
+    for (size_t i = 0; i < N; i++){ W3dBone& b = a->bones[i];
+        Matrix4 E = wNew[i] * wOld[i].Inverse();
+        Matrix4 Einv = E.Inverse();
+        b.skinInvBind = Einv * b.skinInvBind;
+        b.skinA       = Einv * b.skinA;
+        b.bind        = E * b.bind;
+        b.tlNode      = E * b.tlNode;
+    }
+}
+
+// ---- EDICION DE HUESOS = REPOSO (como Blender) ----
+// En Edit Mode del armature se ve el reposo (pose T): ni los huesos ni la malla siguen la pose de Pose Mode, y editar
+// el reposo NO toca la pose. Al salir, la pose vuelve tal cual (relativa al reposo nuevo). Costo cero fuera de Edicion.
+struct W3dPoseStash { Vector3 pT, pR, pS, rT, rR, rS; };
+static std::map<Armature*, std::map<std::string, W3dPoseStash> > sPoseStash;   // armature -> hueso (por nombre) -> su pose guardada
+void W3dPoseStashForget(const Armature* a){ sPoseStash.erase((Armature*)a); }   // el armature se destruye en Edicion: no dejar su pose guardada
+static bool W3dArmEditRest(Armature* a){ return InteractionMode == EditMode && ActiveObj == (Object*)a; }
+static bool W3dSameV3(const Vector3& u, const Vector3& v){ return u.x == v.x && u.y == v.y && u.z == v.z; }
+// pose = pose guardada + (reposo nuevo - reposo viejo): con el reposo intacto es la pose EXACTA de antes
+static Vector3 W3dPoseOnRest(const Vector3& pose, const Vector3& oldRest, const Vector3& newRest){
+    if (W3dSameV3(oldRest, newRest)) return pose;
+    return Vector3(newRest.x + (pose.x - oldRest.x), newRest.y + (pose.y - oldRest.y), newRest.z + (pose.z - oldRest.z));
+}
+
 void EvaluatePoseSkeleton(Armature* a, int frame){
     if (!a) return;
     // REENTRADA: juntando los targets de SUS constraints se llego de vuelta aca (un target que cuelga de
@@ -1275,10 +1351,45 @@ void EvaluatePoseSkeleton(Armature* a, int frame){
         a->mixSignature = signature;
         animPlay = -777;
     }
+    // EDICION DE HUESOS: se muestra el reposo sin tocar la pose guardada (poseT/R/S); al salir se restaura.
+    const bool editRest = W3dArmEditRest(a);
+    {
+        std::map<Armature*, std::map<std::string, W3dPoseStash> >::iterator st = sPoseStash.find(a);
+        if (editRest) {
+            if (st == sPoseStash.end()) {   // ENTRAR: guardar la pose y poner el reposo en su lugar
+                std::map<std::string, W3dPoseStash>& m = sPoseStash[a];
+                for (size_t i = 0; i < a->bones.size(); i++) {
+                    W3dBone& b = a->bones[i]; W3dPoseStash ps;
+                    ps.pT = b.poseT; ps.pR = b.poseR; ps.pS = b.poseS; ps.rT = b.restT; ps.rR = b.restR; ps.rS = b.restS;
+                    m[b.name] = ps;
+                    b.poseT = b.restT; b.poseR = b.restR; b.poseS = b.restS;
+                }
+                a->poseDirty = true;
+            }
+            // no se lee la curva mientras se edita (sino el reposo pisaria la pose); si algo pidio recalcular (editar
+            // huesos), se recalcula igual con el reposo
+            if (frameChanged) a->poseDirty = true;
+            frameChanged = false;
+            a->lastPoseFrame = frame; a->lastPoseAnim = animPlay; a->lastPoseFrameF = frameF;
+        } else if (st != sPoseStash.end()) {   // SALIR: devolver la pose (relativa al reposo, que pudo cambiar)
+            for (size_t i = 0; i < a->bones.size(); i++) {
+                W3dBone& b = a->bones[i];
+                std::map<std::string, W3dPoseStash>::iterator f = st->second.find(b.name);
+                if (f == st->second.end()) continue;   // hueso nuevo: queda en reposo
+                const W3dPoseStash& ps = f->second;
+                b.poseT = W3dPoseOnRest(ps.pT, ps.rT, b.restT);
+                b.poseR = W3dPoseOnRest(ps.pR, ps.rR, b.restR);
+                b.poseS = W3dPoseOnRest(ps.pS, ps.rS, b.restS);
+            }
+            sPoseStash.erase(st);
+            frameChanged = false; a->poseDirty = true;   // recalcular con la pose restaurada, sin releer la curva
+            a->lastPoseFrame = frame; a->lastPoseAnim = animPlay; a->lastPoseFrameF = frameF;
+        }
+    }
     // CONSTRAINTS DE HUESO: lo que leen de AFUERA se junta ACA, antes del FK (ver BoneConsPrefetch). Si
     // cambio (arrastraron el target del IK, se movio el armature) la pose se recalcula aunque el frame sea
     // el mismo, sin refrescar poseT/R/S desde la curva (igual que posando a mano).
-    const bool hasCons = a->HasBoneConstraints();
+    const bool hasCons = !editRest && a->HasBoneConstraints();   // (en Edicion de huesos: reposo puro)
     bool consChanged = false;
     Matrix4 consWa; consWa.Identity();
     if (hasCons) {
@@ -1287,7 +1398,14 @@ void EvaluatePoseSkeleton(Armature* a, int frame){
         a->consEvaluating = false;
         if (sig != a->consSignature) { a->consSignature = sig; consChanged = true; }
     }
-    if (!frameChanged && !a->poseDirty && !consChanged) return;
+    // SPRING BONES: pasos pendientes del reloj (o el objeto se movio) fuerzan recalcular aunque el frame no cambie.
+    // Solo rigs glTF/autorados (FK estandar Y-up). Sin springs prendidos no cuesta nada (un find en un mapa vacio).
+    const bool hasSpr = !editRest && a->skinGltf && W3dSpringActive(a);
+    Matrix4 sprWa; sprWa.Identity();
+    bool sprDue = false;
+    if (hasSpr) { a->GetWorldMatrix(sprWa); sprDue = W3dSpringDue(a, sprWa); }
+    if (!frameChanged && !a->poseDirty && !consChanged && !sprDue) return;
+    if (hasSpr && (frameChanged || a->poseDirty || consChanged)) W3dSpringTouch(a);   // la pose base cambio: el pelo despierta
     a->lastPoseFrame = frame; a->lastPoseAnim = animPlay; a->lastPoseFrameF = frameF;
     a->poseDirty = false;
     a->poseSerial++; // la pose se RECALCULA -> las mallas skinneadas re-deforman/re-suben el VBO aunque el frame no cambie
@@ -1378,7 +1496,13 @@ void EvaluatePoseSkeleton(Armature* a, int frame){
             local[i] = Tdelta * Lcorrect * deltaRot;
         } else {
             // FK desde la POSE (editable): LocalMat con la PreRotation del reposo cacheado (la misma cuenta)
-            local[i] = MatTrans(b.poseT) * rest.pre[i] * MatRotEuler(b.poseR, b.rotOrder) * MatScale(b.poseS);
+            // hueso CONECTADO (head == tail del padre): como en Blender la traslacion esta bloqueada, solo rota/escala;
+            // si no, mover una extremidad la despega del cuerpo.
+            Vector3 tr = b.poseT;
+            if (W3dBoneTranslationLocked(a, (int)i)){
+                tr = b.restT;   // flag 'connected' (Alt+P lo apaga) Y soldado: el hueso queda pegado a su padre en Pose Mode
+            }
+            local[i] = MatTrans(tr) * rest.pre[i] * MatRotEuler(b.poseR, b.rotOrder) * MatScale(b.poseS);
         }
     }
     // MUNDO por hueso; head animado en espacio nodo -> Y-up (el Object de la armature aplica la escala 0.01 al dibujar)
@@ -1386,6 +1510,8 @@ void EvaluatePoseSkeleton(Armature* a, int frame){
     WorldAll(a->bones, local, world, N);   // FK NORMAL: el MOVIMIENTO correcto del hueso
     // los CONSTRAINTS de hueso (IK, Copy*, Track To...): sobre el mundo del FK, antes del skin y del dibujo
     if (hasCons) BoneConsPass(a, local, world, consWa);
+    // los SPRING BONES van DESPUES del FK y los constraints: modifican world[] (y con el sus hijos, el skin y el dibujo)
+    if (hasSpr) W3dSpringEval(a, sprWa, world);
     for (size_t i = 0; i < N; i++){
         headNode[i] = world[i] * Vector3(0,0,0);      // display = FK normal (el hueso rota/se mueve bien)
         // Child Of: el mundo del hueso en el MISMO espacio que el display (glTF ya es Y-up; FBX es nodo Z-up)
@@ -1514,11 +1640,31 @@ static void SkinUpdateAabb(Mesh* m){
 #endif
 static std::vector<float> gSkinMats;
 static std::vector<unsigned char> gSaneSkin;
-static void SkinCollectBones(Armature* a){
+// la malla puede tener transform PROPIO respecto de su armature (hija movida/escalada en modo objeto). Los huesos viven en
+// el espacio del armature y los vertices en el de la malla: sin esto giraban desde otro punto y la malla se estiraba.
+// rel = malla -> armature. Solo rigs hechos en el editor (los importados ya vienen en un mismo espacio).
+static bool SkinRel(Armature* a, const Mesh* m, Matrix4& rel, Matrix4& inv){
+    if (!a->skinAuthored) return false;
+    Matrix4 Wa, Wm, iWa;
+    a->GetWorldMatrix(Wa); ((Mesh*)m)->GetWorldMatrix(Wm);
+    Matrix4::InvertAffine(Wa, iWa);
+    rel = iWa * Wm;
+    bool moved = false;
+    for (int k = 0; k < 16; k++) {
+        const float d = rel.m[k] - ((k % 5) == 0 ? 1.0f : 0.0f);
+        if (d > 0.0001f || d < -0.0001f) moved = true;
+    }
+    if (moved) Matrix4::InvertAffine(rel, inv);
+    return moved;
+}
+static void SkinCollectBones(Armature* a, const Mesh* m){
+    Matrix4 rel, inv;
+    const bool own = SkinRel(a, m, rel, inv);
     const size_t nb = a->bones.size();
     gSkinMats.resize(nb * 12 + 12); gSaneSkin.resize(nb + 1);
     for (size_t b = 0; b < nb; b++){
-        const float* mm = a->bones[b].skinMatrix.m; float* d = &gSkinMats[b * 12];
+        const Matrix4 sm = own ? inv * a->bones[b].skinMatrix * rel : a->bones[b].skinMatrix;
+        const float* mm = sm.m; float* d = &gSkinMats[b * 12];
         d[0]=mm[0]; d[1]=mm[1]; d[2]=mm[2]; d[3]=mm[4]; d[4]=mm[5]; d[5]=mm[6];
         d[6]=mm[8]; d[7]=mm[9]; d[8]=mm[10]; d[9]=mm[12]; d[10]=mm[13]; d[11]=mm[14];
         bool sane = true;
@@ -1618,6 +1764,7 @@ int SkinRigidBone(Mesh* m){
         SkinMesh(m);
     }
     const int b = m->skinRigidBone;
+    { Matrix4 rel, inv; if (SkinRel(a, m, rel, inv)) return -1; }   // (con transform propio: por el camino completo)
     if (b < 0 || b >= (int)a->bones.size() || !a->bones[b].hasSkin) return -1;
     EvaluatePoseSkeleton(a, CurrentFrame);   // (la matriz del hueso al cuadro actual; cacheado)
     const float* mm = a->bones[b].skinMatrix.m;
@@ -1861,7 +2008,7 @@ void SkinMesh(Mesh* m){
                 }
                 const float* cpdI = m->shapeCpDelta.empty() ? NULL : &m->shapeCpDelta[0];
                 // 5) SOLO los CPs sucios: re-mezclar su matriz y re-aplicarla a SUS render-verts
-                SkinCollectBones(a);
+                SkinCollectBones(a, m);
                 const bool doNI = doN && m->skinNormals;
                 for (size_t q = 0; q < dirty.size(); q++){
                     const int c = dirty[q]; m->skinCpDirty[(size_t)c] = 0;
@@ -1891,7 +2038,7 @@ void SkinMesh(Mesh* m){
         for (int i = 0; i < fc; i++) m->skinVertex[i] = m->vertex[i];
         if (doN) for (int i = 0; i < fc; i++) m->skinNormals[i] = m->normals[i];
     }
-    SkinCollectBones(a);
+    SkinCollectBones(a, m);
     const int nb = (int)a->bones.size();
     for (int c = 0; c < nCtrl; c++) SkinPoint(m, c, nb, cpd, doN);
     // REFERENCIA del skinning incremental: la pose/formas que ESTE pase completo dejo aplicadas
