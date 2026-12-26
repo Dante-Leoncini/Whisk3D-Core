@@ -3591,6 +3591,7 @@ static Object* JsonObjectCreate(JVal* j, Object* parent, const std::string& base
             }
             b.poseT = b.restT; b.poseR = b.restR; b.poseS = b.restS;
             // el roll del marco (solo constraints) y el STACK de constraints del hueso (ausentes = sin)
+            b.visible = JB(e, "visible", true);
             b.displayShapeName = JS(e, "displayShape", "");
             b.displayScale = JF(e, "displayScale", 1.0f);
             if (!(b.displayScale > 0.0f)) b.displayScale = 1.0f;

@@ -131,6 +131,8 @@ void PrepareSkin(Armature* a);
 void PrepareAuthoredSkin(Armature* a);
 // rig IMPORTADO (glTF/VRM) editado en Edit Mode: el reposo del FK sigue a head/tail (ver SkeletalAnimation.cpp). No-op si no aplica.
 void W3dResyncImportedRest(Armature* a);
+// Set a validated parent while preserving the imported joint rest frame.
+void W3dSetBoneParentKeepRest(Armature* arm, int bone, int parent);
 // traslacion del hueso bloqueada en Pose Mode (conectado y soldado a su padre). Regla unica del evaluador y del transform.
 bool W3dBoneTranslationLocked(const Armature* a, int i);
 // seleccion de la formula de skinning (para A/B testing headless con 'skinformula' del harness):

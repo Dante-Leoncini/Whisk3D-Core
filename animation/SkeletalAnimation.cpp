@@ -1232,7 +1232,7 @@ float g_poseFraction = 0.0f;   // (ver SkeletalAnimation.h)
 // nueva y quedaban despegados ("deformados y desconectados"). Aca el reposo SIGUE a las cabezas editadas:
 //   - SOLO la traslacion local de cada hueso cambia (restT = inv(lineal del padre) * (head - head del padre)); la
 //     orientacion de cada marco no se toca (los clips y los constraints siguen hablando el mismo idioma);
-//   - el skin se corrige con E = mundoNuevo * inv(mundoViejo): inverseBind' = inv(E) * inverseBind, asi en reposo la
+//   - el skin se corrige con inverseBind' = inv(mundoNuevo) * mundoViejo * inverseBind, asi en reposo la
 //     malla queda EXACTAMENTE donde estaba (como Blender: mover un hueso en Edicion no arrastra la malla);
 //   - la pose ya editada se conserva (poseT corre el mismo delta).
 // Idempotente (se puede llamar en cada paso del arrastre) y sin costo si nada cambio. No-op en autorados/FBX.
@@ -1264,9 +1264,9 @@ void W3dResyncImportedRest(Armature* a){
     WorldAll(a->bones, local, wNew, N);
     for (size_t i = 0; i < N; i++){ W3dBone& b = a->bones[i];
         Matrix4 E = wNew[i] * wOld[i].Inverse();
-        Matrix4 Einv = E.Inverse();
-        b.skinInvBind = Einv * b.skinInvBind;
-        b.skinA       = Einv * b.skinA;
+        const Matrix4 correction = wNew[i].Inverse() * wOld[i];
+        b.skinInvBind = correction * b.skinInvBind;
+        b.skinA       = correction * b.skinA;
         b.bind        = E * b.bind;
         b.tlNode      = E * b.tlNode;
     }
@@ -2369,6 +2369,38 @@ static BakeBonePose BakeDecompose(const Matrix4& local, const W3dBone& bone, con
     result.r = BakeNearEuler(W3dEulerFromMatrix(rotation, bone.rotOrder), reference, bone.rotOrder);
     return result;
 }
+
+void W3dSetBoneParentKeepRest(Armature* arm, int index, int parent) {
+    W3dBone& bone=arm->bones[index];
+    if (bone.parent==parent) return;
+    // Authored joints rebuild from their endpoints. The FBX bind-FK path
+    // already stores global joint frames. Imported TRS joints store locals.
+    if (bone.hasRest && !arm->skinAuthored && !arm->skinRebuildFK) {
+        const size_t count=arm->bones.size();
+        std::vector<Matrix4> locals(count), worlds(count);
+        for (size_t i=0;i<count;++i) locals[i]=LocalOf(arm->bones[i]);
+        WorldAll(arm->bones,locals,worlds,count);
+        Matrix4 inverseParent;
+        inverseParent.Identity();
+        if (parent<0 || Matrix4::InvertAffine(worlds[parent],inverseParent)) {
+            const BakeBonePose rest=BakeDecompose(inverseParent*worlds[index],bone,bone.restR);
+            // Preserve the manual pose in the same basis, including when
+            // hierarchy editing is invoked from properties outside Edit mode.
+            for (size_t i=0;i<count;++i) {
+                const W3dBone& b=arm->bones[i];
+                locals[i]=MatTrans(b.poseT)*MatRotEuler(b.preRot,0)*MatRotEuler(b.poseR,b.rotOrder)*MatScale(b.poseS);
+            }
+            WorldAll(arm->bones,locals,worlds,count);
+            if (parent<0 || Matrix4::InvertAffine(worlds[parent],inverseParent)) {
+                const BakeBonePose pose=BakeDecompose(inverseParent*worlds[index],bone,bone.poseR);
+                bone.poseT=pose.t; bone.poseR=pose.r; bone.poseS=pose.s;
+            }
+            bone.restT=rest.t; bone.restR=rest.r; bone.restS=rest.s;
+        }
+    }
+    bone.parent=parent;
+}
+
 
 static void BakeWriters(const Armature* arm, int owner, const W3dConstraint& constraint, std::vector<int>& bones) {
     if (constraint.type == W3dConstraintType::IK) BoneIKChain(arm, owner, constraint, bones);

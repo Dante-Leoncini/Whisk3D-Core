@@ -2760,7 +2760,7 @@ void SelectAllForced(bool IncludeCollections){
         g_editMesh->EditSelectAll(true); // edit: seleccionar todos los sub-elementos
     } else if (InteractionMode == PoseMode && ActiveObj && ActiveObj->getType() == ObjectType::armature){
         Armature* a = (Armature*)ActiveObj; // Pose Mode: A selecciona TODOS los huesos (antes no hacia nada)
-        for (size_t b = 0; b < a->bones.size(); b++) a->bones[b].select = true;
+        for (size_t b = 0; b < a->bones.size(); b++) a->bones[b].select = a->bones[b].visible;
     } else if (InteractionMode == ObjectMode && SceneCollection){
         DeselectAll(IncludeCollections);
         SceneCollection->SelectComplete(IncludeCollections);
@@ -2774,7 +2774,7 @@ void InvertSelection(bool IncludeCollections){
         g_editMesh->EditInvert(); // edit: invertir la seleccion de sub-elementos
     } else if (InteractionMode == PoseMode && ActiveObj && ActiveObj->getType() == ObjectType::armature){
         Armature* a = (Armature*)ActiveObj; // Pose Mode: Invert togglea el select de cada hueso
-        for (size_t b = 0; b < a->bones.size(); b++) a->bones[b].select = !a->bones[b].select;
+        for (size_t b = 0; b < a->bones.size(); b++) a->bones[b].select = a->bones[b].visible && !a->bones[b].select;
         if (a->activeBone >= 0 && a->activeBone < (int)a->bones.size() && !a->bones[a->activeBone].select) a->activeBone = -1; // el activo quedo deseleccionado
     } else if (InteractionMode == ObjectMode && SceneCollection){
         ObjSelects.clear();
