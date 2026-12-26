@@ -366,7 +366,7 @@ static int UFind(std::vector<int>& uf, int x){ while (uf[x]!=x) x=uf[x]; return 
 //   3 By Distance -> los verts a <= dist entre si se agrupan y cada grupo va a su centro
 // Cada grupo se suelda a UN vertice; las caras que colapsan a <3 verts distintos y las aristas que quedan en un
 // punto se descartan (no tiene sentido que existan). Free function (accede a los miembros publicos del Mesh).
-void MergeVertsEdit(Mesh* m, int mode, float dist, const Vector3& cursorLocal) {
+void MergeVertsEdit(Mesh* m, int mode, float dist, const Vector3& cursorLocal, bool captureUndo) {
     if (!m) return;
     m->EnsureEdit();
     if (!m->edit || !m->vertex) return;
@@ -460,7 +460,7 @@ void MergeVertsEdit(Mesh* m, int mode, float dist, const Vector3& cursorLocal) {
     }
     if (!something) return; // nada para soldar
 
-    UndoCaptureMeshGeo(m); // Ctrl+Z: snapshot antes del merge
+    if (captureUndo) UndoCaptureMeshGeo(m);
 
     // 3) mover los gpu verts que mergean a su destino (GenerateRender re-splitea por normal -> conserva el flat shading)
     //    El guard re-ancla sharp/seam (claves por POSICION) al cerrar el scope: sin el, soldar
@@ -3312,13 +3312,13 @@ bool Mesh::OrientFacesToward(const std::vector<int>& list, const Vector3& eye, c
     return true;
 }
 
-bool Mesh::FlipNormalsEdit() {
+bool Mesh::FlipNormalsEdit(bool captureUndo) {
     EnsureEdit();
     if (!edit || !vertex || vertexSize <= 0 || faces3d.empty()) return false;
     std::vector<char> target;
     OrientationTargets(*this, target);
     if (std::find(target.begin(), target.end(), 1) == target.end()) return false;
-    UndoCaptureMeshGeo(this);
+    if (captureUndo) UndoCaptureMeshGeo(this);
     PopulateLayers();
     ReverseMeshFaces(this, target);
     EditSelSnap keep; edit->SaveSelection(keep);
@@ -4105,6 +4105,7 @@ std::string Mesh::ModifierName(int i) const {
 //  La editable (vertex/faces3d) queda INTACTA (se edita esa). Por ahora solo el MIRROR. Clipping = pendiente.
 // ============================================================================
 void Mesh::FreeMeshModified() {
+    genBakedColors.clear();
     delete[] genVertex; delete[] genNormals; delete[] genUV; delete[] genColor; delete[] genFaces;
     genVertex=NULL; genNormals=NULL; genUV=NULL; genColor=NULL; genFaces=NULL;
     genVertexSize=0; genFacesSize=0; genMaterialsGroup.clear(); genBordersBuf.clear(); genLinesIdx.clear(); genValid=false;
@@ -4175,6 +4176,8 @@ static bool EdgeInPlaneMirror(Mesh* m, int ra, int rb){
 // arma SIN las caras ocultas, asi lo que se oculta desaparece tambien del resultado (antes con un modificador se seguia
 // viendo todo y ocultar no servia). Solo para DIBUJAR (GenerateMeshModified): aplicar el modificador usa la malla entera
 static bool g_buildSkipHidden = false;
+static Mesh* modifierColorSource=NULL;
+static const GLubyte* modifierColors=NULL;
 // arma la PolyMesh desde faces3d: deduplica los verts de render por POSICION (posRep) -> verts topologicos.
 void BuildPolyMesh(Mesh* m, PolyMesh& W, bool trackCorners, std::vector<int>* sourceVertices) {
     // el juego compilado carga el .w3db SIN los bloques de edicion (faces3d/posRep): si esta
@@ -4208,6 +4211,7 @@ void BuildPolyMesh(Mesh* m, PolyMesh& W, bool trackCorners, std::vector<int>* so
                 if (e->faceHid[ef] && e->faceSrc[ef] >= 0 && e->faceSrc[ef] < (int)hiddenF.size()) hiddenF[(size_t)e->faceSrc[ef]] = 1;
         }
     }
+    const GLubyte* colors=m==modifierColorSource ? modifierColors : m->vertexColor;
     int nextCorner = 0;
     for (size_t f=0; f<m->faces3d.size(); f++){ const std::vector<int>& idx=m->faces3d[f].idx;
         const int firstCorner = nextCorner; nextCorner += (int)idx.size();
@@ -4219,7 +4223,7 @@ void BuildPolyMesh(Mesh* m, PolyMesh& W, bool trackCorners, std::vector<int>* so
             const GLfloat* uvCoord = uvMap ? &uvMap->uv[(firstCorner + c)*2] : m->uv ? &m->uv[gi*2] : NULL;
             uv.push_back(uvCoord ? uvCoord[0] : 0.0f);
             uv.push_back(uvCoord ? uvCoord[1] : 0.0f);
-            for (int q=0;q<4;q++) col.push_back(m->vertexColor?m->vertexColor[gi*4+q]:(unsigned char)255);
+            for (int q=0;q<4;q++) col.push_back(colors ? colors[gi*4+q] : (unsigned char)255);
         }
         // CORNERS REPETIDOS seguidos (el mismo vertice topologico dos veces: el polo de una esfera UV es un quad con un
         // lado colapsado) -> uno solo. Para Catmull-Clark esa arista de largo cero rompia el polo (salia en punta);
@@ -5134,7 +5138,7 @@ void W3dTriangulateFace(const float* pos, const std::vector<int>& idx, std::vect
 static void PolyARenderVerts(const PolyMesh& W, bool smooth,
         std::vector<GLfloat>& gvp, std::vector<GLbyte>& gvn, std::vector<GLfloat>& gvu, std::vector<GLubyte>& gvc,
         std::vector<std::vector<int> >& poly, std::vector<int>& polyMat, std::vector<int>* polySmooth = NULL,
-        std::vector<int>* polySrc = NULL) {
+        std::vector<int>* polySrc = NULL, const PolyMesh* baked = NULL, std::vector<GLubyte>* bakedColors = NULL) {
     std::vector<char> isSmooth(W.F.size(), 0);
     for (size_t f=0; f<W.F.size(); f++){ const int fs = PolySmoothOf(W, f); isSmooth[f] = (fs >= 0) ? (fs != 0) : smooth; }
     std::vector<Vector3> faceN(W.F.size());
@@ -5158,10 +5162,13 @@ static void PolyARenderVerts(const PolyMesh& W, bool smooth,
             memcpy(buf+p,&px,4);p+=4; memcpy(buf+p,&py,4);p+=4; memcpy(buf+p,&pz,4);p+=4;
             memcpy(buf+p,&u0,4);p+=4; memcpy(buf+p,&u1,4);p+=4;
             buf[p++]=(char)nx;buf[p++]=(char)ny;buf[p++]=(char)nz; buf[p++]=(char)r;buf[p++]=(char)g;buf[p++]=(char)b;buf[p++]=(char)a;
+            const GLubyte* bakedRGBA=baked ? &baked->Fcol[f][c*4] : NULL;
+            if (bakedRGBA) { memcpy(buf+p,bakedRGBA,4); p+=4; }
             std::string key(buf,p); std::map<std::string,int>::iterator it=mp.find(key); int gi;
             if (it!=mp.end()) gi=it->second;
             else { gi=(int)(gvp.size()/3); gvp.push_back(px);gvp.push_back(py);gvp.push_back(pz);
                 gvn.push_back(nx);gvn.push_back(ny);gvn.push_back(nz); gvu.push_back(u0);gvu.push_back(u1);
+                if (bakedRGBA) bakedColors->insert(bakedColors->end(),bakedRGBA,bakedRGBA+4);
                 gvc.push_back(r);gvc.push_back(g);gvc.push_back(b);gvc.push_back(a); mp[key]=gi; }
             ci[c]=gi;
         }
@@ -5656,7 +5663,18 @@ void Mesh::GenerateMeshModified() {
 
     std::vector<GLfloat> gvp; std::vector<GLbyte> gvn; std::vector<GLfloat> gvu; std::vector<GLubyte> gvc;
     std::vector<std::vector<int> > poly; std::vector<int> polyMat, polySmooth, polySrc;
-    PolyARenderVerts(W, smooth, gvp,gvn,gvu,gvc, poly, polyMat, &polySmooth, &polySrc);
+    // Run the same interpolation on the chosen layer, preserving both the editable and baked streams.
+    PolyMesh alternate;
+    const GLubyte* baked=BakedLayerColors();
+    bool alternateValid=false;
+    if (baked) {
+        modifierColorSource=this; modifierColors=baked; g_buildSkipHidden=true;
+        bool unused=false;
+        alternateValid=Mesh_ApplyStack(this,g_modRenderMode,alternate,unused) && alternate.F==W.F;
+        modifierColorSource=NULL; modifierColors=NULL; g_buildSkipHidden=false;
+    }
+    PolyARenderVerts(W,smooth,gvp,gvn,gvu,gvc,poly,polyMat,&polySmooth,&polySrc,
+                     alternateValid ? &alternate : NULL,&genBakedColors);
     // triangular los poligonos (fan) para el render GL
     std::vector<MeshIndex> tri; std::vector<int> triMat, triSrc;
     for (size_t f=0; f<poly.size(); f++){ int m=(int)poly[f].size();
@@ -6571,7 +6589,14 @@ void Mesh::BuildRenderMesh(bool recomputeNormals, const std::vector<GLbyte>* byC
             renderUV[k] = &uvExtra[k][0];
         if (cornerUV[k] || renderUV[k]) extraUV.push_back(k);
     }
-    std::vector<char> keyBuffer(44 + 8 * extraUV.size());
+    std::vector<const GLubyte*> extraColors;
+    for (size_t k=0; k<colorLayers.size(); ++k) {
+        ColorLayer* layer=colorLayers[k];
+        if (layer && layer!=cl && layer->color.size()==(size_t)nC*4 && nC)
+            extraColors.push_back(&layer->color[0]);
+    }
+    bakedColorStream.clear();
+    std::vector<char> keyBuffer(44 + 8 * extraUV.size() + 4 * extraColors.size());
     char* buf = &keyBuffer[0];
     bool tCol = cl && !cl->perVertex && (int)cl->color.size()==nC*4;
     bool tNor = (normals != NULL);
@@ -6603,6 +6628,9 @@ void Mesh::BuildRenderMesh(bool recomputeNormals, const std::vector<GLbyte>* byC
                 const size_t k = extraUV[i];
                 const GLfloat* value = cornerUV[k] ? cornerUV[k] + L*2 : renderUV[k] + gv*2;
                 memcpy(buf + p, value, 8); p += 8;
+            }
+            for (size_t k=0;k<extraColors.size();++k) {
+                memcpy(buf+p,extraColors[k]+L*4,4); p+=4;
             }
             buf[p++]=(char)nbx;buf[p++]=(char)nby;buf[p++]=(char)nbz;
             buf[p++]=(char)r;buf[p++]=(char)g;buf[p++]=(char)b;buf[p++]=(char)a;
@@ -7445,9 +7473,7 @@ void Mesh::FreeLayers(bool includeGroups) {
 }
 
 // cantidad de CORNERS (esquinas de cara): a esto se indexan las capas por-corner.
-int Mesh::CountCorners() const {
-    int n=0; for (size_t f=0;f<faces3d.size();f++) n += (int)faces3d[f].idx.size(); return n;
-}
+
 
 // crea las capas iniciales desde los arrays de render (uv[]/vertexColor[]) si no hay
 // ninguna. Por CORNER (orden de faces3d): corner L=(cara f, esquina c) -> vert GPU
@@ -7504,6 +7530,7 @@ void Mesh::PopulateLayers() {
 // activa o al editar una capa. (Sin re-split de verts: las capas de PopulateLayers/duplicadas
 // comparten el seam del render; cambiar seams es FASE 4 con GenerateRender.)
 void Mesh::ApplyLayersToRender(bool updateModifiers) {
+    bakedColorStream.clear();
     EnsureEditMesh(this);
     int nC = CountCorners();
     if (nC <= 0) return;

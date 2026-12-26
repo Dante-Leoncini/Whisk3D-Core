@@ -8,6 +8,7 @@
 // ============================================================================
 
 #include "w3dGraphics.h"
+#include "graphics/PSXRaster.h"
 #include "graphics/w3dTexture.h"
 #include "w3dBackend.h"   // el namespace propio del backend (varios en un ejecutable)
 
@@ -994,6 +995,125 @@ int  WrittenShaderCompile(const char*, const char*, char* log, int logMax){
 }
 void WrittenShaderDelete(int){}
 void WrittenShaderUse(int, const WrittenShaderParams*){}
+#ifdef W3D_PSX_DESKTOP_GL
+// Desktop compatibility GL supplies the existing client arrays as built-in attributes.
+#include "../PSXAtlasUniforms.inl"
+struct PSXProgram {
+    PSXAtlasLocations atlas; GLint atlasSampler;
+    GLuint id;
+    bool failed;
+    GLint depth, range, viewport, textured, cutoff, grid, rows, shadowOn, shadowTex;
+    GLint eye, surface, transmission, lamps, affine, panorama;
+};
+static PSXProgram psxPrograms[3] = {};
+bool PreparePSXRaster(bool pixel, bool atlas) {
+    PSXProgram& p=psxPrograms[atlas ? 2 : (int)pixel];
+    if (p.id) return true;
+    if (p.failed || !glGetString(GL_SHADING_LANGUAGE_VERSION)) return false;
+    const char* source = "#version 120\n"
+        "uniform sampler2D base; uniform bool textured; uniform float cutoff,panorama; uniform vec4 vp, grid;\n"
+        "varying vec3 psxUVQ; varying vec3 psxSun; uniform sampler2D shade; uniform bool shadowOn;\n"
+        "uniform vec4 shadowDepth, shadowRange;\n"
+        W3D_PSX_SHADOW_FADE
+        W3D_PSX_FRAGMENT
+        "void main(){ vec4 c=gl_Color; vec3 visibility=vec3(1.0);"
+        "if(shadowOn) visibility=mix(vec3(1.0),texture2D(shade,psxUVQ.xy/psxUVQ.z).rgb,psxShadowWeight(gl_FragCoord.z*2.0-1.0,shadowDepth,shadowRange)); c.rgb+=psxSun*visibility; if(textured) c*=texture2D(base,psxBaseUV(gl_TexCoord[0].xy,panorama));"
+        "vec2 p=gl_FragCoord.xy-vp.xy; p.y=grid.z-p.y-grid.y; p.x+=grid.x;"
+        "gl_FragColor=psxColor(c,p*(240.0/grid.z),cutoff,grid.w); }";
+    const char* vertex = "#version 120\n"
+        "varying vec3 psxUVQ; varying vec3 psxSun; uniform vec4 rows[3];\n"
+        "void main(){ psxSun=gl_Normal; psxUVQ=vec3(dot(rows[0],gl_Vertex),dot(rows[1],gl_Vertex),dot(rows[2],gl_Vertex));"
+        "gl_Position=gl_Vertex; gl_FrontColor=gl_Color; gl_BackColor=gl_Color;"
+        "gl_TexCoord[0]=gl_MultiTexCoord0; }";
+    if (pixel) {
+        vertex = "#version 120\n" W3D_PSX_PIXEL_VERTEX
+            "uniform vec4 rows[3]; uniform float affine; varying vec3 psxUVQ;\n"
+            "void main(){gl_Position=gl_Vertex; psxVertex(gl_Vertex,gl_Normal,gl_MultiTexCoord0.xy,gl_Color,affine);"
+            "psxUVQ=vec3(dot(rows[0],gl_Vertex),dot(rows[1],gl_Vertex),dot(rows[2],gl_Vertex));}";
+        source = "#version 120\n" W3D_PSX_PIXEL_FRAGMENT W3D_PSX_SHADOW_FADE W3D_PSX_FRAGMENT
+            "uniform sampler2D base,shade; uniform bool textured,shadowOn; uniform float cutoff,panorama; "
+            "uniform vec4 vp,grid,shadowDepth,shadowRange; varying vec3 psxUVQ;\n"
+            "void main(){vec3 shadow=vec3(1.0); if(shadowOn) shadow=mix(shadow,texture2D(shade,psxUVQ.xy/psxUVQ.z).rgb,"
+            "psxShadowWeight(gl_FragCoord.z*2.0-1.0,shadowDepth,shadowRange)); vec4 c=psxIlluminate(shadow); "
+            "if(textured) c*=texture2D(base,psxBaseUV(psxTexQ.xy/psxTexQ.z,panorama)); vec2 p=gl_FragCoord.xy-vp.xy; p.y=grid.z-p.y-grid.y; p.x+=grid.x;"
+            "gl_FragColor=psxColor(c,p*(240.0/grid.z),cutoff,grid.w);}";
+    }
+    GLuint vs = glCreateShader(GL_VERTEX_SHADER);
+    glShaderSource(vs, 1, &vertex, NULL);
+    glCompileShader(vs);
+    GLuint shader = glCreateShader(GL_FRAGMENT_SHADER);
+    if (atlas) {
+        const char* parts[]={"#version 120\n#define W3D_PSX_ATLAS\n",source+strlen("#version 120\n")};
+        glShaderSource(shader,2,parts,NULL);
+    } else glShaderSource(shader, 1, &source, NULL);
+    glCompileShader(shader);
+    GLuint program = glCreateProgram();
+    glAttachShader(program, vs);
+    glAttachShader(program, shader);
+    glLinkProgram(program);
+    glDeleteShader(vs);
+    glDeleteShader(shader);
+    GLint ok = 0;
+    glGetProgramiv(program, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        glDeleteProgram(program);
+        p.failed = true;
+        return false;
+    }
+    p.atlas.Locate(program); p.atlasSampler=glGetUniformLocation(program,"psxAtlas");
+    p.id = program;
+    p.eye = glGetUniformLocation(program,"psxEyeFromClip");
+    p.surface = glGetUniformLocation(program,"psxSurface");
+    p.transmission = glGetUniformLocation(program,"psxTransmission");
+    p.lamps = glGetUniformLocation(program,"psxLamps[0]");
+    p.affine = glGetUniformLocation(program,"affine");
+    p.panorama = glGetUniformLocation(program,"panorama");
+    p.depth = glGetUniformLocation(program,"shadowDepth"); p.range = glGetUniformLocation(program,"shadowRange");
+    p.viewport = glGetUniformLocation(program, "vp");
+    p.textured = glGetUniformLocation(program, "textured");
+    p.rows = glGetUniformLocation(program, "rows[0]");
+    p.shadowTex = glGetUniformLocation(program, "shade");
+    p.shadowOn = glGetUniformLocation(program, "shadowOn");
+    p.grid = glGetUniformLocation(program, "grid");
+    p.cutoff = glGetUniformLocation(program, "cutoff");
+    return true;
+}
+void UsePSXRaster(bool on, const int vp[4], bool textured, float cutoff, const float grid[4], const PSXShadowMask& shadow, const PSXPixelUniforms* lighting, bool affine, bool panorama) {
+    const PSXProgram& p=psxPrograms[lighting && lighting->atlas ? 2 : (int)(lighting != NULL)];
+    glUseProgram(on ? p.id : 0);
+    if (!on) return;
+    if (lighting) {
+        if (lighting->atlas) {
+            GLMT_ACTIVE(GL_TEXTURE2);
+            glBindTexture(GL_TEXTURE_2D,W3dPSXAtlasTexture());
+            GLMT_ACTIVE(GL_TEXTURE0);
+            glUniform1i(p.atlasSampler,2);
+            p.atlas.Upload(*lighting);
+        }
+        glUniformMatrix4fv(p.eye,1,GL_FALSE,lighting->eyeFromClip);
+        glUniform4fv(p.surface,1,lighting->surface);
+        glUniform4fv(p.transmission,1,lighting->transmission);
+        if (lighting->surface[3]>0) glUniform4fv(p.lamps,6*(int)lighting->surface[3],lighting->lamps[0][0]);
+        glUniform1f(p.affine,affine ? 1.f : 0.f);
+    }
+    glUniform4f(p.viewport, (float)vp[0], (float)vp[1], (float)vp[2], (float)vp[3]);
+    glUniform1i(p.textured, textured ? 1 : 0);
+    glUniform1i(p.shadowOn, shadow.texture != 0);
+    if (shadow.texture) {
+        GLMT_ACTIVE(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, shadow.texture);
+        gMixTexId = shadow.texture;
+        gMixTexFilter = gMixTexRepeat = -1;
+        GLMT_ACTIVE(GL_TEXTURE0);
+        glUniform1i(p.shadowTex, 1);
+        glUniform4fv(p.depth, 1, shadow.depth); glUniform4fv(p.range, 1, shadow.range);
+        glUniform4fv(p.rows, 3, &shadow.row[0][0]);
+    }
+    glUniform1f(p.panorama,panorama ? 1.f : 0.f);
+    glUniform1f(p.cutoff, cutoff);
+    glUniform4fv(p.grid, 1, grid);
+}
+#endif
 void TexEnvDot3(bool on) {
     int destination = on ? 2 : 0;   // 2=dot3 0=modulate
     if (gTexEnvCache == destination) return;
@@ -1088,13 +1208,15 @@ void Color4fv(const float* c) { Color4f(c[0], c[1], c[2], c[3]); }
 // que nublaba toda la vista)
 #else
 #endif
-void FogStart(float z)    { W3D_GLC(glFogf(GL_FOG_START, z)); }
-void FogEnd(float z)      { W3D_GLC(glFogf(GL_FOG_END, z)); }
-void FogColor(const float* c) { W3D_GLC(glFogfv(GL_FOG_COLOR, c)); }
+static float fogStartValue = 0, fogEndValue = 1, fogColorValue[4] = {};
+static int fogModeValue = 1;
+void FogStart(float z)    { fogStartValue = z; W3D_GLC(glFogf(GL_FOG_START, z)); }
+void FogEnd(float z)      { fogEndValue = z; W3D_GLC(glFogf(GL_FOG_END, z)); }
+void FogColor(const float* c) { memcpy(fogColorValue,c,sizeof(fogColorValue)); W3D_GLC(glFogfv(GL_FOG_COLOR, c)); }
 #ifdef W3D_DREAMCAST
-void FogMode(int m)       { W3D_GLC(glFogi(GL_FOG_MODE, m == 2 ? GL_EXP2 : (m == 1 ? GL_EXP : GL_LINEAR))); }
+void FogMode(int m)       { fogModeValue = m; W3D_GLC(glFogi(GL_FOG_MODE, m == 2 ? GL_EXP2 : (m == 1 ? GL_EXP : GL_LINEAR))); }
 #else
-void FogMode(int m)       { W3D_GLC(glFogf(GL_FOG_MODE, (float)(m == 2 ? GL_EXP2 : (m == 1 ? GL_EXP : GL_LINEAR)))); }
+void FogMode(int m)       { fogModeValue = m; W3D_GLC(glFogf(GL_FOG_MODE, (float)(m == 2 ? GL_EXP2 : (m == 1 ? GL_EXP : GL_LINEAR)))); }
 #endif
 void FogDensity(float d) { W3D_GLC(glFogf(GL_FOG_DENSITY, d)); }
 
@@ -1209,10 +1331,107 @@ void MaterialPBR(float, float, float, float, bool) {}
 bool MaterialMaps(unsigned, unsigned, unsigned, unsigned, unsigned) { return false; }   // (pipeline fijo: sin shaders)
 void AmbientSH(const float*, const float*) {}   // (pipeline fijo: la sonda va por el ambiente de GL o por CPU)
 bool ShadowsSupported() { return false; }   // (sin shaders: las sombras van por la CPU, RealTimeShadows.cpp)
+#ifdef W3D_PSX_DESKTOP_GL
+// Compatibility OpenGL uses the same packed depth atlas as GLES for PSX materials.
+static struct {
+    GLuint program, fbo, texture, depth;
+    GLint limit, width, height, previousFbo, viewport[4], scissor[4];
+    GLfloat clear[4];
+    GLboolean scissorOn, dither;
+} psxMap = {};
+int ShadowMapBegin(int w,int h) {
+    if (!psxMap.program) {
+        const char* vs="#version 120\nvoid main(){gl_Position=ftransform();}";
+        const char* fs="#version 120\nvoid main(){vec2 d=fract(clamp(gl_FragCoord.z,0.0,0.99999)*vec2(1.0,255.0)); "
+                       "d.x-=d.y/255.0; gl_FragColor=d.xyxy;}";
+        GLuint v=glCreateShader(GL_VERTEX_SHADER), f=glCreateShader(GL_FRAGMENT_SHADER);
+        glShaderSource(v,1,&vs,NULL); glCompileShader(v);
+        glShaderSource(f,1,&fs,NULL); glCompileShader(f);
+        GLuint program=glCreateProgram();
+        glAttachShader(program,v); glAttachShader(program,f); glLinkProgram(program);
+        glDeleteShader(v); glDeleteShader(f);
+        GLint linked=0;
+        glGetProgramiv(program,GL_LINK_STATUS,&linked);
+        if (!linked) { glDeleteProgram(program); return 0; }
+        psxMap.program=program;
+        GLint textureLimit=0, depthLimit=0;
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE,&textureLimit);
+        glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE,&depthLimit);
+        psxMap.limit=textureLimit<depthLimit ? textureLimit : depthLimit;
+    }
+    if (w>psxMap.limit || h>psxMap.limit) return 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING,&psxMap.previousFbo);
+    const bool fresh=psxMap.width!=w || psxMap.height!=h;
+    if (fresh) {
+        if (!psxMap.texture) {
+            glGenTextures(1,&psxMap.texture); glGenRenderbuffers(1,&psxMap.depth);
+            glGenFramebuffers(1,&psxMap.fbo);
+        }
+        GLMT_ACTIVE(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D,psxMap.texture);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,NULL);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+        GLMT_ACTIVE(GL_TEXTURE0);
+        GLint previousDepth=0;
+        glGetIntegerv(GL_RENDERBUFFER_BINDING,&previousDepth);
+        glBindRenderbuffer(GL_RENDERBUFFER,psxMap.depth);
+        glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT24,w,h);
+        glBindRenderbuffer(GL_RENDERBUFFER,previousDepth);
+        glBindFramebuffer(GL_FRAMEBUFFER,psxMap.fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,psxMap.texture,0);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,psxMap.depth);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE) {
+            glBindFramebuffer(GL_FRAMEBUFFER,psxMap.previousFbo);
+            psxMap.width=psxMap.height=0;
+            return 0;
+        }
+        psxMap.width=w; psxMap.height=h;
+    } else glBindFramebuffer(GL_FRAMEBUFFER,psxMap.fbo);
+    glGetIntegerv(GL_VIEWPORT,psxMap.viewport); glGetIntegerv(GL_SCISSOR_BOX,psxMap.scissor);
+    glGetFloatv(GL_COLOR_CLEAR_VALUE,psxMap.clear);
+    psxMap.scissorOn=glIsEnabled(GL_SCISSOR_TEST); psxMap.dither=glIsEnabled(GL_DITHER);
+    glDisable(GL_DITHER); glDisable(GL_SCISSOR_TEST); glClearColor(1,1,1,1);
+    glUseProgram(psxMap.program);
+    return fresh ? 2 : 1;
+}
+void ShadowMapBox(int x,int y,int w,int h,bool clear) {
+    glViewport(x,y,w,h);
+    if (!clear) return;
+    glEnable(GL_SCISSOR_TEST); glScissor(x,y,w,h);
+    glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT); glDisable(GL_SCISSOR_TEST);
+}
+void ShadowMapFinish() {
+    W3dPSXAtlasTexture()=psxMap.texture;
+    glUseProgram(0);
+    glBindFramebuffer(GL_FRAMEBUFFER,psxMap.previousFbo);
+    const GLint* v=psxMap.viewport; glViewport(v[0],v[1],v[2],v[3]);
+    v=psxMap.scissor; glScissor(v[0],v[1],v[2],v[3]);
+    if (psxMap.scissorOn) glEnable(GL_SCISSOR_TEST);
+    if (psxMap.dither) glEnable(GL_DITHER);
+    const GLfloat* c=psxMap.clear; glClearColor(c[0],c[1],c[2],c[3]);
+}
+#else
 int ShadowMapBegin(int, int) { return 0; }
 void ShadowMapBox(int, int, int, int, bool) {}
 void ShadowMapFinish() {}
-void ShadowReceptors(const float*) {}
+#endif
+void ShadowReceptors(const float* range) {
+    static bool overlay = false;
+    static float savedStart, savedEnd, savedColor[4]; static int savedMode;
+    if (range && !overlay) {
+        savedStart = fogStartValue; savedEnd = fogEndValue; savedMode = fogModeValue;
+        memcpy(savedColor, fogColorValue, sizeof(savedColor));
+        const float white[4] = {1,1,1,1};
+        FogMode(0); FogStart(range[1]); FogEnd(range[2]); FogColor(white); Enable(Fog);
+        overlay = true;
+    } else if (!range && overlay) {
+        FogMode(savedMode); FogStart(savedStart); FogEnd(savedEnd); FogColor(savedColor);
+        overlay = false;
+    }
+}
 void ShadowReceive(int) {}
 bool CaptureBegin(int, int) { return false; }   // (sin la imagen fuera de pantalla: la sonda de tiempo real no se dibuja)
 void CaptureFinish() {}
@@ -2628,4 +2847,12 @@ bool g_xray               = false; // X-Ray OFF por defecto (lo togglea el menu 
 namespace w3dEngine { namespace W3D_BACKEND_NS {
 #include "w3dBackendFill.inc"
 } }
+#endif
+
+#if defined(W3D_MULTIBACKEND) && !defined(__ANDROID__)
+// Desktop GL can read its depth buffer directly, including cutouts and procedural geometry.
+bool W3dReadFixedDepth(int x,int y,int w,int h,float* out) {
+    glReadPixels(x,y,w,h,GL_DEPTH_COMPONENT,GL_FLOAT,out);
+    return glGetError()==GL_NO_ERROR;
+}
 #endif

@@ -1,4 +1,6 @@
 #include "Materials.h"
+#include "Textures.h"
+#include <algorithm>
 #include "W3dNames.h"     // nombres unicos (misma regla que objetos/huesos/grupos)
 #include "w3dGraphics.h"  // w3dEngine::Mezcla*: los codigos de mezcla (W3dMaterialIsLight)
 #include <math.h>         // cosf / sinf: la matriz de la transformacion UV
@@ -6,7 +8,7 @@
 Material* FactoryMaterial(Material* m) {
     if (m) {
         m->fastShader = true;
-        m->perPixel = w3dEngine::ShadingPerPixelSupported();
+        m->perPixel = false;
     }
     return m;
 }
@@ -90,8 +92,8 @@ Material::Material(const std::string& newName, bool MaterialDefaultFlag, bool Ha
       rtRoughness(0.5f), rtMetallic(0.0f),
       chrome(false), reflectMode(0), reflectionProbe(false),
       normalMap(false), normalTexture(NULL), textureB(NULL), mixB(0.0f), toon(0), outline(0.0f),
-      perPixel(false), fastShader(false), psxShader(false), psxSnap(1.0f), lightIndirect(false), lines(false), thicknessLine(1.0f),
-      interpolation(0), texture(NULL), shininess(12.0f) { // interpolacion 0 = lineal (suave), 1 = closest (pixel); igual en TODOS los sistemas
+      perPixel(false), fastShader(false), psxShader(false), lightIndirect(false), lines(false), thicknessLine(1.0f),
+      interpolation(0), texture(NULL), shininess(12.0f), bakedEnabled(true), bakedConfigured(false) { // interpolacion 0 = lineal (suave), 1 = closest (pixel); igual en TODOS los sistemas
     // defaults que eran inicializadores de clase (C++11)
     diffuse[0] = diffuse[1] = diffuse[2] = diffuse[3] = 1.0f;
     specular[0] = specular[1] = specular[2] = 0.3f; specular[3] = 1.0f;
@@ -106,7 +108,7 @@ Material::Material(const std::string& newName, bool MaterialDefaultFlag, bool Ha
     textureOffset[0] = textureOffset[1] = 0.0f;
     { static unsigned sSerial = 0; serial = ++sSerial; }   // (no se recicla: ver Material::serial)
     posedByCurves = false;
-    shaderOn = false; shaderId = 0; shaderState = 0; shaderScreen = false; shaderTime = false; shaderCPU = NULL;
+    shaderOn = false; shaderSceneLighting = false; shaderCompiledLighting = 0; shaderId = 0; shaderState = 0; shaderScreen = false; shaderTime = false; shaderCPU = NULL;
     if (!MaterialDefaultFlag){
         // los materiales del proyecto son GLOBALES y unicos: el ctor es el unico
         // punto de alta (se auto-registra), asi que uniquificar aca cubre el
@@ -123,6 +125,48 @@ Material::Material(const std::string& newName, bool MaterialDefaultFlag, bool Ha
 }
 
 Material::~Material() {}
+
+void W3dShaderTextureRefs(Material* surface, bool retain) {
+    std::vector<Texture*> slots;
+    for (int k = 0; k < W3D_MAPS; ++k) slots.push_back(surface->MapTexture(k));
+    slots.push_back(surface->textureB);
+    for (size_t i=0; i<surface->layers.size(); ++i) slots.push_back(surface->layers[i].tex);
+    for (size_t i=0; i<slots.size(); ++i) {
+        Texture* t = slots[i];
+        if (!t) continue;
+        if (retain) TextureRetain(t);
+        else if (std::find(Textures.begin(), Textures.end(), t) != Textures.end()) TextureRelease(t);
+    }
+}
+W3dBakedSlot::~W3dBakedSlot() {
+    if (data) { W3dShaderTextureRefs(data, false); delete data; }
+}
+W3dBakedSlot::W3dBakedSlot(const W3dBakedSlot& other) : data(NULL) {
+    if (other.data) { data = new Material(*other.data); W3dShaderTextureRefs(data, true); }
+}
+W3dBakedSlot& W3dBakedSlot::operator=(const W3dBakedSlot& other) {
+    if (this != &other) { W3dBakedSlot copy(other); std::swap(data, copy.data); }
+    return *this;
+}
+Material* Material::EnsureBaked() {
+    if (!bakedConfigured) {
+        Material* slot = baked.data;
+        baked.data = NULL;
+        if (slot) W3dShaderTextureRefs(slot, false);
+        else slot = new Material("", true);
+        const unsigned slotSerial = slot->serial;
+        *slot = *this;
+        slot->serial = slotSerial;
+        W3dShaderTextureRefs(slot, true);
+        slot->shaderOn = false;
+        slot->shaderId = 0; slot->shaderState = 0; slot->shaderCPU = NULL;
+        slot->shaderValues.clear(); slot->shaderInputs.clear(); slot->shaderFile.clear();
+        slot->name = name + " / baked";
+        baked.data = slot;
+        bakedConfigured = bakedEnabled = true;
+    }
+    return baked.data;
+}
 
 static const char* const kMapKeys[W3D_MAPS] = { "base", "normal", "emission", "roughness", "metallic", "alpha", "transmission", "ior" };
 const char* W3dMatMapKey(int m) { return (m >= 0 && m < W3D_MAPS) ? kMapKeys[m] : ""; }

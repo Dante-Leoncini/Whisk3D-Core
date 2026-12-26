@@ -95,6 +95,7 @@ class TexLayer {
         bool baked;   // LUZ HORNEADA (la tarjeta "Bake Lighting"): la textura ya tiene la luz. Mientras esta capa este
                         // prendida el material se dibuja SIN la luz de tiempo real (se sumaria dos veces); sacarla o
                         // apagarla devuelve la luz sola (Material::LightRealTime)
+        unsigned char localDirectLights = 0; // alpha stores their baked direct luminance, scaled like the RGB lightmap
         bool maskSun;   // (horneada) el ALFA de la textura es CUANTO de la luz de cada texel es la luz directa del SOL
                            // : la sombra en tiempo real de lo que se mueve le saca solo eso
                            // y deja la del ambiente y los rebotes, igual que la sombra horneada (se juntan sin costura).
@@ -125,6 +126,15 @@ enum W3dMatMap {
 };
 const char* W3dMatMapKey(int map);            // "base", "normal", "emission", "roughness", "metallic", "alpha", "transmission", "ior"
 int         W3dMatMapByKey(const std::string& c);  // -1 = no es un mapa
+// Owned shader settings. Its address stays stable for property editing and undo.
+struct W3dBakedSlot {
+    Material* data;
+    W3dBakedSlot() : data(NULL) {}
+    W3dBakedSlot(const W3dBakedSlot& other);
+    W3dBakedSlot& operator=(const W3dBakedSlot& other);
+    ~W3dBakedSlot();
+};
+void W3dShaderTextureRefs(Material* surface, bool retain);
 class Material {
     public:
         // defaults en el constructor (Materials.cpp): los inicializadores
@@ -133,6 +143,8 @@ class Material {
         bool filtered;    // filtrado de textura (lineal) o pixel perfect
         bool transparent;
         bool vertexColor;
+        bool namedVertexColor = false; // baked shader reads the color layer chosen on this object
+        bool bakedLitColor = false; // diffuse image or color layer already includes the baked lighting
         bool lighting;
         bool repeat;
         bool uv8bit;
@@ -205,7 +217,6 @@ class Material {
         bool     perPixel;
         bool     fastShader;      // iluminación difusa por vértice, sin las funciones PBR
         bool     psxShader;
-        float    psxSnap; // paso de la grilla en píxeles a 240 líneas; cero desactiva el snap
         bool     UsesPSX() const { return psxShader && !shaderOn; }
         bool     UsesFastShader() const { return fastShader && !shaderOn; }
         bool     UsesReflection() const { return chrome && !UsesFastShader() && !UsesPSX(); }
@@ -256,6 +267,9 @@ class Material {
         // SHADER ESCRITO (objects/WrittenShader.h): con shaderOn, en los backends con shaders el material se dibuja con
         // el archivo de texto 'shaderFile' ("shaders/vidrio.glsl" adentro del proyecto o una ruta del disco)
         bool        shaderOn;
+        bool        shaderSceneLighting; // opt in to lighting the color returned by a custom Fragment
+        int         shaderCompiledLighting;
+        int CustomLightingMode() const { return shaderSceneLighting && lighting ? (perPixel ? 2 : 1) : 0; }
         std::string shaderFile;
         W3dShaderValues shaderValues;
         std::vector<W3dShaderInput> shaderInputs;  // declaraciones del archivo, reconstruidas al compilar
@@ -283,6 +297,13 @@ class Material {
         // EL CABEZAL LO POSO alguna vez (una pista de material le escribio un canal): el guardado lo devuelve a su
         // reposo (W3dMaterialsRestBegin) solo si es asi, como Object::posedByCurves
         bool posedByCurves;
+        bool bakedEnabled, bakedConfigured;
+        W3dBakedSlot baked;
+        Material* EnsureBaked();
+        static Material* Display(Material* m) {
+            return m && m->bakedConfigured && m->bakedEnabled ? m->baked.data : m;
+        }
+
         std::string name;
         // CARPETA cosmetica del outliner por recursos ("Piel/Enemigos"; "" = la raiz). No
         // afecta al render ni al runtime: solo ordena la vista de materiales del editor.

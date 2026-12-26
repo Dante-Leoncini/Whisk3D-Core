@@ -26,10 +26,14 @@
 
 enum W3dPostType {
     W3dPostGrain, W3dPostFocus, W3dPostMotion, W3dPostBloom,
-    W3dPostColorCurve, W3dPostColorRamp, W3dPostInvert, W3dPostGrayscale, W3dPostTypes
+    W3dPostColorCurve, W3dPostColorRamp, W3dPostInvert, W3dPostGrayscale, W3dPostCavity, W3dPostTypes
 };
 // opc: la opcion de si/no del efecto (arriba); v: sus numeros; col: su color (el tinte del bloom)
 struct W3dPostEffect { int type; bool active; bool opt; float v[8]; float col[4]; W3dColorMapping mapping; };
+struct W3dCavity;
+W3dCavity W3dPostCavitySettings(const W3dPostEffect& effect);
+typedef bool (*W3dPostCavityFn)(void*, const W3dPostEffect&, unsigned char*);
+void W3dApplyCavityMask(unsigned char* rgba, const unsigned char* mask, int w, int h, const unsigned char* matte);
 inline bool W3dPostColor(int type) { return type >= W3dPostColorCurve && type <= W3dPostGrayscale; }
 inline bool W3dPostUsesMapping(int type) { return type == W3dPostColorCurve || type == W3dPostColorRamp; }
 int W3dPostNumbers(int type);                    // cuantos de v[] usa (y guarda) ese efecto
@@ -60,13 +64,13 @@ bool W3dPostFocusNumbers(const W3dPostEffect& e, int h, float& focus, float& ran
 
 // POR CPU, sobre una imagen RGBA (filas de arriba abajo). prof = la distancia de cada pixel a la camara en m (NULL si
 // no hay: el desenfoque de campo no hace nada); vec = el pase de movimiento (NULL: el de movimiento no hace nada)
-void W3dPostCPU(unsigned char* rgba, int w, int h, const float* prof, const unsigned char* vec, unsigned seed,
-                bool viewport = false, const unsigned char* premultipliedMatte = NULL);
+bool W3dPostCPU(unsigned char* rgba, int w, int h, const float* prof, const unsigned char* vec, unsigned seed,
+                bool viewport = false, const unsigned char* premultipliedMatte = NULL, W3dPostCavityFn cavity = NULL, void* ctx = NULL);
 
 // POR GPU, sobre el rectangulo (x, y, w, h: coordenadas de GL, desde abajo a la izquierda) de la pantalla, que ya
 // tiene la imagen. Si algun efecto lee datos, 'drawData(ctx, profundidad)' tiene que dibujar en ese mismo rectangulo
 // (lo limpia el) el pase de la PROFUNDIDAD (PassData, 'lejos' es su escala) o el del MOVIMIENTO (PassVectors). false = sin shaders (usar el de CPU)
-bool W3dPostGPU(int x, int y, int w, int h, void (*drawData)(void*, bool depth), void* ctx, float far, unsigned seed);
+bool W3dPostGPU(int x, int y, int w, int h, void (*drawData)(void*, bool depth), void* ctx, float far, unsigned seed, W3dPostCavityFn cavity = NULL);
 // LOS DATOS DE ANTEMANO (el postprocesado en el arbol): la profundidad y/o el movimiento se dibujan y se guardan ANTES
 // de la escena, y W3dPostGPU usa esos en vez de redibujar la escena en el medio del recorrido. Hasta W3dPostDataForget
 bool W3dPostDataPrevious(int x, int y, int w, int h, void (*drawData)(void*, bool depth), void* ctx, bool prof, bool mov);
@@ -74,6 +78,9 @@ void W3dPostDataForget();
 
 // Keep enough overlap for FXAA's bilinear taps when rendering in tiles.
 enum { W3dFXAAPadding = 5 };
+class Object;
+struct W3dCavity;
+bool W3dCavityScreen(int x, int y, int w, int h, const W3dCavity& settings, int samples, Object* root);
 bool W3dFXAAScreen(int x, int y, int w, int h, bool quality);
 bool W3dFXAAImage(std::vector<unsigned char>& rgba, std::vector<unsigned char>& scratch,
                   int w, int h, int maxW, int maxH, bool quality);

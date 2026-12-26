@@ -3,6 +3,7 @@
 #include "io/w3dFilesystem.h"   // leer los cuadros por el Core (disco / pak / APK)
 
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <iomanip>
 #include <cassert>
@@ -170,8 +171,8 @@ void VertexAnimation::UninstantiateFrames() {
         const VertexFrame* f = frames[k];
         if (!f) { own.push_back(0); continue; }
         VertexFrame* n = new VertexFrame();
-        n->frame = f->frame; n->interp = f->interp; n->handleType = f->handleType;
-        n->inDF = f->inDF; n->inDV = f->inDV; n->outDF = f->outDF; n->outDV = f->outDV;
+        *n = *f;
+        n->positions = n->uvs = NULL; n->normals = NULL;
         if (f->positions && nF) { GLfloat* p = new GLfloat[nF]; std::memcpy(p, f->positions, nF * sizeof(GLfloat)); n->positions = p; }
         if (f->normals   && nF) { GLbyte*  p = new GLbyte[nF];  std::memcpy(p, f->normals,   nF); n->normals = p; }
         if (f->uvs       && nU) { GLfloat* p = new GLfloat[nU]; std::memcpy(p, f->uvs, nU * sizeof(GLfloat)); n->uvs = p; }
@@ -208,8 +209,8 @@ VertexAnimation* VertexAnimClone(const VertexAnimation* src, Mesh* newTarget) {
         const VertexFrame* f = src->frames[k];
         if (!f) continue;
         VertexFrame* n = new VertexFrame();
-        n->frame = f->frame; n->interp = f->interp; n->handleType = f->handleType;
-        n->inDF = f->inDF; n->inDV = f->inDV; n->outDF = f->outDF; n->outDV = f->outDV;
+        *n = *f;
+        n->positions = n->uvs = NULL; n->normals = NULL;
         if (f->positions && nF) { GLfloat* p = new GLfloat[nF]; std::memcpy(p, f->positions, nF * sizeof(GLfloat)); n->positions = p; }
         if (f->normals   && nF) { GLbyte*  p = new GLbyte[nF];  std::memcpy(p, f->normals,   nF); n->normals = p; }
         if (f->uvs       && nU) { GLfloat* p = new GLfloat[nU]; std::memcpy(p, f->uvs, nU * sizeof(GLfloat)); n->uvs = p; }
@@ -597,18 +598,20 @@ void VertexAnimClampHandle(bool output, float spanFrames, float& dF, float& dV) 
 }
 
 // el tramo A->B como curva de 2 keyframes (valor 0 -> 1), con los datos del VertexFrame
-static void VertexAnimSegBase(const VertexFrame& A, const VertexFrame& B, AnimProperty& seg) {
-    keyFrame ka; ka.frame = A.frame; ka.value = 0.0f; ka.Interpolation = A.interp;
-    ka.handleType = A.handleType; ka.inDF = A.inDF; ka.inDV = A.inDV; ka.outDF = A.outDF; ka.outDV = A.outDV;
-    keyFrame kb; kb.frame = B.frame; kb.value = 1.0f; kb.Interpolation = B.interp;
-    kb.handleType = B.handleType; kb.inDF = B.inDF; kb.inDV = B.inDV; kb.outDF = B.outDF; kb.outDV = B.outDV;
+static void VertexAnimSegBase(const VertexFrame& A, const VertexFrame& B, AnimProperty& seg, int layer) {
+    const VertexEase& a = A.Ease(layer);
+    const VertexEase& b = B.Ease(layer);
+    keyFrame ka; ka.frame = A.frame; ka.value = 0.0f; ka.Interpolation = a.interp;
+    ka.handleType = a.handleType; ka.inDF = a.inDF; ka.inDV = a.inDV; ka.outDF = a.outDF; ka.outDV = a.outDV;
+    keyFrame kb; kb.frame = B.frame; kb.value = 1.0f; kb.Interpolation = b.interp;
+    kb.handleType = b.handleType; kb.inDF = b.inDF; kb.inDV = b.inDV; kb.outDF = b.outDF; kb.outDV = b.outDV;
     seg.keyframes.clear();
     seg.keyframes.push_back(ka); seg.keyframes.push_back(kb);
 }
 
 void VertexAnimHandlesSegment(const VertexFrame& A, const VertexFrame& B,
-                            float& outDF, float& outDV, float& inDF, float& inDV) {
-    AnimProperty seg; VertexAnimSegBase(A, B, seg);
+                            float& outDF, float& outDV, float& inDF, float& inDV, int layer) {
+    AnimProperty seg; VertexAnimSegBase(A, B, seg, layer);
     seg.EffectiveHandle(0, true,  outDF, outDV);  // resuelve tambien los CALCULADOS (Vector/Auto/...)
     seg.EffectiveHandle(1, false, inDF,  inDV);
     const float span = (float)(B.frame - A.frame);
@@ -616,21 +619,22 @@ void VertexAnimHandlesSegment(const VertexFrame& A, const VertexFrame& B,
     VertexAnimClampHandle(false, span, inDF,  inDV);
 }
 
-float EvalCurveVertexAnim(const VertexFrame& A, const VertexFrame& B, float frame) {
+float EvalCurveVertexAnim(const VertexFrame& A, const VertexFrame& B, float frame, int layer) {
+    const VertexEase& a = A.Ease(layer);
     const int span = B.frame - A.frame;
     if (span <= 0) return 1.0f;                       // keys pisados: manda el derecho
     if (frame <= (float)A.frame) return 0.0f;
     if (frame >= (float)B.frame) return 1.0f;
-    if (A.interp == KfConstant) return 0.0f;          // escalon: A hasta llegar a B
+    if (a.interp == KfConstant) return 0.0f;          // escalon: A hasta llegar a B
     const float t = (frame - (float)A.frame) / (float)span;
-    if (KfIsEasing(A.interp)) return KfEasing(A.interp, t);   // easing: la misma curva que las de transform
-    if (A.interp != KfBezier) return t;               // lineal
+    if (KfIsEasing(a.interp)) return KfEasing(a.interp, t);   // easing: la misma curva que las de transform
+    if (a.interp != KfBezier) return t;               // lineal
     // BEZIER con los handles efectivos CLAMPEADOS al rectangulo del tramo (los MISMOS
     // que dibuja/agarra el editor): los 4 puntos de control quedan en la caja
     // [A.frame..B.frame] x [0..1] -> la cubica es monotona y no se sale de 0..1.
     float aDF, aDV, bDF, bDV;
-    VertexAnimHandlesSegment(A, B, aDF, aDV, bDF, bDV);
-    AnimProperty seg; VertexAnimSegBase(A, B, seg);
+    VertexAnimHandlesSegment(A, B, aDF, aDV, bDF, bDV, layer);
+    AnimProperty seg; VertexAnimSegBase(A, B, seg, layer);
     seg.keyframes[0].handleType = HFree; seg.keyframes[0].outDF = aDF; seg.keyframes[0].outDV = aDV;
     seg.keyframes[1].handleType = HFree; seg.keyframes[1].inDF  = bDF; seg.keyframes[1].inDV  = bDV;
     float v = seg.EvalF(frame, 0.0f);
@@ -720,7 +724,7 @@ void EvalVertexAnim(const VertexAnimation& anim, Mesh* mesh, float frame) {
         if (!A && !B) continue;                       // la capa no tiene keyframes
         float t = 0.0f;
         if (!A) { A = B; B = NULL; }                  // antes del primero: HOLD el primero
-        else if (B) t = EvalCurveVertexAnim(*A, *B, frame);  // el ease COMUN (mismo que dibuja el editor)
+        else if (B) t = EvalCurveVertexAnim(*A, *B, frame, layer);  // el ease COMUN (mismo que dibuja el editor)
         // despues del ultimo: B quedo NULL -> HOLD A (igual que las curvas de canal)
         if (layer == 0) {
             ApplyLayerPos(A, B, t, mesh);
@@ -779,7 +783,13 @@ int VertexAnimSetKey(VertexAnimation& anim, int frame,
             delete[] (GLfloat*)f->uvs;
             f->uvs = tuv;
         }
-        f->interp = interp;
+        // Updating the geometry of an existing key keeps its fitted handles.
+        if (interp != f->interp) {
+            for (int l=0; l<3; ++l)
+                if ((l==0 ? pos!=NULL : l==1 ? tuv!=NULL : nrm!=NULL) && f->localEase.count(l))
+                    f->localEase[l].interp = interp;
+            f->interp = interp;
+        }
         anim.frameCount = (int)anim.frames.size();
         return (int)k;
     }
@@ -826,6 +836,8 @@ bool VertexAnimDeleteLayer(VertexAnimation& anim, int frame, int layer) {
             if (!f->normals) return false;               // este frame no keyframea normales
             delete[] (GLbyte*)f->normals; f->normals = NULL;
         }
+        f->localEase.erase(layer);
+        f->graphMask &= ~(1u << layer);
         if (!f->positions && !f->uvs && !f->normals) {   // sin capas: el frame ya no existe
             delete f;
             anim.frames.erase(anim.frames.begin() + k);
@@ -855,6 +867,7 @@ bool VertexAnimDeleteLayerNormals(VertexAnimation& anim) {
         VertexFrame* f = anim.frames[k];
         if (!f || !f->normals) continue;
         delete[] (GLbyte*)f->normals; f->normals = NULL;
+        f->localEase.erase(2); f->graphMask &= ~4u;
         any = true;
         if (!f->positions && !f->uvs) {                  // era solo-normales: se va entero
             delete f;
@@ -867,8 +880,15 @@ bool VertexAnimDeleteLayerNormals(VertexAnimation& anim) {
 }
 
 void VertexAnimSetInterp(VertexAnimation& anim, int frame, int interp) {
-    for (size_t k = 0; k < anim.frames.size(); ++k)
-        if (anim.frames[k]->frame == frame) { anim.frames[k]->interp = interp; return; }
+    anim.UninstantiateFrames();
+    for (size_t k = 0; k < anim.frames.size(); ++k) {
+        VertexFrame& f = *anim.frames[k];
+        if (f.frame != frame) continue;
+        f.interp = interp;
+        for (std::map<int,VertexEase>::iterator it=f.localEase.begin(); it!=f.localEase.end(); ++it)
+            it->second.interp = interp;
+        return;
+    }
 }
 
 void VertexAnimSort(VertexAnimation& anim) {
@@ -913,7 +933,7 @@ static bool VertexAnimEvalLayerBuffer(const VertexAnimation& anim, int layer, fl
     const VertexFrame* A; const VertexFrame* B;
     VertexAnimLayerAB(anim.frames, layer, frame, &A, &B, ignore);
     if (!A) return false;
-    float t = B ? EvalCurveVertexAnim(*A, *B, frame) : 0.0f;
+    float t = B ? EvalCurveVertexAnim(*A, *B, frame, layer) : 0.0f;
     if (layer == 0 && outF) {
         const size_t n = (size_t)vc * 3;
         if (!B || t <= 0.0f) { for (size_t i = 0; i < n; ++i) outF[i] = A->positions[i]; }
@@ -1065,12 +1085,8 @@ bool VertexAnimMoveKeysSelective(VertexAnimation& anim,
     for (size_t i = 0; i < src.size(); ++i) {
         VertexFrame* q = VertexAnimFrameIn(anim, dst[i], NULL);
         if (!q) {
-            q = new VertexFrame();
+            q = new VertexFrame(ease[i]); // snapshot has no geometry pointers
             q->frame = dst[i];
-            q->interp = ease[i].interp;             // un frame nuevo hereda el ease del movido
-            q->handleType = ease[i].handleType;
-            q->inDF = ease[i].inDF; q->inDV = ease[i].inDV;
-            q->outDF = ease[i].outDF; q->outDV = ease[i].outDV;
             size_t ins = 0;                          // insertar ORDENADO por frame
             while (ins < anim.frames.size() && anim.frames[ins]->frame < dst[i]) ++ins;
             anim.frames.insert(anim.frames.begin() + ins, q);
@@ -1210,6 +1226,135 @@ static unsigned GetU32(const unsigned char* p){
 }
 static float GetF32(const unsigned char* p){ unsigned u=GetU32(p); float f; std::memcpy(&f,&u,4); return f; }
 
+// Legacy curves used consecutive pose numbers. Once edited, the surviving
+// keys retain those ordinates. New keys interpolate between the saved anchors.
+void VertexAnimGraphValues(const std::vector<VertexFrame*>& keys, int layer, std::vector<float>& values) {
+    values.resize(keys.size());
+    size_t last = keys.size();
+    for (size_t i = 0; i < keys.size(); ++i) {
+        if (!(keys[i]->graphMask & (1u << layer))) continue;
+        values[i] = keys[i]->graphValue[layer];
+        if (last == keys.size()) {
+            for (size_t j = 0; j < i; ++j) values[j] = values[i] - float(i-j);
+        } else {
+            const double span = double(keys[i]->frame) - keys[last]->frame;
+            for (size_t j = last+1; j < i; ++j) {
+                const double t = span > 0 ? (double(keys[j]->frame)-keys[last]->frame)/span : 0;
+                values[j] = float(values[last] + t*(values[i]-values[last]));
+            }
+        }
+        last = i;
+    }
+    const size_t first = last == keys.size() ? 0 : last+1;
+    for (size_t i = first; i < keys.size(); ++i)
+        values[i] = first ? values[last] + float(i-last) : float(i);
+}
+
+static double PoseComponent(const VertexFrame& key, int layer, size_t i) {
+    if (layer == 0) return key.positions[i];
+    if (layer == 1) return key.uvs[i];
+    return key.normals[i];
+}
+
+static double UnitControl(double t) { return (std::max)(0.0,(std::min)(1.0,t)); }
+
+// Fit the blend against all components of the original poses. Projecting
+// onto B-A gives the least-squares blend for each old key without storing
+// any removed geometry. Only the two handles facing the gap are replaced.
+static void FitPoseSpan(const std::vector<VertexFrame*>& keys, size_t left, size_t right,
+                        int layer, size_t components) {
+    VertexFrame& a = *keys[left];
+    VertexFrame& b = *keys[right];
+    const double span = double(b.frame)-a.frame;
+    if (span <= 0 || !components) return;
+    double norm = 0;
+    for (size_t i = 0; i < components; ++i) {
+        const double d = PoseComponent(b,layer,i)-PoseComponent(a,layer,i);
+        norm += d*d;
+    }
+    if (norm == 0) return;
+    double aa=0, ab=0, bb=0, ay=0, by=0, previous=0, originalError=0;
+    for (size_t k = left+1; k <= right; ++k) {
+        double progress = 1;
+        if (k != right) {
+            double dot = 0;
+            for (size_t i = 0; i < components; ++i) {
+                const double start = PoseComponent(a,layer,i);
+                dot += (PoseComponent(*keys[k],layer,i)-start)*(PoseComponent(b,layer,i)-start);
+            }
+            progress = dot/norm;
+        }
+        const VertexFrame& p = *keys[k-1];
+        const VertexFrame& q = *keys[k];
+        const double width = double(q.frame)-p.frame;
+        // Integrate by time, including subframes of long or eased segments.
+        for (int j = 0; j < 8; ++j) {
+            const float f = float(p.frame + width*(j+0.5)/8);
+            const double t = (double(f)-a.frame)/span, u = 1-t;
+            const double y = previous + (progress-previous)*EvalCurveVertexAnim(p,q,f,layer);
+            const double x1=3*u*u*t, x2=3*u*t*t, target=y-t*t*t;
+            aa+=width*x1*x1; ab+=width*x1*x2; bb+=width*x2*x2;
+            ay+=width*x1*target; by+=width*x2*target;
+            const double old = EvalCurveVertexAnim(a,b,f,layer)-y;
+            originalError += width*(old*old-target*target);
+        }
+        previous = progress;
+    }
+    const double det = aa*bb-ab*ab;
+    if (det <= 0) return;
+    // Unconstrained fit and each boundary of the [0,1]^2 control box.
+    const double candidates[][2] = {
+        {UnitControl((ay*bb-by*ab)/det),UnitControl((by*aa-ay*ab)/det)},
+        {0,UnitControl(by/bb)}, {1,UnitControl((by-ab)/bb)},
+        {UnitControl(ay/aa),0}, {UnitControl((ay-ab)/aa),1}
+    };
+    int best = -1;
+    double cost = originalError-1e-10*span;
+    for (int i=0; i<5; ++i) {
+        const double x=candidates[i][0], y=candidates[i][1];
+        const double e=aa*x*x + 2*ab*x*y + bb*y*y - 2*(ay*x+by*y);
+        if (e < cost) { best=i; cost=e; }
+    }
+    if (best < 0) return;
+    float df,dv,outerInDF=0,outerInDV=0,outerOutDF=0,outerOutDV=0;
+    if (left) VertexAnimHandlesSegment(*keys[left-1],a,df,dv,outerInDF,outerInDV,layer);
+    if (right+1 < keys.size()) VertexAnimHandlesSegment(b,*keys[right+1],outerOutDF,outerOutDV,df,dv,layer);
+    VertexEase& out = a.EditEase(layer);
+    VertexEase& in = b.EditEase(layer);
+    if (out.handleType != HFree && out.handleType != HAligned) { out.inDF=outerInDF; out.inDV=outerInDV; }
+    if (in.handleType != HFree && in.handleType != HAligned) { in.outDF=outerOutDF; in.outDV=outerOutDV; }
+    out.handleType = in.handleType = HFree;
+    out.interp = KfBezier;
+    out.outDF=float(span/3); out.outDV=float(candidates[best][0]);
+    in.inDF=-out.outDF; in.inDV=float(candidates[best][1]-1);
+}
+
+void VertexAnimDeleteKeysKeepingShape(VertexAnimation& anim, int layer, const std::vector<int>& frames) {
+    if (frames.empty() || layer < 0 || layer > 2) return;
+    anim.UninstantiateFrames();
+    const std::set<int> removed(frames.begin(),frames.end());
+    std::vector<VertexFrame*> keys;
+    for (size_t k=0; k<anim.frames.size(); ++k)
+        if (VertexFrameBrings(anim.frames[k],layer)) keys.push_back(anim.frames[k]);
+    std::vector<float> values;
+    VertexAnimGraphValues(keys,layer,values);
+    size_t last = keys.size();
+    const size_t components = (size_t)(std::max)(0,anim.vcount)*(layer==1 ? 2 : 3);
+    for (size_t k=0; k<keys.size(); ++k) {
+        if (removed.count(keys[k]->frame)) continue;
+        keys[k]->graphValue[layer]=values[k];
+        keys[k]->graphMask |= 1u<<layer;
+        if (last < k && k-last > 1) FitPoseSpan(keys,last,k,layer,components);
+        last = k;
+    }
+    for (size_t k=keys.size(); k-- > 0;) {
+        VertexFrame* key=keys[k];
+        if (!removed.count(key->frame)) continue;
+        if (anim.frames.size()==1 && (int(!!key->positions)+int(!!key->normals)+int(!!key->uvs))==1) break;
+        VertexAnimDeleteLayer(anim,key->frame,layer);
+    }
+}
+
 void VertexAnimSerialize(const VertexAnimation& anim, std::vector<unsigned char>& out){
     out.clear();
     int vc = anim.target ? anim.target->vertexSize : 0;
@@ -1225,7 +1370,10 @@ void VertexAnimSerialize(const VertexAnimation& anim, std::vector<unsigned char>
         if (anim.frames[k]->uvs)     useU = 1;
     }
     out.push_back('W'); out.push_back('3'); out.push_back('D'); out.push_back('V');
-    PutU32(out, 5);                          // version 5: capa de NORMALES propia (bit2 de la mascara)
+    bool withCurveData = false;
+    for (size_t k=0; k<anim.frames.size(); ++k)
+        if (anim.frames[k] && (anim.frames[k]->graphMask || !anim.frames[k]->localEase.empty())) { withCurveData=true; break; }
+    PutU32(out, withCurveData ? 6 : 5);                          // version 5: capa de NORMALES propia (bit2 de la mascara)
     PutU32(out, (unsigned)vc);               // vertexCount
     PutU32(out, useN);                       // useNormals: hay frames con capa de normales
     PutU32(out, useU);                       // useUV (v3+): hay frames con capa UV
@@ -1245,6 +1393,21 @@ void VertexAnimSerialize(const VertexAnimation& anim, std::vector<unsigned char>
         if (layers & 1u) for (size_t i=0;i<nF;i++) PutF32(out, f->positions[i]);
         if (layers & 4u) for (size_t i=0;i<nF;i++) out.push_back((unsigned char)f->normals[i]);
         if (layers & 2u) for (size_t i=0;i<nU;i++) PutF32(out, f->uvs[i]);
+    }
+    // v6 appends per-layer graph heights (bits 0..2) and playback handles
+    // (bits 3..5) after the complete v5 geometry payload.
+    if (withCurveData) for (size_t k=0; k<anim.frames.size(); ++k) {
+        const VertexFrame& f = *anim.frames[k];
+        unsigned mask = f.graphMask;
+        for (int l=0;l<3;++l) if (f.localEase.count(l)) mask |= 8u<<l;
+        out.push_back((unsigned char)mask);
+        for (int l=0;l<3;++l) {
+            if (mask & (1u<<l)) PutF32(out,f.graphValue[l]);
+            if (!(mask & (8u<<l))) continue;
+            const VertexEase& e=f.Ease(l);
+            PutI32(out,e.interp); PutI32(out,e.handleType);
+            PutF32(out,e.inDF); PutF32(out,e.inDV); PutF32(out,e.outDF); PutF32(out,e.outDV);
+        }
     }
 }
 
@@ -1309,6 +1472,24 @@ bool VertexAnimDeserialize(VertexAnimation& anim, const unsigned char* in, size_
             GLfloat* uv = new GLfloat[nU];
             for (size_t i=0;i<nU;i++){ uv[i]=GetF32(in+p); p+=4; }
             f->uvs = uv;
+        }
+    }
+    if (show >= 6) for (size_t k=0; k<anim.frames.size(); ++k) {
+        if (p >= n) { anim.FreeFrames(); return false; }
+        const unsigned mask = in[p++];
+        VertexFrame& f = *anim.frames[k];
+        f.graphMask=mask & 7u;
+        for (int l=0;l<3;++l) {
+            if (mask & (1u<<l)) {
+                if (n-p < 4) { anim.FreeFrames(); return false; }
+                f.graphValue[l]=GetF32(in+p); p+=4;
+            }
+            if (!(mask & (8u<<l))) continue;
+            if (n-p < 24) { anim.FreeFrames(); return false; }
+            VertexEase& e=f.EditEase(l);
+            e.interp=(int)GetU32(in+p); e.handleType=(int)GetU32(in+p+4);
+            e.inDF=GetF32(in+p+8); e.inDV=GetF32(in+p+12);
+            e.outDF=GetF32(in+p+16); e.outDV=GetF32(in+p+20); p+=24;
         }
     }
     anim.frameCount = (int)anim.frames.size();

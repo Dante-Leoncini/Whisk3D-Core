@@ -37,6 +37,8 @@ void W3dVecDraw(Object* root, const float* VP16, int outW, int outH);
 void W3dVecBackgroundColor(float* rgba4);
 // EL PASE DE PROFUNDIDAD (solo con shaders: ES 2.0 / Vulkan) para el postprocesado: la distancia a la camara / lejos en
 // 24 bits (R la parte alta, G la del medio, B la baja; sin alfa). false = sin shaders
+// Replays visible meshes against the existing depth buffer, without evaluating another animation frame.
+bool W3dDrawCavityDepth(Object* root, float range);
 bool W3dVecDrawData(Object* root, const float* VP16, int outW, int outH, float far);
 // su fondo: lo mas lejos (blanco)
 void W3dVecBackgroundColorData(float* rgba4);

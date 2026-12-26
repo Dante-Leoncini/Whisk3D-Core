@@ -653,7 +653,7 @@ static void ClearEdit(Mesh* m) {
     for (size_t i = 0; i < m->uvMaps.size(); i++)      delete m->uvMaps[i];
     for (size_t i = 0; i < m->colorLayers.size(); i++) delete m->colorLayers[i];
     m->uvMaps.clear();      m->uvActiveMap = -1;
-    m->colorLayers.clear(); m->activeColor = -1;
+    m->colorLayers.clear(); m->activeColor = -1; m->bakedColorStream.clear();
     m->sharpEdges.clear();  m->seamEdges.clear();
     m->posRep.clear();
     m->edges.clear();

@@ -145,6 +145,7 @@ class Curve : public Object {
         ObjectType getType() W3D_OVERRIDE;
 
         void RenderObject() W3D_OVERRIDE;
+        void RenderWireOverlay();
 
         // FOCO/ENCUADRE ('.' / Frame Selected): centro y radio del bounding de los NODOS.
         // Sin esto el encuadre usaba el origen del objeto (radio 0) y un riel de 1000

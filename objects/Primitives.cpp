@@ -236,9 +236,6 @@ void Mesh::Regenerate(){
         faces = new MeshIndex[facesSize>0?facesSize:1]; for (int i=0;i<facesSize;i++) faces[i]=tris[i];
     }
     else if (type == (int)MeshType::cube){
-        // 6 caras QUAD (faces3d): cada una 1 cuadrado -> 1 normal cian. FLAT =
-        // cada cara con sus 4 vertices y su normal; SMOOTH = 8 esquinas compartidas
-        // con normal diagonal (cubo "redondeado").
         float h = meshSize * 0.5f;
         std::vector<GLfloat> vp, vu; std::vector<GLbyte> vn; std::vector<GLushort> tris;
         static const float CORN[8][3] = {
@@ -253,34 +250,29 @@ void Mesh::Regenerate(){
             {7,6,2,3}, // +Y
             {0,1,5,4}  // -Y
         };
-        // V invertida (V=0 = ARRIBA, como stb top-first + el importador OBJ 1-v): sino la textura del cubo sale dada vuelta verticalmente
-        static const float UVQ[4][2] = { {0,1},{1,1},{1,0},{0,0} };
-        if (meshSmooth){
-            int idx[8];
-            for (int c=0;c<8;c++){
-                float nx=CORN[c][0], ny=CORN[c][1], nz=CORN[c][2];
-                float ln=sqrtf(nx*nx+ny*ny+nz*nz); if(ln<1e-6f)ln=1.0f;
-                idx[c]=PushV(vp,vn,vu, CORN[c][0]*h,CORN[c][1]*h,CORN[c][2]*h, nx/ln,ny/ln,nz/ln, 0.0f,0.0f);
-            }
-            for (int f=0;f<6;f++){
-                std::vector<int> ring;
-                for (int k=0;k<4;k++) ring.push_back(idx[FACE[f][k]]);
-                AddFace(tris, faces3d, ring);
-            }
-        } else {
-            for (int f=0;f<6;f++){
-                float pos[12];
-                for (int k=0;k<4;k++){
-                    pos[k*3]   = CORN[FACE[f][k]][0]*h;
-                    pos[k*3+1] = CORN[FACE[f][k]][1]*h;
-                    pos[k*3+2] = CORN[FACE[f][k]][2]*h;
+        // Cruz UV: -X, +Z, +X, -Z en la fila central; +Y y -Y encima y debajo de +Z.
+        // Cada cara ocupa un cuadrado de lado 1/4; la cruz queda centrada en V (0 = arriba).
+        static const int cell[6][2] = {{1,1},{3,1},{2,1},{0,1},{1,0},{1,2}};
+        static const int cornerUV[4][2] = {{0,1},{1,1},{1,0},{0,0}};
+        for (int f=0;f<6;f++) {
+            float pos[12];
+            for (int k=0;k<4;k++)
+                for (int axis=0;axis<3;axis++)
+                    pos[3*k+axis]=CORN[FACE[f][k]][axis]*h;
+            float nx,ny,nz;
+            NewellPos(pos,4,nx,ny,nz);
+            std::vector<int> ring;
+            for (int k=0;k<4;k++) {
+                if (meshSmooth) {
+                    const float* corner=CORN[FACE[f][k]];
+                    const float invLength=1.0f/sqrtf(3.0f);
+                    nx=corner[0]*invLength; ny=corner[1]*invLength; nz=corner[2]*invLength;
                 }
-                float fnx,fny,fnz; NewellPos(pos,4,fnx,fny,fnz);
-                std::vector<int> ring;
-                for (int k=0;k<4;k++)
-                    ring.push_back(PushV(vp,vn,vu, pos[k*3],pos[k*3+1],pos[k*3+2], fnx,fny,fnz, UVQ[k][0],UVQ[k][1]));
-                AddFace(tris, faces3d, ring);
+                const float u=(cell[f][0]+cornerUV[k][0])*0.25f;
+                const float v=(cell[f][1]+cornerUV[k][1])*0.25f+0.125f;
+                ring.push_back(PushV(vp,vn,vu,pos[3*k],pos[3*k+1],pos[3*k+2],nx,ny,nz,u,v));
             }
+            AddFace(tris,faces3d,ring);
         }
         vertexSize = (int)(vp.size()/3);
         vertex = new GLfloat[vp.size()]; for (size_t i=0;i<vp.size();i++) vertex[i]=vp[i];

@@ -257,6 +257,8 @@ class MaterialGroup {
         // tambien en OpenGL ES 1.1: es una pasada mas por capa. Se guardan con el objeto ("capasMaterial" del .w3d)
         std::vector<Material*> layersMat;
 
+        Material* DisplayMaterial() const { return Material::Display(material); }
+
         MaterialGroup()
             : name("Mesh"), drawMode(GL_TRIANGLES), start(0), count(0),
               startDrawn(0), indicesDrawnCount(0), material(NULL) {}
@@ -533,6 +535,12 @@ class Mesh : public Object {
         // -1 = ninguna). El render usa la activa; el editor las crea/edita/borra.
         std::vector<UVMap*>       uvMaps;       int uvActiveMap;
         std::vector<ColorLayer*>  colorLayers;  int activeColor;
+        std::map<std::string,std::string> bakeLayerTargets; // bake channel -> destination color layer on this object
+        std::string bakedColorLayer; // per object, including instances of a shared material
+        std::string cachedColorLayer;
+        std::vector<GLubyte> bakedColorStream, genBakedColors;
+        const GLubyte* BakedLayerColors();
+        const GLubyte* MaterialColors(const Material* material, bool generated=false);
         // CAPAS UV EXTRA EN EL RENDER (por render-vert): uvExtra[i] es la capa uvMaps[i] llevada al render (2 floats
         // por vert; VACIA para la activa, que ya es uv[]). Las usan las capas de textura del material que piden su
         // propio UV (TexLayer::uvMap: un lightmap con su unwrap). Las derivan ApplyLayersToRender / GenerateRender;
@@ -1341,7 +1349,7 @@ class Mesh : public Object {
 
         // FLIP NORMALS (menu Mesh > Normals > Flip): invierte el winding de las caras sel (o todas) sin
         // condicion -> da vuelta las normales. Simple: si miran para un lado, quedan para el otro.
-        bool FlipNormalsEdit();
+        bool FlipNormalsEdit(bool captureUndo = true);
 
         // TRIANGULATE FACES (Ctrl+T, menu Face): parte las caras SELECCIONADAS de >3 lados en triangulos
         // (abanico desde el 1er vertice). Preserva UV/color/normal por corner. false si no hay caras que triangular.

@@ -24,7 +24,7 @@ struct W3dVkWindow {
 
 bool VkGLCargable();                                   // estan el cargador de Vulkan y shaderc (sin abrir nada mas)
 bool VkGLStart(const W3dVkWindow& v, std::string* err);
-void VkGLPresent();                                   // el cuadro dibujado a la ventana (en vez de SDL_GL_SwapWindow)
+bool VkGLPresent(); // true si se descartó el cuadro al cambiar la superficie y hay que redibujar
 void VkGLVsync(int interval);                         // 1 = esperar al monitor, 0 = no (como SDL_GL_SetSwapInterval)
 void VkGLFinish();
 bool VkGLReady();
