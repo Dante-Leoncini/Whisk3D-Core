@@ -3417,6 +3417,21 @@ static Object* JsonObjectCreate(JVal* j, Object* parent, const std::string& base
         } else if (read && !(loaded = W3dMeshRead((const char*)&data[0], data.size(), mesh, &info)))
             w3dLogfE("[W3D] %s no es un .w3dm que este Whisk3D pueda leer (la malla queda vacia)", geo.c_str());
         if (g_w3dLoadClock) { const double t = LoadNow(); g_w3dLoadPhases.meshParseMs += t - tMesh; tMesh = t; }
+        if (JVal* settings=JChild(j,"shapeSettings",5)) {
+            for (size_t k=0;k<settings->list.size() && k<mesh->shapeKeys.size();++k) {
+                JVal* v=settings->list[k];
+                if (!v || v->type!=4) continue;
+                W3dShapeKey& key=mesh->shapeKeys[k];
+                if (JS(v,"name","")!=key.name) continue;
+                key.minimum=JF(v,"min",0); key.maximum=std::max(key.minimum,JF(v,"max",1));
+                key.relative=JI(v,"relative",-1);
+                if (key.relative<0 || key.relative>=(int)mesh->shapeKeys.size() || key.relative==(int)k) key.relative=-1;
+                key.visible=JB(v,"visible",true); key.group=JS(v,"group","");
+                mesh->SetShapeWeight((int)k,JF(v,"weight",0));
+            }
+            int active=JI(j,"activeShape",-1);
+            if (active>=0 && active<(int)mesh->shapeKeys.size()) mesh->activeShape=active;
+        }
         // ---- EL .w3dm ESTABA Y NO SE PUDO LEER: NI SILENCIO NI HORNEAR ----------
         //  El lector se NIEGA (no es W3DMESH / lexico de una version mas nueva / falta V o F)
         //  y aca ya hay un Mesh NUEVO y VACIO en la escena, con el nombre y el transform del

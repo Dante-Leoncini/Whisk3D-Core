@@ -41,7 +41,7 @@ class Object;      // refs de los scripts lua (por valor en scriptData->scripts[
 struct W3dRenameDest {
     enum Type { Direct = 0, Bone3D, Bone2D, MeshPart, RefLua, LayerMesh, ClipArm, Clip2D, Global };
     // LayerMesh: CUAL de las listas con nombre de la malla (todas son vector<T*>, ver Mesh.h)
-    enum Layer  { VGroup = 0, UVGroup, UVMap, ColorLayer, Arm2D, VertAnim };
+    enum Layer  { VGroup = 0, UVGroup, UVMap, ColorLayer, Arm2D, VertAnim, ShapeKey };
     // Global: cual de las listas con nombre del PROYECTO
     // MeshG / MeshFolderG: el NOMBRE / la CARPETA de una malla del registro (MeshResource.h);
     // su 'i' es el SERIAL del recurso, no una posicion (el registro se purga y se corre)

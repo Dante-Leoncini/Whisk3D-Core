@@ -708,6 +708,11 @@ static bool RereadExtras(const MeshResource* r, W3dMeshRender& X) {
 // weight paint y el editor los leen de la malla). Salen del recurso si todavia los guarda, de
 // otro usuario limpio (la copia que ya esta en memoria) o, si no hay, de los bytes.
 static void ExtrasToMesh(Mesh* m, MeshResource* r, bool keepEdit) {
+    // Geometry is shared. Weights and authoring controls belong to this instance.
+    std::map<std::string,std::pair<W3dShapeSettings,float> > previous;
+    for (size_t k=0;k<m->shapeKeys.size();++k)
+        previous[m->shapeKeys[k].name]=std::make_pair(static_cast<const W3dShapeSettings&>(m->shapeKeys[k]),
+            k<m->shapeWeights.size()?m->shapeWeights[k]:0.0f);
     for (size_t i = 0; i < m->vertexGroups.size(); i++) delete m->vertexGroups[i];
     for (size_t i = 0; i < m->uvGroups.size(); i++)     delete m->uvGroups[i];
     m->vertexGroups.clear(); m->uvGroups.clear();
@@ -740,6 +745,12 @@ static void ExtrasToMesh(Mesh* m, MeshResource* r, bool keepEdit) {
     }
     m->activeGroup = r->activeGroup; m->uvActiveGroup = r->uvActiveGroup;
     m->shapeWeights.assign(m->shapeKeys.size(), 0.0f);
+    for (size_t k=0;k<m->shapeKeys.size();++k) {
+        W3dShapeKey& key=m->shapeKeys[k];
+        std::map<std::string,std::pair<W3dShapeSettings,float> >::const_iterator found=previous.find(key.name);
+        static_cast<W3dShapeSettings&>(key)=found!=previous.end()?found->second.first:W3dShapeSettings();
+        if (found!=previous.end()) m->shapeWeights[k]=found->second.second;
+    }
     // NO se reagrupa al cargar: seria gastar CPU del telefono en cada apertura. El agrupamiento de los puntos
     // de skinning viene HORNEADO en el .w3db (vertCtrlPoint compacto + grupos/formas por punto) cuando la malla
     // se guardo como NO-EDITABLE (ver W3dMeshBinWrite). Una malla editable vieja carga sin agrupar (mas lenta,

@@ -1,4 +1,5 @@
 #include "EditMesh.h"
+#include "objects/MeshResource.h"
 #include "edit/ModeMemory.h"   // (N95) lo que dibuja la jaula se suelta al salir de Edit Mode
 #include "base/W3dInteractionState.h"   // EditMode
 #include <math.h>                // sqrtf (loop select geometrico)
@@ -117,6 +118,7 @@ void EditMesh::Build(Mesh* m) {
         faceCenter.push_back(cx*inv); faceCenter.push_back(cy*inv); faceCenter.push_back(cz*inv);
     }
 
+    if (m->editShape >= 0) SyncPos();
     // seleccion default: TODO
     vertSel.assign(editVerts.size(), 1);
     edgeSel.assign(lineIdx.size() / 2, 1);
@@ -136,6 +138,59 @@ void EditMesh::Build(Mesh* m) {
 void EditMesh::PushPositions(){
     if (!src || !src->vertex) return;
     Mesh* m = src; const int nV = m->vertexSize;
+    if (m->editShape >= 0 && m->editShape < (int)m->shapeKeys.size()) {
+        if (m->vertCtrlPoint.size() != (size_t)nV) return;
+        int points = 1 + *std::max_element(m->vertCtrlPoint.begin(), m->vertCtrlPoint.end());
+        if (points <= 0) return;
+        std::vector<float> delta;
+        m->MixShapes(delta, points);
+        // A cage vertex may represent several render vertices (UV seams) and
+        // several control points. Move those poses by the same amount while
+        // preserving any differences between their authored displacements.
+        std::vector<int> cage(nV, -1);
+        std::vector<Vector3> movement(editVerts.size(), Vector3(0, 0, 0));
+        bool moved = false;
+        for (size_t i = 0; i < editVerts.size(); ++i) {
+            const int v = editVerts[i];
+            if (v < 0 || v >= nV) continue;
+            cage[v] = (int)i;
+            const int cp = m->vertCtrlPoint[v];
+            if (cp < 0) continue;
+            Vector3 change(pos[3*i] - (m->vertex[3*v] + delta[3*cp]),
+                           pos[3*i+1] - (m->vertex[3*v+1] + delta[3*cp+1]),
+                           pos[3*i+2] - (m->vertex[3*v+2] + delta[3*cp+2]));
+            if (change.LengthSq() <= 1e-14f) continue;
+            movement[i] = change;
+            moved = true;
+        }
+        if (!moved) return;
+        std::vector<char> updated(points, 0);
+        for (int v = 0; v < nV; ++v) {
+            const int rep = m->posRep.size() == (size_t)nV ? m->posRep[v] : v;
+            const int cp = m->vertCtrlPoint[v];
+            if (rep < 0 || rep >= nV || cage[rep] < 0 || cp < 0 || updated[cp]) continue;
+            const Vector3& change = movement[cage[rep]];
+            if (!change.x && !change.y && !change.z) continue;
+            updated[cp] = 1;
+            delta[3*cp] += change.x;
+            delta[3*cp+1] += change.y;
+            delta[3*cp+2] += change.z;
+        }
+        W3dShapeKey& s = m->shapeKeys[m->editShape];
+        s.idx.clear();
+        s.d.clear();
+        for (int cp = 0; cp < points; ++cp) {
+            if (!delta[3*cp] && !delta[3*cp+1] && !delta[3*cp+2]) continue;
+            s.idx.push_back(cp);
+            s.d.insert(s.d.end(), delta.begin()+3*cp, delta.begin()+3*cp+3);
+        }
+        if (s.idx.empty()) { s.idx.push_back(0); s.d.resize(3, 0); }
+        m->UninstantiateData(W3DMD_POS);
+        W3dMeshMarkEdited(m);
+        ++m->shapeSerial;
+        m->skinIncOk = false;
+        return;
+    }
     W3dMoveVerts mv(m);                // <- re-ancla sharp/seam al salir de la funcion
     const bool hasRep = ((int)m->posRep.size() == nV);
     std::vector<int> repToEdit(nV, -1); // rep GPU -> editVert k
@@ -540,6 +595,18 @@ void EditMesh::SyncPos() {
         pos[k*3]   = src->vertex[gi*3];
         pos[k*3+1] = src->vertex[gi*3+1];
         pos[k*3+2] = src->vertex[gi*3+2];
+    }
+    if (src->editShape >= 0 && src->editShape < (int)src->shapeKeys.size()) {
+        int n = 0;
+        for (size_t i=0; i<src->vertCtrlPoint.size(); ++i) n=std::max(n,src->vertCtrlPoint[i]+1);
+        std::vector<float> d;
+        src->MixShapes(d,n);
+        for (size_t i=0; i<editVerts.size(); ++i) {
+            const int v=editVerts[i];
+            if (v<0 || v>=(int)src->vertCtrlPoint.size()) continue;
+            int cp=src->vertCtrlPoint[v];
+            if (cp>=0) for (int j=0;j<3;++j) pos[3*i+j]+=d[3*cp+j];
+        }
     }
     RefreshOverlay();
     syncedGeomVersion = src->skinGeomVersion; // ya reflejamos esta version -> no re-sync por frame

@@ -28,6 +28,51 @@
 // ===================================================
 // Constructor
 // ===================================================
+bool Mesh::SimpleShapes() const {
+    if (editShape != -2) return false;
+    for (size_t k = 0; k < shapeKeys.size(); ++k) {
+        const W3dShapeKey& s = shapeKeys[k];
+        if (!s.visible || s.relative >= 0 || !s.group.empty()) return false;
+    }
+    return true;
+}
+
+// Deltas stored against the original. For interchange and playback the contribution
+// of a relative key is the difference between its two authored poses.
+void Mesh::AddShapeDelta(std::vector<float>& out, int key, float weight, bool absolute) const {
+    if (key < 0 || key >= (int)shapeKeys.size() || weight == 0) return;
+    const W3dShapeKey& s = shapeKeys[key];
+    std::vector<float> mask;
+    if (!absolute && !s.group.empty()) {
+        const VertexGroup* group = NULL;
+        for (size_t i = 0; i < vertexGroups.size(); ++i)
+            if (vertexGroups[i] && vertexGroups[i]->name == s.group) { group = vertexGroups[i]; break; }
+        if (!group) return;
+        mask.assign(out.size()/3, 0);
+        for (size_t i=0; i<group->verts.size() && i<group->weights.size(); ++i) {
+            const int cp = group->verts[i];
+            if (cp >= 0 && (size_t)cp < mask.size()) mask[cp] = group->weights[i];
+        }
+    }
+    for (int pass=0; pass<2; ++pass) {
+        if (pass && (absolute || s.relative < 0 || s.relative >= (int)shapeKeys.size())) break;
+        const W3dShapeKey& pose = pass ? shapeKeys[s.relative] : s;
+        for (size_t j=0; j<pose.idx.size() && j<pose.d.size()/3; ++j) {
+            const int cp = pose.idx[j];
+            if (cp < 0 || (size_t)cp >= out.size()/3) continue;
+            const float w = (pass ? -weight : weight) * (mask.empty() ? 1 : mask[cp]);
+            for (int c=0; c<3; ++c) out[(size_t)cp*3+c] += w * pose.d[j*3+c];
+        }
+    }
+}
+
+void Mesh::MixShapes(std::vector<float>& out, int points) const {
+    out.assign((size_t)points * 3, 0);
+    if (editShape != -2) { AddShapeDelta(out, editShape, 1, true); return; }
+    for (size_t k=0; k<shapeKeys.size() && k<shapeWeights.size(); ++k)
+        if (shapeKeys[k].visible) AddShapeDelta(out, (int)k, shapeWeights[k]);
+}
+
 Mesh::Mesh(Object* parent, Vector3 pos)
     : Object(parent, "Mesh", pos),
       vertexSize(0), vertex(NULL), vertexColor(NULL), normals(NULL),
@@ -41,6 +86,7 @@ Mesh::Mesh(Object* parent, Vector3 pos)
     skinAabbMin = Vector3(0,0,0); skinAabbMax = Vector3(0,0,0); skinAabbOk = false; consecutiveSkinCull = 0; // autocull
     skinRigidBone = -1; skinRigidNow = false;   // (piel rigida: SkinRigidBone)
     skinEpsPos = 0.0f; skinEpsRot = 0.0f; skinIncOk = false; skinPrevWithLight = false; // skinning incremental
+    activeShape = -1; editShape = -2;
     shapeSerial = 0; skinShapeSerial = 0xFFFFFFFFu;   // shape keys: ninguna forma, nada calculado
     meshType = -1;       // no es una primitiva regenerable por defecto
     indirectLightSig = 0;   // (la luz indirecta por vertice: nada calculado)
@@ -2468,17 +2514,7 @@ void Mesh::RenderObject() {
         static std::vector<float> cpDelta;
         int nCp = 0;
         for (int i = 0; i < vertexSize; i++) if (vertCtrlPoint[i] + 1 > nCp) nCp = vertCtrlPoint[i] + 1;
-        cpDelta.assign((size_t)nCp * 3, 0.0f);
-        for (size_t k = 0; k < shapeKeys.size() && k < shapeWeights.size(); k++) {
-            const float w = shapeWeights[k];
-            if (w == 0.0f) continue;
-            const W3dShapeKey& sk = shapeKeys[k];
-            for (size_t j = 0; j < sk.idx.size() && j * 3 + 2 < sk.d.size(); j++) {
-                const int c = sk.idx[j];
-                if (c < 0 || c >= nCp) continue;
-                for (int a = 0; a < 3; a++) cpDelta[(size_t)c * 3 + a] += w * sk.d[j * 3 + a];
-            }
-        }
+        MixShapes(cpDelta, nCp);
         shapedPos.assign(vertex, vertex + (size_t)vertexSize * 3);
         for (int i = 0; i < vertexSize; i++) {
             const int c = vertCtrlPoint[i];

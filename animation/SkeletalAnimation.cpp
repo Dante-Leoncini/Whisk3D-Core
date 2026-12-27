@@ -1633,17 +1633,7 @@ static const float* SkinCompleteShapes(Mesh* m, int nv, bool shapes){
     if (!shapes){ m->shapeCpDelta.clear(); return NULL; }   // sin formas: el delta persistente queda VACIO (coherente con el incremental)
     int nCp = 0;
     for (int ri = 0; ri < nv && ri < (int)m->vertCtrlPoint.size(); ri++) { int c = m->vertCtrlPoint[ri]; if (c + 1 > nCp) nCp = c + 1; }
-    m->shapeCpDelta.assign((size_t)nCp * 3, 0.0f);
-    for (size_t k = 0; k < m->shapeKeys.size() && k < m->shapeWeights.size(); k++) {
-        const float w = m->shapeWeights[k]; if (w == 0.0f) continue;
-        const W3dShapeKey& sk = m->shapeKeys[k];
-        for (size_t j = 0; j < sk.idx.size() && j * 3 + 2 < sk.d.size(); j++) {
-            const int c = sk.idx[j]; if (c < 0 || c >= nCp) continue;
-            m->shapeCpDelta[(size_t)c*3]   += w * sk.d[j*3];
-            m->shapeCpDelta[(size_t)c*3+1] += w * sk.d[j*3+1];
-            m->shapeCpDelta[(size_t)c*3+2] += w * sk.d[j*3+2];
-        }
-    }
+    m->MixShapes(m->shapeCpDelta, nCp);
     return m->shapeCpDelta.empty() ? NULL : &m->shapeCpDelta[0];
 }
 
@@ -1992,7 +1982,7 @@ void SkinMesh(Mesh* m){
         extern bool g_skinIncremental;
         const int nCtrlI = m->skinNCtrl;
         const int nbI = (int)a->bones.size();
-        if (g_skinIncremental && m->skinIncOk && nCtrlI > 0 && m->skinVertex &&
+        if (g_skinIncremental && m->skinIncOk && m->SimpleShapes() && nCtrlI > 0 && m->skinVertex &&
             doN == m->skinPrevWithLight && (int)m->skinPrevMat.size() == nbI * 12 &&
             m->skinPrevWeights.size() == m->shapeWeights.size() &&
             (int)m->skinCpDirty.size() >= nCtrlI && !m->skinBoneCpOff.empty()) {

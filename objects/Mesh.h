@@ -400,7 +400,14 @@ struct MeshResource; // objects/MeshResource.h — la malla 3D con nombre, compa
 //  personaje que habla en una cinematica (boca, ojos, cejas). La malla que se DIBUJA = base + sum(peso_k * forma_k), y DESPUES el skinning (se mueve la boca y
 //  ademas la cabeza gira con su hueso). Esparso: solo los puntos que la forma mueve.
 // ---------------------------------------------------------------------------
-struct W3dShapeKey {
+struct W3dShapeSettings {
+    float minimum, maximum;
+    int relative; // -1 = base
+    bool visible;
+    std::string group;
+    W3dShapeSettings() : minimum(0), maximum(1), relative(-1), visible(true) {}
+};
+struct W3dShapeKey : public W3dShapeSettings {
     std::string name;
     std::vector<int>   idx;   // puntos de control que mueve
     std::vector<float> d;     // 3 floats (dx, dy, dz) por idx, en el espacio de la malla
@@ -413,6 +420,10 @@ class Mesh : public Object {
         // en cada cambio de peso: el skinning cacheado por frame se rehace aunque el frame no cambie.
         std::vector<W3dShapeKey> shapeKeys;
         std::vector<float>       shapeWeights;
+        int activeShape, editShape; // active list row (-1 = base), isolated edit preview (-2 = normal playback)
+        void MixShapes(std::vector<float>& delta, int points) const;
+        void AddShapeDelta(std::vector<float>& delta, int key, float weight, bool absolute = false) const;
+        bool SimpleShapes() const;
         unsigned                 shapeSerial;
         unsigned                 skinShapeSerial;   // shapeSerial con el que se calculo skinVertex
         std::vector<float>       shapeCpDelta;      // temp por frame: suma de las formas por punto de control
@@ -422,7 +433,9 @@ class Mesh : public Object {
             if (shapeWeights[k] != w) { shapeWeights[k] = w; shapeSerial++; }
         }
         bool HasShapesActive() const {
-            for (size_t k = 0; k < shapeWeights.size() && k < shapeKeys.size(); k++) if (shapeWeights[k] != 0.0f) return true;
+            if (editShape != -2) return editShape >= 0 && editShape < (int)shapeKeys.size();
+            for (size_t k = 0; k < shapeWeights.size() && k < shapeKeys.size(); k++)
+                if (shapeKeys[k].visible && shapeWeights[k] != 0.0f) return true;
             return false;
         }
         // defaults en el constructor (Mesh.cpp), C++03
