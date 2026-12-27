@@ -79,11 +79,12 @@ struct W3dBone {
     // usan los constraints (que eje es "X"/"Z" del hueso para Track To, Limit Rotation local...): un
     // rig convertido de Blender lo trae para que sus ejes coincidan. 0 = el de siempre.
     bool visible; // Editor overlay only. Hidden bones still pose, constrain and deform.
+    bool showParentLine;
     Object* displayShape;
     std::string displayShapeName;
     float displayScale;
     float   roll;
-    W3dBone() : parent(-1), restS(1,1,1), poseS(1,1,1), rotOrder(0), hasRest(false), hasSkin(false), select(false), selHead(false), activeTip(0), selTail(false), connected(true), visible(true), displayShape(NULL), displayScale(1.0f), roll(0.0f) {
+    W3dBone() : parent(-1), restS(1,1,1), poseS(1,1,1), rotOrder(0), hasRest(false), hasSkin(false), select(false), selHead(false), activeTip(0), selTail(false), connected(true), visible(true), showParentLine(true), displayShape(NULL), displayScale(1.0f), roll(0.0f) {
         bind.Identity(); clusterTransform.Identity(); skinA.Identity(); skinInvBind.Identity(); skinMatrix.Identity();
         poseWorld.Identity();
     }

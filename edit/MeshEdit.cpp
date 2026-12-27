@@ -6088,35 +6088,77 @@ void Mesh::ApplyActiveModifier() {
 // usuario) lo borraba sin aviso. No-op para una malla suelta.
 static inline void MeshChangeList(Mesh* m) { W3dMeshMarkEdited(m); }
 
-void W3dMeshPartFaceCounts(const Mesh* mesh, std::vector<int>& counts) {
+void W3dMeshPartFaceCounts(const Mesh* mesh, std::vector<int>& counts, std::vector<char>* occupied) {
     counts.assign(mesh->materialsGroup.size(), 0);
+    if (occupied) occupied->assign(counts.size(), false);
     if (counts.empty()) return;
-    if (const std::vector<MeshFace>* faces = W3dMeshFacesView(mesh)) {
-        for (size_t f = 0; f < faces->size(); ++f) {
-            const int group = (*faces)[f].mat;
-            ++counts[group >= 0 && group < (int)counts.size() ? group : 0];
-        }
-    } else {
-        for (size_t g = 0; g < counts.size(); ++g)
-            if (mesh->materialsGroup[g].indicesDrawnCount > 0) counts[g] = -1;
+
+    const std::vector<MeshFace>* faces = W3dMeshFacesView(mesh);
+    const bool havePolygons = faces && !faces->empty();
+    for (size_t g = 0; g < counts.size(); ++g) {
+        const MaterialGroup& part = mesh->materialsGroup[g];
+        if (part.indicesDrawnCount <= 0) continue;
+        const bool polygons = part.drawMode == GL_TRIANGLES || part.drawMode == GL_TRIANGLE_FAN ||
+                              part.drawMode == GL_TRIANGLE_STRIP;
+        if (polygons && havePolygons) continue; // la topología editable tiene el material por cara
+        if (occupied) (*occupied)[g] = true;
+        if (polygons) counts[g] = -1;
     }
+    if (havePolygons) {
+        for (size_t f = 0; f < faces->size(); ++f) {
+            const MeshFace& face = (*faces)[f];
+            const size_t g = face.mat >= 0 && face.mat < (int)counts.size() ? face.mat : 0;
+            if (face.idx.size() >= 3) ++counts[g];
+            if (occupied && !face.idx.empty()) (*occupied)[g] = true;
+        }
+    }
+    if (!occupied || (*occupied)[0] || mesh->vertexSize <= 0) return;
+
+    // Vertices outside all parts' index ranges and face corners are loose.
+    // The mesh format stores these at mesh level, in the default part.
+    if (std::find(occupied->begin(), occupied->end(), true) == occupied->end()) {
+        (*occupied)[0] = true;
+        return;
+    }
+    std::vector<char> referenced(mesh->vertexSize, false);
+    if (havePolygons) {
+        for (size_t f = 0; f < faces->size(); ++f) {
+            const std::vector<int>& corners = (*faces)[f].idx;
+            for (size_t k = 0; k < corners.size(); ++k) {
+                const int v = corners[k];
+                if (v >= 0 && v < mesh->vertexSize) referenced[v] = true;
+            }
+        }
+    }
+    for (size_t g = 0; g < counts.size(); ++g) {
+        const MaterialGroup& part = mesh->materialsGroup[g];
+        const int limit = mesh->faces ? mesh->facesSize : mesh->vertexSize;
+        if (part.startDrawn < 0 || part.startDrawn >= limit) continue;
+        const int n = std::min(part.indicesDrawnCount, limit - part.startDrawn);
+        for (int k = 0; k < n; ++k) {
+            const int at = part.startDrawn + k;
+            const int v = mesh->faces ? (int)mesh->faces[at] : at;
+            if (v >= 0 && v < mesh->vertexSize) referenced[v] = true;
+        }
+    }
+    (*occupied)[0] = std::find(referenced.begin(), referenced.end(), false) != referenced.end();
 }
 
 static int CompactMeshParts(Mesh* mesh, int& active, bool merge) {
     EnsureEditMesh(mesh);
     const size_t count = mesh->materialsGroup.size();
-    if (count < 2 || (mesh->faces3d.empty() && mesh->facesSize > 0)) return 0;
-    std::vector<int> counts;
+    if (count < 2 || (merge && mesh->faces3d.empty() && mesh->facesSize > 0)) return 0;
+    std::vector<char> occupied;
     if (!merge) {
-        W3dMeshPartFaceCounts(mesh, counts);
-        // Conserva una parte para poder asignarle material aunque la malla este vacia.
-        if (std::count(counts.begin(), counts.end(), 0) == (int)count) counts[0] = -1;
+        std::vector<int> counts;
+        W3dMeshPartFaceCounts(mesh, counts, &occupied);
+        if (std::find(occupied.begin(),occupied.end(),true)==occupied.end()) occupied[0]=true;
     }
 
     std::vector<MaterialGroup> parts;
     std::vector<int> remap(count, -1);
     for (size_t g = 0; g < count; ++g) {
-        if (!merge && counts[g] == 0) continue;
+        if (!merge && !occupied[g]) continue;
         const MaterialGroup& part = mesh->materialsGroup[g];
         size_t dest = parts.size();
         if (merge) {
@@ -6143,7 +6185,16 @@ static int CompactMeshParts(Mesh* mesh, int& active, bool merge) {
     active = active >= 0 && active < (int)count ? std::max(0, remap[active]) : 0;
     mesh->materialsGroup.swap(parts);
     MeshChangeList(mesh);
-    RegroupEditedMeshParts(mesh);
+    if (merge) {
+        RegroupEditedMeshParts(mesh);
+    } else {
+        // Empty ranges contain no indices. Keep the original buffers, including
+        // line and point primitives that cannot be rebuilt from polygon faces.
+        ++mesh->skinGeomVersion;
+        W3dPVSInvalidate(mesh);
+        if (mesh->edit && mesh->edit->numHidden > 0) mesh->edit->RebuildVisible();
+        if (mesh->genValid) mesh->GenerateMeshModified();
+    }
     return removed;
 }
 

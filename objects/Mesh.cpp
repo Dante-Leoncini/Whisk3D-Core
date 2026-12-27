@@ -2350,7 +2350,13 @@ void Mesh::RenderObject() {
         ~PreviewScope() { if (mesh) g_w3dMeshPreview(mesh, false); }
     } previewScope(editActive && !w3dEngine::w3dRenderFinal && !w3dEngine::w3dPassProbe ? this : NULL);
     const bool hasGen = (genValid && genVertex && genFaces);
-    if ((!faces || facesSize < 3) && !editActive && !hasGen && looseEdges.empty()) return;
+    if ((!faces || facesSize < 3) && !editActive && !hasGen && looseEdges.empty()) {
+        // Saving can release the local edit cage. The editor still draws
+        // wire-only objects using the shared resource topology.
+        if (!w3dRenderOverlays || !g_meshOverlayHook || w3dEngine::w3dRenderFinal) return;
+        const std::vector<int>* wire=W3dMeshEdgesView(this);
+        if (!wire || wire->empty()) return;
+    }
     GuardProbe guardProbe(this);   // (la luz indirecta de una sonda de luz, si hay una que alcance a la malla)
     ShadowGuard shadowGuard(this); // (las sombras en tiempo real, si las recibe)
     // PIEL RIGIDA (SkinRigidBone, animation/SkeletalAnimation.cpp): la malla con esqueleto que sigue ENTERA a un hueso se
