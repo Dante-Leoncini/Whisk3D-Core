@@ -6,10 +6,30 @@
 #include <map>
 #include <algorithm>
 #include <chrono>
+#include "base/W3dHost.h"
 #include <string.h>
 
 namespace {
+#ifndef W3D_NO_EDITOR
+bool previewViewport = false;
+struct SpringPreview {
+    W3dSpringState state;
+    std::vector<Matrix4> base;
+    bool enabled, active, drawn, awake, refresh;
+    int steps;
+    float remainder, unseen;
+    SpringPreview() : enabled(false), active(false), drawn(false), awake(false), refresh(false), steps(0), remainder(0), unseen(0) {}
+    void Reset() {
+        state.Reset(); base.clear();
+        active = drawn = awake = refresh = false;
+        steps = 0; remainder = unseen = 0;
+    }
+};
+#endif
 struct Entry {
+#ifndef W3D_NO_EDITOR
+    SpringPreview preview;
+#endif
     W3dSpringData d;
     W3dSpringState st;
     std::vector<Matrix4> previousBase;
@@ -57,6 +77,10 @@ void Rebuild(Entry* e, const Armature* a) {
     e->in.assign(N, W3dSpringBoneIn());
     std::vector<char> aff(N, 0);
     e->anyEnabled = false;
+#ifndef W3D_NO_EDITOR
+    e->preview.Reset();
+    e->preview.enabled = false;
+#endif
     for (size_t k = 0; k < e->d.list.size(); k++) {
         std::map<std::string, int>::iterator it = idx.find(e->d.list[k].first);
         if (it == idx.end()) continue;
@@ -64,6 +88,10 @@ void Rebuild(Entry* e, const Armature* a) {
         const W3dSpringParams& p = e->d.list[k].second;
         if (!p.enabled || p.animated || p.influence<=0) continue;
         W3dSpringBoneIn& b = e->in[i];
+        b.preview = p.preview;
+#ifndef W3D_NO_EDITOR
+        if (p.preview) e->preview.enabled = true;
+#endif
         b.spring = true; b.weight=p.influence; b.stiffness = p.stiffness; b.drag = p.drag; b.gravityPower = p.gravityPower;
         b.gravityDir = p.gravityDir; b.hitRadius = p.hitRadius; b.colMask = p.colMask;
         b.axis = p.hasAxis ? p.axis : TailLocal(a, i);
@@ -112,7 +140,7 @@ void Ensure(Entry* e, const Armature* a) { if (!e->cacheOk || e->cacheN != a->bo
 inline float ColScale(const Matrix4& B) { return sqrtf(B.m[0]*B.m[0] + B.m[1]*B.m[1] + B.m[2]*B.m[2]); }
 }
 
-static bool SameParams(const W3dSpringParams& a, const W3dSpringParams& b) { return a.animated == b.animated && a.influence == b.influence && a.enabled == b.enabled
+static bool SameParams(const W3dSpringParams& a, const W3dSpringParams& b) { return a.preview == b.preview && a.animated == b.animated && a.influence == b.influence && a.enabled == b.enabled
     && a.stiffness == b.stiffness && a.drag == b.drag && a.gravityPower == b.gravityPower && a.gravityDir.x == b.gravityDir.x && a.gravityDir.y == b.gravityDir.y
     && a.gravityDir.z == b.gravityDir.z && a.hitRadius == b.hitRadius && a.colRadius == b.colRadius && a.colAt == b.colAt && a.hasAxis == b.hasAxis
     && a.axis.x == b.axis.x && a.axis.y == b.axis.y && a.axis.z == b.axis.z && a.colMask == b.colMask; }
@@ -291,8 +319,11 @@ int W3dSpringReplayStart(Armature* a,int frame) {
 }
 bool W3dSpringDue(Armature* a,const Matrix4& Wa,int frame,int clip,int fps) {
     Entry* e=Find(a); if (!e) return false;
-    extern bool W3dGameRunning();
+#ifdef W3D_NO_EDITOR
     const bool game=ActiveAnimKind==2 && W3dGameRunning();
+#else
+    const bool game=ActiveAnimKind==2 && PlayAnimation;
+#endif
     const int kind=game ? 2 : ActiveAnimKind==2 ? -2 : ActiveAnimKind;
     const SceneAnimation* scene=kind==0 && ActiveSceneAnim>=0 && ActiveSceneAnim<(int)SceneAnimations.size() ? SceneAnimations[ActiveSceneAnim] : NULL;
     const unsigned revision=g_animCurvesGen;
@@ -318,37 +349,61 @@ bool W3dSpringDue(Armature* a,const Matrix4& Wa,int frame,int clip,int fps) {
         e->st.lastWa=Wa; e->pending=0;
     }
     const bool different=e->lastFrame!=frame;
+#ifndef W3D_NO_EDITOR
+    SpringPreview& preview=e->preview;
+    const bool wasDrawn=preview.drawn;
+    if (!preview.base.empty() && (reset || different || PlayAnimation)) preview.Reset();
+    const bool viewport=previewViewport && !PlayAnimation && preview.enabled;
+    const bool previewDue=viewport ? (preview.base.empty() || preview.refresh || preview.steps>0 ||
+        (preview.active && !preview.drawn) || memcmp(preview.state.lastWa.m,Wa.m,sizeof(Wa.m))) : wasDrawn;
+#else
+    const bool previewDue=false;
+#endif
     e->lastFrame=frame; e->kind=kind; e->scene=scene; e->fps=fps; e->clip=clip; e->revision=revision;
-    return reset || different || e->pending>0;
+    return reset || different || e->pending>0 || previewDue;
 }
 void W3dSpringTouch(Armature* a) { Entry* e = Find(a); if (e) WakeE(e); }
-void W3dSpringEval(Armature* a, const Matrix4& Wa, std::vector<Matrix4>& world) {
-    Entry* e = Find(a); if (!e) return;
-    Ensure(e, a);
-    if (e->ord.empty() || world.size() != a->bones.size()) return;
-    static std::vector<Matrix4> base; base = world;                  // el FK sin resortes
-    if (e->rebasePose && e->previousBase.size()==base.size() && e->st.init.size()==base.size()) {
-        for (size_t i=0;i<base.size();++i) {
-            if (!e->st.init[i] || !memcmp(base[i].m,e->previousBase[i].m,sizeof(base[i].m))) continue;
-            Matrix4 inv;
-            if (!Matrix4::InvertAffine(e->previousBase[i],inv)) { e->st.init[i]=0; continue; }
-            const Matrix4 delta=base[i]*inv;
-            e->st.cur[i]=delta*e->st.cur[i]; e->st.prev[i]=delta*e->st.prev[i];
-        }
+#ifndef W3D_NO_EDITOR
+W3dSpringPreviewScope::W3dSpringPreviewScope(bool viewport) : previous(previewViewport) { previewViewport=viewport; }
+W3dSpringPreviewScope::~W3dSpringPreviewScope() { previewViewport=previous; }
+
+static void PreviewPose(Entry* e,const Matrix4& Wa,const std::vector<Matrix4>& base,
+                        const std::vector<W3dSpringCollider>& cols,std::vector<Matrix4>& world) {
+    SpringPreview& p=e->preview;
+    p.drawn=false;
+    if (PlayAnimation || !p.enabled) return;
+    if (!previewViewport) {
+        // Un gizmo o un target IK puede pedir el FK antes del siguiente dibujo.
+        p.refresh=true;
+        return;
     }
-    e->previousBase=base;
-    static std::vector<W3dSpringCollider> cols; cols.clear();
-    for (size_t k = 0; k < e->d.cols.size(); k++) {
-        const int bi = e->colBoneOf[k]; if (bi < 0) continue;
-        const W3dSpringCol& c = e->d.cols[k]; const Matrix4& B = base[bi];
-        W3dSpringCollider o; o.a = B * c.offset; o.b = B * c.tail; o.r = c.radius * ColScale(B); o.capsule = c.capsule; o.mask = c.groups;
-        cols.push_back(o);
+    p.refresh=false;
+    if (p.base.size()!=base.size()) {
+        // El primer dibujo conserva lo que muestra ese fotograma, incluida una antena ya inclinada.
+        p.state=e->st;
+        p.base=base;
+        return;
     }
-    for (size_t k = 0; k < e->uiColBone.size(); k++) {
-        const Matrix4& B = base[e->uiColBone[k]];
-        W3dSpringCollider o; o.a = B * e->uiColOffset[k]; o.r = e->uiColR[k] * ColScale(B);
-        cols.push_back(o);
+    const bool moved=memcmp(p.state.lastWa.m,Wa.m,sizeof(Wa.m)) ||
+                     memcmp(p.base.data(),base.data(),base.size()*sizeof(Matrix4));
+    if (moved) {
+        p.base=base;
+        p.awake=p.active=true;
     }
+    if (!p.active) return;
+    static std::vector<Matrix4> timelinePose;
+    timelinePose=world;
+    bool calm=true;
+    W3dSpringSolve(e->in,e->ord,base,world,p.state,cols,p.steps,Wa,calm,1.f,&timelinePose);
+    if (p.steps && calm && !moved) p.awake=false;
+    p.steps=0;
+    p.unseen=0;
+    p.drawn=true;
+}
+#endif
+
+static void EvaluateSpringPose(Armature* a,Entry* e,const Matrix4& Wa,const std::vector<Matrix4>& base,
+                               const std::vector<W3dSpringCollider>& cols,std::vector<Matrix4>& world) {
     W3dAnimationCache* cache=W3dCurrentAnimationCache();
     W3dCachedSpringPose* sample=NULL;
     if (cache && cache->Contains(e->lastFrame) && g_poseFraction==0.f) {
@@ -366,13 +421,70 @@ void W3dSpringEval(Armature* a, const Matrix4& Wa, std::vector<Matrix4>& world) 
     if (sample) { sample->settings=e->settingsHash; sample->base=base; sample->solved=world; sample->objectWorld=Wa; sample->state=e->st; sample->remainder=e->acc; }
     if (steps > 0 && calm) e->awake = false;
 }
+
+void W3dSpringEval(Armature* a, const Matrix4& Wa, std::vector<Matrix4>& world) {
+    Entry* e = Find(a); if (!e) return;
+    Ensure(e, a);
+    if (e->ord.empty() || world.size() != a->bones.size()) return;
+    static std::vector<Matrix4> base; base = world;                  // el FK sin resortes
+    if (e->rebasePose && e->previousBase.size()==base.size() && e->st.init.size()==base.size()) {
+        for (size_t i=0;i<base.size();++i) {
+            if (!e->st.init[i] || !memcmp(base[i].m,e->previousBase[i].m,sizeof(base[i].m))) continue;
+            Matrix4 inv;
+            if (!Matrix4::InvertAffine(e->previousBase[i],inv)) { e->st.init[i]=0; continue; }
+            const Matrix4 delta=base[i]*inv;
+            e->st.cur[i]=delta*e->st.cur[i]; e->st.prev[i]=delta*e->st.prev[i];
+            e->st.anchor[i]=delta*e->st.anchor[i];
+        }
+    }
+    e->previousBase=base;
+    static std::vector<W3dSpringCollider> cols; cols.clear();
+    for (size_t k = 0; k < e->d.cols.size(); k++) {
+        const int bi = e->colBoneOf[k]; if (bi < 0) continue;
+        const W3dSpringCol& c = e->d.cols[k]; const Matrix4& B = base[bi];
+        W3dSpringCollider o; o.a = B * c.offset; o.b = B * c.tail; o.r = c.radius * ColScale(B); o.capsule = c.capsule; o.mask = c.groups;
+        cols.push_back(o);
+    }
+    for (size_t k = 0; k < e->uiColBone.size(); k++) {
+        const Matrix4& B = base[e->uiColBone[k]];
+        W3dSpringCollider o; o.a = B * e->uiColOffset[k]; o.r = e->uiColR[k] * ColScale(B);
+        cols.push_back(o);
+    }
+    EvaluateSpringPose(a,e,Wa,base,cols,world);
+#ifndef W3D_NO_EDITOR
+    PreviewPose(e,Wa,base,cols,world);
+#endif
+}
+#ifndef W3D_NO_EDITOR
+bool W3dSpringPreviewTick(float dt) {
+    bool redraw=false;
+    dt=std::min(.1f,std::max(0.f,dt));
+    for (std::map<const Armature*,Entry*>::iterator it=gE.begin();it!=gE.end();++it) {
+        SpringPreview& p=it->second->preview;
+        if (!p.awake) continue;
+        p.unseen+=dt;
+        if (p.unseen>.5f) {
+            // El rig salio de la vista. La proxima consulta debe reemplazar la pose mostrada.
+            const bool wasDrawn=p.drawn;
+            p.Reset();
+            p.drawn=wasDrawn;
+            continue;
+        }
+        p.remainder+=dt;
+        const int n=(int)(p.remainder/W3D_SPRING_DT);
+        p.remainder-=n*W3D_SPRING_DT;
+        p.steps=std::min((int)W3D_SPRING_MAX_STEPS,p.steps+n);
+        redraw=true;
+    }
+    return redraw;
+}
+#endif
 bool W3dSpringsTick() {
     typedef std::chrono::steady_clock Clk;
     static Clk::time_point last; static bool first = true;
     const Clk::time_point now = Clk::now();
     float dt = first ? 0.0f : std::chrono::duration<float>(now - last).count();
     first = false; last = now;
-    extern bool W3dGameRunning();
     return ActiveAnimKind==2 && W3dGameRunning() && W3dSpringsAdvance(dt);
 }
 bool W3dSpringsAdvance(float dt) {

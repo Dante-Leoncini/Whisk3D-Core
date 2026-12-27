@@ -12,7 +12,7 @@
 class Armature;
 
 struct W3dSpringParams {
-    bool enabled, animated;
+    bool enabled, animated, preview;
     float influence;
     float stiffness, drag, gravityPower;
     Vector3 gravityDir;               // en MUNDO (default 0,-1,0)
@@ -20,7 +20,7 @@ struct W3dSpringParams {
     float colRadius, colAt;           // collider esfera propio del hueso (radio, posicion 0..1 de cabeza a punta)
     bool  hasAxis; Vector3 axis;      // punta simulada en el espacio local del hueso (VRM: el hijo). Sin eso: la punta del hueso
     unsigned colMask;                 // grupos de colliders con los que choca (bit g; todos por defecto)
-    W3dSpringParams() : enabled(false), animated(false), influence(1.f), stiffness(1.0f), drag(0.4f), gravityPower(0.0f), gravityDir(0, -1, 0), hitRadius(0.02f),
+    W3dSpringParams() : enabled(false), animated(false), preview(true), influence(1.f), stiffness(1.0f), drag(0.4f), gravityPower(0.0f), gravityDir(0, -1, 0), hitRadius(0.02f),
                         colRadius(0.0f), colAt(0.0f), hasAxis(false), axis(0, 0, 0), colMask(0xFFFFFFFFu) {}
 };
 typedef std::vector< std::pair<std::string, W3dSpringParams> > W3dSpringList;
@@ -63,5 +63,15 @@ bool W3dSpringDue(Armature* a,const Matrix4& world,int frame,int clip,int fps); 
 void W3dSpringTouch(Armature* a);                                 // la pose base cambio (animacion/posar): despertar
 void W3dSpringEval(Armature* a, const Matrix4& Wa, std::vector<Matrix4>& world);   // world = FK en espacio armature, se modifica
 bool W3dSpringsAdvance(float dt);
-bool W3dSpringsTick();                                            // 1 vez por frame; true = seguir redibujando
+bool W3dSpringsTick();  // reloj de juego para hosts que no pasan dt
+#ifndef W3D_NO_EDITOR
+// Solo el dibujo interactivo puede mostrar el estado transitorio; bake y render leen la pose del fotograma.
+class W3dSpringPreviewScope {
+    bool previous;
+public:
+    explicit W3dSpringPreviewScope(bool viewport);
+    ~W3dSpringPreviewScope();
+};
+bool W3dSpringPreviewTick(float dt);
+#endif
 #endif

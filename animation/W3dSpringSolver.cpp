@@ -35,7 +35,7 @@ static inline Vector3 Constrain(const Vector3& h, const Vector3& p, float L, con
 
 void W3dSpringSolve(const std::vector<W3dSpringBoneIn>& in, const std::vector<int>& ord,
                     const std::vector<Matrix4>& base, std::vector<Matrix4>& world, W3dSpringState& st,
-                    const std::vector<W3dSpringCollider>& cols, int steps, const Matrix4& Wa, bool& calm, float stepRatio) {
+                    const std::vector<W3dSpringCollider>& cols, int steps, const Matrix4& Wa, bool& calm, float stepRatio, const std::vector<Matrix4>* timelinePose) {
     calm = true;
     const size_t N = in.size();
     if (ord.empty() || base.size() < N || world.size() < N) return;
@@ -55,7 +55,13 @@ void W3dSpringSolve(const std::vector<W3dSpringBoneIn>& in, const std::vector<in
         const W3dSpringBoneIn& b = in[i];
         const int p = b.parent;
         Matrix4 Di; if (p >= 0 && (size_t)p < N && aff[p]) Di = D[p]; else Di.Identity();
-        if (b.spring) {
+        if (b.spring && timelinePose && !b.preview) {
+            // Mantener la rotacion local del fotograma incluso si el padre se inclino en la vista previa.
+            Matrix4 posed = (*timelinePose)[i], inv;
+            if (p >= 0 && (size_t)p < N && aff[p] && Matrix4::InvertAffine((*timelinePose)[p], inv))
+                posed = world[p] * inv * posed;
+            if (Matrix4::InvertAffine(base[i], inv)) Di = posed * inv;
+        } else if (b.spring) {
             const Matrix4 Wrest = Di * base[i];
             const Vector3 h(Wrest.m[12], Wrest.m[13], Wrest.m[14]);
             const Vector3 tailRest = Wrest * b.axis;

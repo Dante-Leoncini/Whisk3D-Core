@@ -4182,6 +4182,7 @@ static W3dConstraint* ReadConstraintOne(JVal* e, bool bone, const std::string& o
     if (c->type==W3dConstraintType::Spring) {
         W3dSpringParams& p=c->spring;
         p.animated=JB(e,"animated",false); p.enabled=JB(e,"simulate",true);
+        p.preview=JB(e,"preview",true);
         p.stiffness=JF(e,"stiffness",p.stiffness); p.drag=JF(e,"drag",p.drag);
         p.gravityPower=JF(e,"gravityPower",p.gravityPower); JVec3(e,"gravityDir",p.gravityDir);
         p.hitRadius=JF(e,"hitRadius",p.hitRadius); p.colRadius=JF(e,"colliderRadius",0);
