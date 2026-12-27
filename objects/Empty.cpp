@@ -2,6 +2,8 @@
 #include "Empty.h"
 #include "objects/RenderColors.h" // gRenderColors / RC_selActive (color de seleccion, igual que el resto)
 #include "objects/Textures.h"     // la IMAGEN de la referencia (Textures, TextureRetain / TextureRelease)
+#include "objects/CameraBase.h"   // g_renderCamPos / g_renderCamForward: ordenar las referencias por distancia
+#include <algorithm>
 #ifdef W3D_SYMBIAN
 #include <GLES/gl.h>
 #else
@@ -226,22 +228,38 @@ void Empty::RenderObject() {
 // ---------------------------------------------------------------------------------------------------------------
 //  LA PASADA DE LAS REFERENCIAS (ver Empty.h): cada Vacio con imagen visible, con su matriz de mundo, antes que la escena
 // ---------------------------------------------------------------------------------------------------------------
-static void EmptyImagesRec(Object* o) {
+struct RefImage {
+    Empty* empty;
+    float depth;   // cuan lejos esta de la camara, en la direccion de la mirada
+};
+static bool FartherRefImage(const RefImage& a, const RefImage& b) { return a.depth > b.depth; }
+static void EmptyImagesRec(Object* o, std::vector<RefImage>& found) {
     if (!o || !o->visible) return;
     if (g_localViewActive && W3dViewLocalHidden(o)) return;
     if (o->getType() == ObjectType::empty && ((Empty*)o)->shape == EmptyImage && ((Empty*)o)->ImageAlive()) {
         Matrix4 W; o->GetWorldMatrix(W);
-        w3dEngine::PushMatrix();
-        w3dEngine::MultMatrix(W.m);
-        RenderImage((Empty*)o, true, false);
-        w3dEngine::PopMatrix();
+        const Vector3 rel = Vector3(W.m[12], W.m[13], W.m[14]) - g_renderCamPos;
+        RefImage r;
+        r.empty = (Empty*)o;
+        r.depth = rel.Dot(g_renderCamForward);
+        found.push_back(r);
     }
-    for (size_t i = 0; i < o->Childrens.size(); i++) EmptyImagesRec(o->Childrens[i]);
+    for (size_t i = 0; i < o->Childrens.size(); i++) EmptyImagesRec(o->Childrens[i], found);
 }
 void W3dEmptyImagesPrePass(Object* root) {
     if (!root || !g_showEmpty) return;
     const bool prev = g_emptyImagesPrePass;
     g_emptyImagesPrePass = true;   // (ninguna escribe z)
-    EmptyImagesRec(root);
+    // como no escriben z, se dibujan de la MAS LEJANA a la mas cercana: la de adelante queda encima
+    std::vector<RefImage> found;
+    EmptyImagesRec(root, found);
+    std::stable_sort(found.begin(), found.end(), FartherRefImage);
+    for (size_t i = 0; i < found.size(); i++) {
+        Matrix4 W; found[i].empty->GetWorldMatrix(W);
+        w3dEngine::PushMatrix();
+        w3dEngine::MultMatrix(W.m);
+        RenderImage(found[i].empty, true, false);
+        w3dEngine::PopMatrix();
+    }
     g_emptyImagesPrePass = prev;
 }
