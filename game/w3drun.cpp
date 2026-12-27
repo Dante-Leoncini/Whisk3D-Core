@@ -670,6 +670,7 @@ static void RenderScene3D(int winH, const GameFrame& frame) {
             if (m > 0.01f) d = m;
         }
         v.orthoSize = d * tanf(v.fov * 0.5f * 3.14159265f / 180.0f);
+        if (CameraActive) v.orthoSize=CameraActive->OrthoExtent(v.orthoSize);
         if (v.orthoSize < 0.001f) v.orthoSize = 0.001f;
     }
 

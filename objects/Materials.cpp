@@ -1,9 +1,33 @@
 #include "Materials.h"
 #include "Textures.h"
 #include <algorithm>
+#include <sstream>
 #include "W3dNames.h"     // nombres unicos (misma regla que objetos/huesos/grupos)
 #include "w3dGraphics.h"  // w3dEngine::Mezcla*: los codigos de mezcla (W3dMaterialIsLight)
 #include <math.h>         // cosf / sinf: la matriz de la transformacion UV
+
+int Material::Sampling(int slot) const {
+    if (slot<0 || slot>=W3D_MAPS || !mapSampling[slot]) return 0;
+    int code=mapSampling[slot], base=mapSampling[W3D_MAP_BASE];
+    int mag=W3dSampling::Mag(code), min=W3dSampling::Min(code);
+    int s=W3dSampling::S(code), t=W3dSampling::T(code);
+    if (filtered != (!base || W3dSampling::Mag(base)==9729)) mag=min=filtered?9729:9728;
+    if (repeat != (!base || W3dSampling::S(base)!=33071 || W3dSampling::T(base)!=33071))
+        s=t=repeat?10497:33071;
+    return W3dSampling::Pack(mag,min,s,t);
+}
+std::string Material::SaveSampling() const {
+    std::ostringstream out;
+    for (int i=0;i<W3D_MAPS;++i) if (mapSampling[i]) out<<i<<' '<<(int)mapSampling[i]<<' ';
+    return out.str();
+}
+void Material::LoadSampling(const std::string& encoded) {
+    std::istringstream input(encoded);
+    std::fill(mapSampling,mapSampling+W3D_MAPS,0);
+    int slot,code;
+    while (input>>slot>>code)
+        if (slot>=0 && slot<W3D_MAPS && code>0 && code<=108) mapSampling[slot]=(unsigned char)code;
+}
 
 Material* FactoryMaterial(Material* m) {
     if (m) {
@@ -93,7 +117,8 @@ Material::Material(const std::string& newName, bool MaterialDefaultFlag, bool Ha
       chrome(false), reflectMode(0), reflectionProbe(false),
       normalMap(false), normalTexture(NULL), textureB(NULL), mixB(0.0f), toon(0), outline(0.0f),
       perPixel(false), fastShader(false), psxShader(false), lightIndirect(false), lines(false), thicknessLine(1.0f),
-      interpolation(0), texture(NULL), shininess(12.0f), bakedEnabled(true), bakedConfigured(false) { // interpolacion 0 = lineal (suave), 1 = closest (pixel); igual en TODOS los sistemas
+      interpolation(0), texture(NULL), shininess(12.0f), bakedEnabled(true), bakedConfigured(false) {
+    std::fill(mapSampling,mapSampling+W3D_MAPS,0); // interpolacion 0 = lineal (suave), 1 = closest (pixel); igual en TODOS los sistemas
     // defaults que eran inicializadores de clase (C++11)
     diffuse[0] = diffuse[1] = diffuse[2] = diffuse[3] = 1.0f;
     specular[0] = specular[1] = specular[2] = 0.3f; specular[3] = 1.0f;

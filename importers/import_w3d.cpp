@@ -3136,6 +3136,7 @@ static Object* JsonObjectCreate(JVal* j, Object* parent, const std::string& base
         CommonJson(j, c);
         c->fov = JF(j, "fov", c->fov);           // lente (default 45 si el .w3d es viejo)
         c->orthographic = JB(j, "ortho", c->orthographic);
+        c->orthoHalfHeight=JF(j,"orthoHalfHeight",0);
         c->nearClip = JF(j, "near", c->nearClip);
         c->farClip  = JF(j, "far",  c->farClip);
         // ENCUADRE DECLARADO (ver Camera::aspecto). Ausente = 0 = como siempre.
@@ -4400,6 +4401,7 @@ static bool W3dSameMaterial(const Material* v, const Material& n, const std::str
     if (v->reflectMode   != n.reflectMode)   return false;
     if (v->reflectionProbe  != n.reflectionProbe)  return false;
     if (!W3dMatAlmost(v->rtRoughness, n.rtRoughness) || !W3dMatAlmost(v->rtMetallic, n.rtMetallic)) return false;
+    if (!std::equal(v->mapSampling,v->mapSampling+W3D_MAPS,n.mapSampling)) return false;
     if (v->textureOn != n.textureOn || v->filtered != n.filtered || v->repeat != n.repeat ||
         v->transparent != n.transparent || v->lighting != n.lighting || v->vertexColor != n.vertexColor || v->namedVertexColor != n.namedVertexColor || v->bakedLitColor != n.bakedLitColor ||
         v->culling != n.culling || v->depth_test != n.depth_test || v->chrome != n.chrome ||
@@ -4429,6 +4431,7 @@ static void W3dCopyMaterial(const Material& src, Material* dst) {
     dst->reflectMode = src.reflectMode;
     dst->reflectionProbe = src.reflectionProbe;
     dst->rtRoughness = src.rtRoughness; dst->rtMetallic = src.rtMetallic;
+    std::copy(src.mapSampling,src.mapSampling+W3D_MAPS,dst->mapSampling);
     dst->textureOn = src.textureOn; dst->filtered = src.filtered; dst->repeat = src.repeat;
     dst->transparent = src.transparent; dst->lighting = src.lighting; dst->vertexColor = src.vertexColor; dst->namedVertexColor = src.namedVertexColor; dst->bakedLitColor = src.bakedLitColor;
     dst->culling = src.culling; dst->depth_test = src.depth_test; dst->chrome = src.chrome;
@@ -4533,6 +4536,7 @@ static Material* LoadMaterialRecord(JVal* e, const std::string& base, const std:
     if (fl) {
         tmp.depth_write = JB(fl, "depthWrite", tmp.depth_write);
         tmp.textureOn   = JB(fl, "texture",      tmp.textureOn);
+        tmp.LoadSampling(JS(fl,"samplers",""));
         tmp.filtered    = JB(fl, "filtered",     tmp.filtered);
         tmp.repeat      = JB(fl, "repeat",      tmp.repeat);
         tmp.transparent = JB(fl, "transparent", tmp.transparent);

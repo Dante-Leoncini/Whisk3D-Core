@@ -1706,6 +1706,44 @@ static void SkinCollectBones(Armature* a, const Mesh* m){
         gSaneSkin[b] = sane ? 1 : 0;
     }
 }
+// Use the same normalized weights and mesh-local bone palette as SkinPoint.
+static Matrix4 SkinLinearFrame(Mesh& mesh,int vertex) {
+    Matrix4 identity; identity.Identity();
+    if (vertex<0 || vertex>=(int)mesh.vertCtrlPoint.size()) return identity;
+    const int cp=mesh.vertCtrlPoint[vertex];
+    if (cp<0 || cp+1>=(int)mesh.skinCpOff.size()) return identity;
+    const int begin=mesh.skinCpOff[cp],end=mesh.skinCpOff[cp+1];
+    if (begin==end) return identity;
+    Matrix4 frame; memset(frame.m,0,sizeof(frame.m)); frame.m[15]=1;
+    for (int k=begin;k<end;++k) {
+        const int b=mesh.skinCpBone[k];
+        if (b<0 || b>=(int)mesh.skinArmature->bones.size() || !gSaneSkin[b]) return identity;
+        const float w=end-begin==1 ? 1.f : mesh.skinCpW[k];
+        for (int c=0;c<3;++c) for (int r=0;r<3;++r) frame.m[4*c+r]+=w*gSkinMats[12*b+3*c+r];
+    }
+    return frame;
+}
+
+void SkinVertexFrames(Mesh* mesh,const std::vector<int>& vertices,std::vector<Matrix4>& frames) {
+    Matrix4 identity; identity.Identity();
+    frames.assign(vertices.size(),identity);
+    if (!mesh->skinArmature) return;
+    SkinMesh(mesh);
+    SkinCollectBones(mesh->skinArmature,mesh);
+    for (size_t i=0;i<vertices.size();++i) frames[i]=SkinLinearFrame(*mesh,vertices[i]);
+}
+
+void SkinTangentDirections(Mesh& mesh,const float* base,std::vector<float>& output) {
+    SkinCollectBones(mesh.skinArmature,&mesh);
+    output.resize((size_t)mesh.vertexSize*4);
+    for (int i=0;i<mesh.vertexSize;++i) {
+        const float* src=base+4*i;
+        const Matrix4 frame=SkinLinearFrame(mesh,i);
+        const Vector3 t=(frame*Vector3(src[0],src[1],src[2])).Normalized();
+        for (int c=0;c<3;++c) output[4*i+c]=t[c];
+        output[4*i+3]=src[3];
+    }
+}
 // UN PUNTO de control: su matriz mezclada (en registros) aplicada a su bind (+ las formas) y a la normal de cada
 // render-vert suyo. Un punto sin peso, o con un hueso roto (NaN, infinito), queda en el bind: el vertice no se va al
 // infinito. La normal no se divide por 127: se normaliza igual y la escala no cambia el resultado
@@ -1714,7 +1752,7 @@ static inline void SkinPoint(Mesh* m, int c, int nb, const float* cpd, bool doN)
     const int rs = m->skinCpRvOff[(size_t)c], re = m->skinCpRvOff[(size_t)c + 1];
     if (rs >= re) return;   // punto sin render-verts (huerfano)
     const float* W3D_NO_ALIAS vert = m->vertex;
-    const GLbyte* W3D_NO_ALIAS nor = m->normals;
+    const GLbyte* W3D_NO_ALIAS nor=m->shapedNormals.empty()?m->normals:&m->shapedNormals[0];
     GLfloat* W3D_NO_ALIAS sv = m->skinVertex;
     GLbyte* W3D_NO_ALIAS sn = m->skinNormals;
     const float* W3D_NO_ALIAS mats = &gSkinMats[0];
@@ -1857,6 +1895,7 @@ void SkinMesh(Mesh* m){
     if (!m->skinVertex) { m->skinVertex = new GLfloat[fc + 16]; m->skinVertexCap = fc; m->skinIncOk = false; }
     // NORMALES: rotarlas por los huesos (iluminacion correcta al doblar). Solo si hay luz (skinWithLight) y normales de bind.
     bool doN = m->skinWithLight && m->normals != NULL;
+    if (doN) m->UpdateShapeDirections();
     if (doN && !m->skinNormals){ m->skinNormals = new GLbyte[fc + 32]; m->skinIncOk = false; }
     if ((int)m->vertCtrlPoint.size() < nv) {   // sin mapeo render-vert -> control-point: queda bind + formas (no romper)
         const float* cpd0 = SkinCompleteShapes(m, nv, shapes);
@@ -1865,7 +1904,7 @@ void SkinMesh(Mesh* m){
             const int c = m->vertCtrlPoint[ri]; if (c < 0) continue;
             m->skinVertex[ri*3] += cpd0[c*3]; m->skinVertex[ri*3+1] += cpd0[c*3+1]; m->skinVertex[ri*3+2] += cpd0[c*3+2];
         }
-        if (doN) for (int i = 0; i < fc; i++) m->skinNormals[i] = m->normals[i];
+        if (doN) memcpy(m->skinNormals,m->shapedNormals.empty()?m->normals:&m->shapedNormals[0],fc*sizeof(GLbyte));
         m->skinIncOk = false;
         SkinUpdateAabb(m); return;
     }

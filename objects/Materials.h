@@ -16,6 +16,7 @@
     #include <GL/gl.h>
 #endif
 #include "Textures.h"
+#include "graphics/TextureSampling.h"
 #include "WrittenShader.h"
 
 // Declaración adelantada de Material
@@ -140,6 +141,10 @@ class Material {
         // defaults en el constructor (Materials.cpp): los inicializadores
         // en la clase son C++11 y esto compila tambien en RVCT (C++03)
         bool textureOn;   // prender/apagar la textura (checkbox de la UI)
+        unsigned char mapSampling[W3D_MAPS];
+        int Sampling(int slot) const;
+        std::string SaveSampling() const;
+        void LoadSampling(const std::string& encoded);
         bool filtered;    // filtrado de textura (lineal) o pixel perfect
         bool transparent;
         bool vertexColor;

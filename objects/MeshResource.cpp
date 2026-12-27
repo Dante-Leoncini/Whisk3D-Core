@@ -431,6 +431,7 @@ static bool FillFromBytes(MeshResource* r, const unsigned char* d, size_t n) {
     }
     r->faces = new MeshIndex[r->facesSize > 0 ? r->facesSize : 1];
     if (r->facesSize > 0) memcpy(r->faces, &R.idx[0], (size_t)r->facesSize * sizeof(MeshIndex));
+    r->authoredTangents.swap(R.authoredTangents);
     r->uvExtra = R.uvExtra;
     r->smooth = R.smooth;
     r->primType = R.primType; r->primSize = R.primSize; r->primSize2 = R.primSize2; r->primHeight = R.primHeight;
@@ -692,6 +693,7 @@ static void ListExtras(Mesh* m, const std::vector<W3dMeshBinGroup>& groups,
     }
     for (size_t k = 0; k < shapes.size(); k++) {
         W3dShapeKey sk; sk.name = shapes[k].name; sk.idx = shapes[k].idx; sk.d = shapes[k].d;
+        sk.normalDelta=shapes[k].normalDelta; sk.tangentDelta=shapes[k].tangentDelta;
         m->shapeKeys.push_back(sk);
     }
     m->uv2dRest = uvRest;
@@ -794,6 +796,7 @@ static void ApplyToMesh(Mesh* m, MeshResource* r, bool keepEdit, bool preserveMa
     m->vertexSize = r->vertexSize;
     m->vertex = r->vertex; m->normals = r->normals; m->uv = r->uv; m->vertexColor = r->vertexColor;
     m->facesSize = r->facesSize; m->faces = r->faces;
+    m->authoredTangents=r->authoredTangents;
     m->uvExtra = r->uvExtra;   // copia por usuario (no es un array compartido: ver Mesh.h)
     unsigned mask = 0;
     if (r->vertex)      mask |= W3DMD_POS;

@@ -16,12 +16,12 @@
 #include <utility>
 float g_editPointPx = 6.0f;   // (ver EditMesh.h: lo pone el editor con la escala de su UI)
 
-EditMesh::EditMesh() { src = NULL; activeIdx = -1; syncedGeomVersion = 0; numHidden = 0; }
+EditMesh::EditMesh() { src = NULL; cageSkinOwner=NULL; cageShape=cagePose=~0u; activeIdx = -1; syncedGeomVersion = 0; numHidden = 0; }
 
 // arma la malla de edicion desde la malla de render: vertices unicos, aristas,
 // CARAS (poligono + sus aristas + centro). La seleccion arranca en TODO.
 void EditMesh::Build(Mesh* m) {
-    src = m;
+    src = m; cagePos.clear(); cagePose=cageShape=~0u;
     // pos[] nace leyendo el vertex[] de ESTA version -> el cage arranca en sync (el
     // auto-sync de RenderEditOverlay no dispara de mas justo despues de construir)
     syncedGeomVersion = m ? m->skinGeomVersion : 0;
@@ -191,6 +191,7 @@ void EditMesh::PushPositions(){
         m->skinIncOk = false;
         return;
     }
+    m->lastSkinFrame=-999999; m->skinIncOk=false;
     W3dMoveVerts mv(m);                // <- re-ancla sharp/seam al salir de la funcion
     const bool hasRep = ((int)m->posRep.size() == nV);
     std::vector<int> repToEdit(nV, -1); // rep GPU -> editVert k
@@ -364,6 +365,7 @@ W3D_MODE_MEMORY(W3D_MODE_BIT(EditMode), EditOverlayRelease);
 #endif
 
 void EditMesh::Render() {
+    const std::vector<float>& pos = DisplayPos();
     if (pos.empty()) return;
     namespace gfx = w3dEngine;
     const int mode = EditSelectMode;
@@ -566,6 +568,11 @@ void EditMesh::Render() {
 // deriva de las posiciones EDITABLES (autoritativas), sin leer el render. Lo usan las dos
 // puertas (RefreshRender via PushPositions, y SyncPos).
 void EditMesh::RefreshOverlay() {
+    cagePose=cageShape=~0u;
+    RefreshLines();
+}
+void EditMesh::RefreshLines() {
+    const std::vector<float>& pos = DisplayPos();
     // lineas expandidas (2 vertices por arista, igual que en Construir)
     size_t li = 0;
     for (size_t e = 0; e + 1 < lineIdx.size(); e += 2) {
@@ -1062,6 +1069,7 @@ void EditMesh::SelectShortestPath(int toIdx, bool fillRegion) {
 // centro LOCAL de los vertices INVOLUCRADOS en la seleccion del modo activo (un
 // vertice compartido cuenta una sola vez). false si no hay nada seleccionado.
 bool EditMesh::SelectionCenter(float& cx, float& cy, float& cz) const {
+    const std::vector<float>& pos = DisplayPos();
     const int mode = EditSelectMode;
     const size_t N = editVerts.size();
     if (N == 0) return false;
@@ -1087,6 +1095,7 @@ bool EditMesh::SelectionCenter(float& cx, float& cy, float& cz) const {
 }
 
 bool EditMesh::SelectionCenterRadius(float& cx, float& cy, float& cz, float& rLocal) const {
+    const std::vector<float>& pos = DisplayPos();
     if (!SelectionCenter(cx, cy, cz)) return false; // mismo centro (centroide de lo seleccionado)
     // 2da pasada: la distancia mas lejana al centro entre los MISMOS vertices seleccionados
     const int mode = EditSelectMode;

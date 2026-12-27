@@ -169,7 +169,8 @@ struct W3dMeshBinGroup {   // vertex group / UV group: indices de render-vert + 
     std::vector<int>   idx;
     std::vector<float> weights;
 };
-struct W3dMeshBinShape {   // shape key: indices de render-vert + 3 floats por indice
+struct W3dMeshBinShape {
+    std::vector<float> normalDelta,tangentDelta;   // shape key: indices de render-vert + 3 floats por indice
     std::string name;
     std::vector<int>   idx;
     std::vector<float> d;
@@ -196,6 +197,7 @@ struct W3dMeshRender {
     std::vector<W3dMeshBinGroup> groups, uvGroups;
     std::vector<W3dMeshBinShape> shapes;
     std::vector<float>         uvRest; // 2 por render-vert (vacio = sin reposo 2D)
+    std::vector<float> authoredTangents;
     std::vector< std::vector<float> > uvExtra; // RUVX: capas UV extra por render-vert (una vacia = ausente/la activa)
     int   activeGroup, uvActiveGroup;
     float aabbMin[3], aabbMax[3], center[3], radius;

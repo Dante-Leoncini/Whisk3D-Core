@@ -19,7 +19,7 @@
 // ============================================================================
 static const char* kBlocksBin[] = {
     "REQ ", "INFO", "RPOS", "RNRM", "RUV ", "RCOL", "RIDX", "PART", "RCTL",
-    "RVGR", "RSHP", "RUVG", "RUVR", "RUVX",
+    "RVGR", "RSHP", "RUVG", "RUVR", "RUVX", "RTAN", "MSDR",
     "FACE", "LOOS", "CNRM", "UVLY", "COLY", "SHRP", "SEAM", "EDGE", "AJEN", 0
 };
 // lo MINIMO que un lector tiene que entender para no romper la malla: van en REQ
@@ -307,6 +307,8 @@ struct View {
     const unsigned char* idx; bool idx32;
     const unsigned char* ctrl;
     const unsigned char* uvRest;
+    const unsigned char* tangentBase;
+    std::vector<const unsigned char*> morphNormal,morphTangent;
     std::vector<const unsigned char*> uvx;   // RUVX: por capa UV, sus 8*nRV bytes o 0 (ausente = la activa)
     std::vector<W3dMeshBinPart> parts;
     std::vector<GroupView> groups, uvGroups, shapes;
@@ -325,7 +327,7 @@ struct View {
     std::vector<W3dForeignBlock> foreignBlocks;
     // bloques binarios que esta version NO entiende (se preservan)
     std::vector<W3dForeignBlock> unknown;
-    View() : pos(0), nrm(0), uv(0), col(0), idx(0), idx32(false), ctrl(0), uvRest(0), withEdit(false),
+    View() : pos(0), nrm(0), uv(0), col(0), idx(0), idx32(false), ctrl(0), uvRest(0), tangentBase(0), withEdit(false),
               faceSides(0), faceMat(0), faceSmooth(0), faceIdx(0), hasFace(false), cnrm(0),
               shrp(0), nShrp(0), seam(0), nSeam(0), edge(0), nEdge(0), hasEdge(false), hasForeign(false) {}
 };
@@ -451,6 +453,22 @@ bool Validate(const unsigned char* d, size_t n, View& v, bool edit, W3dMeshInfo*
     if (const Block* b = Find(t, "RVGR")) if (!ReadGroups(*b, nRV, 1, v.groups))   { reason = "RVGR esta cortado o sale de rango"; return false; }
     if (const Block* b = Find(t, "RUVG")) if (!ReadGroups(*b, nRV, 1, v.uvGroups)) { reason = "RUVG esta cortado o sale de rango"; return false; }
     if (const Block* b = Find(t, "RSHP")) if (!ReadGroups(*b, nRV, 3, v.shapes))   { reason = "RSHP esta cortado o sale de rango"; return false; }
+    if (const Block* b=Find(t,"RTAN")) {
+        if (b->count!=nRV || b->bytes/16!=nRV || b->bytes%16) { reason="RTAN length"; return false; }
+        v.tangentBase=b->data;
+    }
+    if (const Block* b=Find(t,"MSDR")) {
+        if (b->count!=v.shapes.size()) { reason="MSDR shape count"; return false; }
+        Cursor stream(b->data,b->bytes);
+        for (unsigned k=0;k<b->count;++k) {
+            unsigned bits=stream.U32();
+            if (bits>3) { reason="Invalid MSDR direction flags"; return false; }
+            v.morphNormal.push_back((bits&1)?stream.Take(nRV,12):NULL);
+            v.morphTangent.push_back((bits&2)?stream.Take(nRV,12):NULL);
+            if (!stream.ok) { reason="Incomplete MSDR directions"; return false; }
+        }
+        if (stream.Remain()) { reason="MSDR length"; return false; }
+    }
     if (const Block* b = Find(t, "RUVR")) {
         if (b->count != nRV || b->bytes != nRV * 8u) { reason = "RUVR no mide lo que dice INFO"; return false; }
         v.uvRest = b->data;
@@ -844,6 +862,11 @@ bool W3dMeshBinRead(const unsigned char* d, size_t n, Mesh* m, W3dMeshInfo* info
         else memset(m->vertexColor, 255, (size_t)nRV * 4);
     }
     // ---- RUVX: capas UV extra por render-vert (las capas de textura con UV propio) ----
+    m->authoredTangents.clear();
+    if (v.tangentBase && nRV) {
+        m->authoredTangents.resize((size_t)nRV*4);
+        CopyF32(v.tangentBase,&m->authoredTangents[0],m->authoredTangents.size());
+    }
     m->uvExtra.clear();
     m->uvExtra.resize(v.uvx.size());
     for (size_t k = 0; k < v.uvx.size(); k++)
@@ -897,6 +920,14 @@ bool W3dMeshBinRead(const unsigned char* d, size_t n, Mesh* m, W3dMeshInfo* info
         sk.name = v.shapes[k].name;
         sk.idx.resize(v.shapes[k].n); sk.d.resize((size_t)v.shapes[k].n * 3);
         if (v.shapes[k].n) { CopyI32(v.shapes[k].idx, &sk.idx[0], v.shapes[k].n); CopyF32(v.shapes[k].val, &sk.d[0], (size_t)v.shapes[k].n * 3); }
+        if (k<v.morphNormal.size() && v.morphNormal[k] && nRV) {
+            sk.normalDelta.resize((size_t)nRV*3);
+            CopyF32(v.morphNormal[k],&sk.normalDelta[0],sk.normalDelta.size());
+        }
+        if (k<v.morphTangent.size() && v.morphTangent[k] && nRV) {
+            sk.tangentDelta.resize((size_t)nRV*3);
+            CopyF32(v.morphTangent[k],&sk.tangentDelta[0],sk.tangentDelta.size());
+        }
         m->shapeKeys.push_back(sk);
     }
     m->shapeWeights.assign(m->shapeKeys.size(), 0.0f);
@@ -1026,6 +1057,14 @@ static void FillExtras(const View& v, W3dMeshRender& out) {
         fo.name = v.shapes[k].name;
         fo.idx.resize(v.shapes[k].n); fo.d.resize((size_t)v.shapes[k].n * 3);
         if (v.shapes[k].n) { CopyI32(v.shapes[k].idx, &fo.idx[0], v.shapes[k].n); CopyF32(v.shapes[k].val, &fo.d[0], (size_t)v.shapes[k].n * 3); }
+        if (k<v.morphNormal.size() && v.morphNormal[k] && nRV) {
+            fo.normalDelta.resize((size_t)nRV*3);
+            CopyF32(v.morphNormal[k],&fo.normalDelta[0],fo.normalDelta.size());
+        }
+        if (k<v.morphTangent.size() && v.morphTangent[k] && nRV) {
+            fo.tangentDelta.resize((size_t)nRV*3);
+            CopyF32(v.morphTangent[k],&fo.tangentDelta[0],fo.tangentDelta.size());
+        }
         out.shapes.push_back(fo);
     }
     if (v.uvRest && nRV > 0) { out.uvRest.resize((size_t)nRV * 2); CopyF32(v.uvRest, &out.uvRest[0], (size_t)nRV * 2); }
@@ -1108,6 +1147,11 @@ bool W3dMeshBinReadRender(const unsigned char* d, size_t n, W3dMeshRender& out, 
         if (v.col) memcpy(&out.col[0], v.col, (size_t)nRV * 4);
         else std::fill(out.col.begin(), out.col.end(), (unsigned char)255);
     }
+    out.authoredTangents.clear();
+    if (v.tangentBase && nRV) {
+        out.authoredTangents.resize((size_t)nRV*4);
+        CopyF32(v.tangentBase,&out.authoredTangents[0],out.authoredTangents.size());
+    }
     out.uvExtra.clear();
     out.uvExtra.resize(v.uvx.size());
     for (size_t k = 0; k < v.uvx.size(); k++)
@@ -1156,7 +1200,9 @@ long W3dMeshRender::Bytes() const {
                     idx.size() * sizeof(MeshIndex) + ctrl.size() * sizeof(int) + uvRest.size() * sizeof(float));
     for (size_t g = 0; g < groups.size(); g++)   b += (long)(groups[g].idx.size() * sizeof(int) + groups[g].weights.size() * sizeof(float));
     for (size_t g = 0; g < uvGroups.size(); g++) b += (long)(uvGroups[g].idx.size() * sizeof(int) + uvGroups[g].weights.size() * sizeof(float));
-    for (size_t k = 0; k < shapes.size(); k++)   b += (long)(shapes[k].idx.size() * sizeof(int) + shapes[k].d.size() * sizeof(float));
+    b+=(long)(authoredTangents.size()*sizeof(float));
+    for (size_t k=0;k<shapes.size();++k) b+=(long)(shapes[k].idx.size()*sizeof(int)+
+        (shapes[k].d.size()+shapes[k].normalDelta.size()+shapes[k].tangentDelta.size())*sizeof(float));
     for (size_t k = 0; k < uvExtra.size(); k++)  b += (long)(uvExtra[k].size() * sizeof(float));
     return b;
 }
@@ -1566,6 +1612,26 @@ bool W3dMeshBinWrite(const Mesh* m, const W3dMeshBinIndices* canon, std::string&
     CloseBlock(out, pb, nBlocks);
     // RENDER
     if (nV > 0) {
+        const size_t directions=(size_t)nV*3;
+        if (m->authoredTangents.size()==(size_t)nV*4) {
+            pb=OpenBlock(out,"RTAN",W3DB_RENDER,(unsigned)nV);
+            SetF32s(out,&m->authoredTangents[0],m->authoredTangents.size());
+            CloseBlock(out,pb,nBlocks);
+        }
+        bool hasDirections=false;
+        for (size_t k=0;k<m->shapeKeys.size();++k)
+            if (m->shapeKeys[k].normalDelta.size()==directions || m->shapeKeys[k].tangentDelta.size()==directions) hasDirections=true;
+        if (hasDirections) {
+            pb=OpenBlock(out,"MSDR",W3DB_GLOBAL,(unsigned)m->shapeKeys.size());
+            for (size_t k=0;k<m->shapeKeys.size();++k) {
+                const W3dShapeKey& key=m->shapeKeys[k];
+                unsigned bits=(key.normalDelta.size()==directions?1u:0u)|(key.tangentDelta.size()==directions?2u:0u);
+                SetU32(out,bits);
+                if (bits&1) SetF32s(out,&key.normalDelta[0],directions);
+                if (bits&2) SetF32s(out,&key.tangentDelta[0],directions);
+            }
+            CloseBlock(out,pb,nBlocks);
+        }
         pb = OpenBlock(out, "RPOS", W3DB_RENDER, (unsigned)nV); SetF32s(out, m->vertex, (size_t)nV * 3); CloseBlock(out, pb, nBlocks);
         pb = OpenBlock(out, "RNRM", W3DB_RENDER, (unsigned)nV); SetBytes(out, &rnrm[0], (size_t)nV * 3); CloseBlock(out, pb, nBlocks);
         pb = OpenBlock(out, "RUV ", W3DB_RENDER, (unsigned)nV); SetF32s(out, &ruv[0], (size_t)nV * 2); CloseBlock(out, pb, nBlocks);

@@ -93,6 +93,11 @@ class Camera : public Object, public Target {
         // `aspecto:` en el .w3d (texto y v4) o, si esta en 0, se hereda de la cabecera
         // `aspecto` del .cap del riel por el que viaja (ver Curve::aspecto).
         float aspect;
+        // Positive ymag is an authored orthographic camera extent in world units.
+        float orthoHalfHeight;
+        float OrthoExtent(float defaultExtent) const {
+            return orthoHalfHeight>0 ? orthoHalfHeight : defaultExtent;
+        }
 
         // el aspecto EFECTIVO declarado por esta camara: el propio, o el del riel
         // si el propio esta en 0. Devuelve 0 si nadie declara nada.

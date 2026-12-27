@@ -64,6 +64,7 @@ Camera::Camera(Object* parent, Vector3 pos, Vector3 Rot)
       aspect(0.0f), dof(false), fStop(2.8f), focusDist(5.0f)
 {
 
+    orthoHalfHeight=0;
     if (!CameraActive){
         CameraActive = this;
     }
@@ -343,7 +344,7 @@ void Camera::GuideVertices(GLfloat (&vertices)[CameraVertexSize], float orthoDis
     const int height = (std::max)(1, (int)(g_render.h + 0.5f));
     const float depth = 0.7f;
     const float slope = tanf(fov * 3.14159265f / 360.0f);
-    const float halfHeight = orthographic ? (std::max)(0.001f, orthoDistance * slope) : depth * slope;
+    const float halfHeight = orthographic ? (std::max)(0.001f, OrthoExtent(orthoDistance * slope)) : depth * slope;
     const float halfWidth = halfHeight * (float)width / (float)height;
     const float frontH = orthographic ? halfHeight : 0.0f;
     const float frontW = orthographic ? halfWidth : 0.0f;

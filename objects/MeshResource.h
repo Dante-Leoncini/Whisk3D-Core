@@ -104,6 +104,7 @@ struct MeshResource : public MeshData {
     std::vector<Material*> materials;   // el material de cada parte (NULL = el por defecto)
     // capas UV EXTRA de render (bloque RUVX; ver Mesh::uvExtra). No son un array compartido: cada usuario
     // recibe SU copia al vincularse (son chicas y nunca pasan por el COW de MeshData).
+    std::vector<float> authoredTangents;
     std::vector< std::vector<GLfloat> > uvExtra;
     // LOS EXTRAS (identidad de los puntos, vertex/UV groups, shape keys, reposo 2D): cada usuario
     // tiene SU copia (el skinning, el weight paint y el editor los leen de la malla), asi que el

@@ -9,6 +9,7 @@
 #endif
 
 #include <vector>
+#include "math/Matrix4.h"
 #include <string>
 #include <set>
 #ifdef W3D_SYMBIAN
@@ -122,6 +123,13 @@ class EditMesh {
         // (las capas de datos -UV maps / vertex colors / vertex groups- viven PERSISTENTES
         //  en el Mesh, no aca: ver Mesh::uvMaps/colorLayers/vertexGroups + Mesh::GenerateRender)
 
+        std::vector<float> cagePos;
+        unsigned cagePose, cageShape;
+        const void* cageSkinOwner; // not dereferenced, used only to invalidate on modifier toggle
+        const std::vector<float>& DisplayPos() const { return cagePos.empty() ? pos : cagePos; }
+        void UpdateCage();
+        void CaptureInverse(std::vector<Matrix4>& inverse, const std::vector<char>* selected = NULL);
+        void RefreshLines();
         EditMesh();
 
         void Build(Mesh* m);  // arma todo desde la malla de render (1 vez)

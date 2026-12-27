@@ -54,7 +54,7 @@ static int W3dmDomOf(const std::string& s) {
 // bloques que ESTA version entiende (registro: Whisk3D/formato/bloques.tsv)
 static const char* kBlocks[] = {
     "V", "F", "FPART", "FSHADE", "NRM", "UV", "COL", "UVREST",
-    "SHARP", "SEAM", "EDGE", "POINT", "PARTS", "PARTMAT", "VG", "UVG", "RVMAP", "SHAPE", 0
+    "SHARP", "SEAM", "EDGE", "POINT", "PARTS", "PARTMAT", "VG", "UVG", "RVMAP", "SHAPE", "TANGENT", "MORPHNORMAL", "MORPHTANGENT", 0
 };
 bool W3dMeshBlockKnown(const std::string& name) {
     for (int i = 0; kBlocks[i]; i++) if (name == kBlocks[i]) return true;
@@ -994,6 +994,25 @@ bool W3dMeshWrite(const Mesh* m, std::string& out, std::vector<std::string>* not
         out += "END\n";
     }
 
+    // Each rendered corner can have its own tangent frame across a UV or normal seam.
+    for (size_t layer=0; layer<1+m->shapeKeys.size()*2; ++layer) {
+        const size_t k=layer ? (layer-1)/2 : 0;
+        const bool normal=layer && layer%2;
+        const std::vector<float>& values=!layer ? m->authoredTangents : normal ? m->shapeKeys[k].normalDelta : m->shapeKeys[k].tangentDelta;
+        const int width=layer ? 3 : 4;
+        if (!nC || values.size()!=(size_t)nV*width) continue;
+        out+="\n";
+        CabBlock(out,layer?(normal?"MORPHNORMAL":"MORPHTANGENT"):"TANGENT",nC,W3DM_CORNER);
+        if (layer) { out+=" name="; out+=W3dmSaneName(m->shapeKeys[k].name,notices,"de una shape key"); }
+        out+="\n";
+        for (size_t f=0;f<m->faces3d.size();++f) for (size_t c=0;c<m->faces3d[f].idx.size();++c) {
+            const int v=m->faces3d[f].idx[c];
+            for (int a=0;a<width;++a) { out+=' '; W3dWriteFloat(out,v>=0 && v<nV ? values[(size_t)v*width+a] : 0); }
+            out+="\n";
+        }
+        out+="END\n";
+    }
+
     // ---- UVG: UV groups. En memoria son por RENDER-VERT; en el archivo van
     //      POR ESQUINA y se colapsan al leer (lossless: todas las esquinas de un
     //      render-vert comparten el peso por construccion).
@@ -1187,6 +1206,8 @@ bool W3dMeshRead(const char* data, size_t n, Mesh* m, W3dMeshInfo* info) {
     std::vector<signed char> nrm;
     std::vector<LayerCorner>  layersUV, layersCol;
     std::vector<float> uvrest;
+    typedef std::map<std::pair<std::string,std::string>,std::vector<float> > DirectionLayers;
+    DirectionLayers directions;
     std::vector<int>   sharp, seam, looseEdge, loosePoint;
     std::vector<std::string> parts;
     std::vector<int> partmatI; std::vector<std::string> partmatN;
@@ -1342,6 +1363,10 @@ bool W3dMeshRead(const char* data, size_t n, Mesh* m, W3dMeshInfo* info) {
                 float u = 0, v = 0;
                 W3dReadFloat(p, lf, u); W3dReadFloat(p, lf, v);
                 layer.uv.push_back(u); layer.uv.push_back(v);
+            } else if (cab.name=="TANGENT" || cab.name=="MORPHNORMAL" || cab.name=="MORPHTANGENT") {
+                const int width=cab.name=="TANGENT" ? 4 : 3;
+                std::vector<float>& values=directions[std::make_pair(cab.name,cab.label)];
+                for (int c=0;c<width;++c) { float v=0; W3dReadFloat(p,lf,v); values.push_back(v); }
             } else if (cab.name == "UVREST") {
                 float u = 0, v = 0;
                 W3dReadFloat(p, lf, u); W3dReadFloat(p, lf, v);
@@ -1677,6 +1702,11 @@ bool W3dMeshRead(const char* data, size_t n, Mesh* m, W3dMeshInfo* info) {
                 buf[q++] = (char)nbx; buf[q++] = (char)nby; buf[q++] = (char)nbz;
                 buf[q++] = (char)r; buf[q++] = (char)g; buf[q++] = (char)b; buf[q++] = (char)a;
                 std::string key(buf, (size_t)q);
+                for (DirectionLayers::const_iterator layer=directions.begin();layer!=directions.end();++layer) {
+                    const int width=layer->first.first=="TANGENT" ? 4 : 3;
+                    if (layer->second.size()==(size_t)nC*width)
+                        key.append((const char*)&layer->second[(size_t)L*width],width*sizeof(float));
+                }
                 std::map<std::string, int>::iterator it = map.find(key);
                 int gi;
                 if (it != map.end()) gi = it->second;
@@ -1804,6 +1834,8 @@ bool W3dMeshRead(const char* data, size_t n, Mesh* m, W3dMeshInfo* info) {
 
     // capas
     W3dmFreeLayers(m);
+    m->authoredTangents.clear(); m->shapeKeys.clear();
+    m->directionGeomVersion=~0u;
     for (size_t l = 0; l < layersUV.size(); l++) {
         UVMap* u = new UVMap(layersUV[l].name);
         u->uv.assign(layersUV[l].uv.begin(), layersUV[l].uv.end());
@@ -1903,6 +1935,20 @@ bool W3dMeshRead(const char* data, size_t n, Mesh* m, W3dMeshInfo* info) {
             cornerToRender.push_back(m->faces3d[f].idx[c]);
 
     // UV groups: de ESQUINA a RENDER-VERT
+    for (DirectionLayers::const_iterator layer=directions.begin();layer!=directions.end();++layer) {
+        const bool base=layer->first.first=="TANGENT";
+        const int width=base ? 4 : 3;
+        if (layer->second.size()!=cornerToRender.size()*width) continue;
+        std::vector<float>* target=base ? &m->authoredTangents : NULL;
+        for (size_t k=0;!target && k<m->shapeKeys.size();++k) if (m->shapeKeys[k].name==layer->first.second)
+            target=layer->first.first=="MORPHNORMAL" ? &m->shapeKeys[k].normalDelta : &m->shapeKeys[k].tangentDelta;
+        if (!target) continue;
+        target->assign((size_t)nRV*width,0);
+        for (size_t c=0;c<cornerToRender.size();++c) {
+            const int v=cornerToRender[c];
+            if (v>=0 && v<nRV) std::copy(layer->second.begin()+c*width,layer->second.begin()+(c+1)*width,target->begin()+(size_t)v*width);
+        }
+    }
     for (size_t g = 0; g < uvgs.size(); g++) {
         UVGroup* ug = new UVGroup(uvgs[g].name);
         std::vector<float> w((size_t)(nRV > 0 ? nRV : 1), 0.0f);

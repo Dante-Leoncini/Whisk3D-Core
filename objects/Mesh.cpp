@@ -1,3 +1,4 @@
+#include "animation/SkeletalAnimation.h"
 #include "Mesh.h"
 #include "io/W3dMeshBin.h"
 #include "objects/W3dViewportGeometry.h"
@@ -32,7 +33,7 @@ bool Mesh::SimpleShapes() const {
     if (editShape != -2) return false;
     for (size_t k = 0; k < shapeKeys.size(); ++k) {
         const W3dShapeKey& s = shapeKeys[k];
-        if (!s.visible || s.relative >= 0 || !s.group.empty()) return false;
+        if (!s.visible || s.relative >= 0 || !s.group.empty() || !s.normalDelta.empty() || !s.tangentDelta.empty()) return false;
     }
     return true;
 }
@@ -66,6 +67,65 @@ void Mesh::AddShapeDelta(std::vector<float>& out, int key, float weight, bool ab
     }
 }
 
+void Mesh::AddShapeDirections(std::vector<float>& out,int index,float weight,bool tangent,bool absolute) const {
+    if (!weight || index<0 || index>=(int)shapeKeys.size() || vertexSize<=0) return;
+    const W3dShapeKey& key=shapeKeys[index];
+    const W3dShapeKey* relative=!absolute && key.relative>=0 && key.relative<(int)shapeKeys.size() ? &shapeKeys[key.relative] : NULL;
+    const size_t size=(size_t)vertexSize*3;
+    const std::vector<float>& own=tangent ? key.tangentDelta : key.normalDelta;
+    const std::vector<float>* ref=relative ? (tangent ? &relative->tangentDelta : &relative->normalDelta) : NULL;
+    if (ref && ref->size()!=size) ref=NULL;
+    if (own.size()!=size && !ref) return;
+    std::map<int,float> mask;
+    const bool masked=!absolute && !key.group.empty();
+    if (masked) {
+        for (size_t g=0;g<vertexGroups.size();++g) {
+            const VertexGroup* group=vertexGroups[g];
+            if (!group || group->name!=key.group) continue;
+            for (size_t i=0;i<group->verts.size() && i<group->weights.size();++i) mask[group->verts[i]]=group->weights[i];
+            break;
+        }
+        if (mask.empty()) return;
+    }
+    if (out.empty()) out.assign(size,0);
+    for (int v=0;v<vertexSize;++v) {
+        float factor=weight;
+        if (masked) {
+            const int cp=v<(int)vertCtrlPoint.size()?vertCtrlPoint[v]:v;
+            std::map<int,float>::const_iterator it=mask.find(cp);
+            if (it==mask.end()) continue;
+            factor*=it->second;
+        }
+        for (int c=0;c<3;++c) {
+            const size_t n=(size_t)v*3+c;
+            out[n]+=factor*((own.size()==size?own[n]:0)-(ref?(*ref)[n]:0));
+        }
+    }
+}
+
+void Mesh::UpdateShapeDirections() {
+    if (directionShapeSerial==shapeSerial && directionGeomVersion==skinGeomVersion && directionEditShape==editShape) return;
+    directionShapeSerial=shapeSerial; directionGeomVersion=skinGeomVersion; directionEditShape=editShape;
+    if (!tangentDeltaMix.empty()) tangentsValid=false;
+    tangentDeltaMix.clear(); shapedNormals.clear();
+    std::vector<float> delta;
+    for (size_t k=0;k<shapeKeys.size();++k) {
+        const W3dShapeKey& key=shapeKeys[k];
+        float w=editShape!=-2 ? ((int)k==editShape ? 1.f : 0.f) : (key.visible && k<shapeWeights.size() ? shapeWeights[k] : 0.f);
+        if (!w) continue;
+        AddShapeDirections(delta,(int)k,w,false,editShape!=-2);
+        AddShapeDirections(tangentDeltaMix,(int)k,w,true,editShape!=-2);
+    }
+    if (!tangentDeltaMix.empty()) tangentsValid=false;
+    if (!normals || delta.empty()) return;
+    shapedNormals.resize(delta.size());
+    for (int i=0;i<vertexSize;++i) {
+        Vector3 n(normals[3*i]/127.f+delta[3*i],normals[3*i+1]/127.f+delta[3*i+1],normals[3*i+2]/127.f+delta[3*i+2]);
+        n=n.Normalized();
+        for (int c=0;c<3;++c) shapedNormals[3*i+c]=(GLbyte)(n[c]*127.f);
+    }
+}
+
 void Mesh::MixShapes(std::vector<float>& out, int points) const {
     out.assign((size_t)points * 3, 0);
     if (editShape != -2) { AddShapeDelta(out, editShape, 1, true); return; }
@@ -87,6 +147,7 @@ Mesh::Mesh(Object* parent, Vector3 pos)
     skinRigidBone = -1; skinRigidNow = false;   // (piel rigida: SkinRigidBone)
     skinEpsPos = 0.0f; skinEpsRot = 0.0f; skinIncOk = false; skinPrevWithLight = false; // skinning incremental
     activeShape = -1; editShape = -2;
+    directionShapeSerial=directionGeomVersion=~0u; directionEditShape=-2;
     shapeSerial = 0; skinShapeSerial = 0xFFFFFFFFu;   // shape keys: ninguna forma, nada calculado
     meshType = -1;       // no es una primitiva regenerable por defecto
     indirectLightSig = 0;   // (la luz indirecta por vertice: nada calculado)
@@ -488,10 +549,19 @@ void Mesh::UninstantiateData(unsigned mask, bool copy) {
 static void TangentsFrom(const GLfloat* vertex, const GLbyte* normals, const GLfloat* uv, const MeshIndex* faces,
                          int vertexSize, int facesSize, GLfloat* tangents);
 void Mesh::ComputeTangents() {
+    UpdateShapeDirections();
     if (tangentsValid && tangents) return;
-    if (!vertex || !uv || !normals || !faces || vertexSize <= 0 || facesSize < 3) return;
+    const bool authored=vertexSize>0 && authoredTangents.size()==(size_t)vertexSize*4;
+    if (!authored && (!vertex || !uv || !normals || !faces || vertexSize<=0 || facesSize<3)) return;
     delete[] tangents; tangents = new GLfloat[vertexSize * 4];
-    TangentsFrom(vertex, normals, uv, faces, vertexSize, facesSize, tangents);
+    if (authored)
+        std::copy(authoredTangents.begin(),authoredTangents.end(),tangents);
+    else TangentsFrom(vertex, normals, uv, faces, vertexSize, facesSize, tangents);
+    if (!tangentDeltaMix.empty()) for (int i=0;i<vertexSize;++i) {
+        Vector3 t(tangents[i*4]+tangentDeltaMix[i*3],tangents[i*4+1]+tangentDeltaMix[i*3+1],tangents[i*4+2]+tangentDeltaMix[i*3+2]);
+        t=t.Normalized();
+        for (int c=0;c<3;++c) tangents[i*4+c]=t[c];
+    }
     tangentsValid = true;
 }
 static void TangentsFrom(const GLfloat* vertex, const GLbyte* normals, const GLfloat* uv, const MeshIndex* faces,
@@ -542,14 +612,16 @@ static void TangentsFrom(const GLfloat* vertex, const GLbyte* normals, const GLf
 void Mesh::UpdateNormalMapColors(const Vector3& lightLocal) {
     if (!tangents || !normals || !vertex || vertexSize <= 0) return;
     if (!nmColors) nmColors = new GLubyte[vertexSize * 4];
-    const GLfloat* pos = vertex; const GLbyte* nor = normals; const GLfloat* tan = tangents;
+    const GLfloat* pos = vertex; const GLbyte* nor=shapedNormals.empty()?normals:&shapedNormals[0]; const GLfloat* tan = tangents;
     static std::vector<GLfloat> tanPose;   // (la base de la pose: se rehace en cada dibujo, como el skinning)
     if (skinArmature && skinVertex) {
         pos = skinVertex;
         if (skinNormals) nor = skinNormals;
         if (uv && faces && facesSize >= 3) {
             tanPose.resize((size_t)vertexSize * 4);
-            TangentsFrom(pos, nor, uv, faces, vertexSize, facesSize, &tanPose[0]);
+            if (authoredTangents.size()==(size_t)vertexSize*4 || !tangentDeltaMix.empty()) {
+                SkinTangentDirections(*this,tangents,tanPose);
+            } else TangentsFrom(pos, nor, uv, faces, vertexSize, facesSize, &tanPose[0]);
             tan = &tanPose[0];
         }
     }
@@ -890,6 +962,13 @@ const GLubyte* Mesh::BakedLayerColors() {
     return NULL;
 }
 
+static void SetMaterialSampling(const Material& mat,int map) {
+    g_w3dTextureSampling=mat.Sampling(map);
+    w3dEngine::TexFilter(!w3dEngine::PixelatedGlobal() && mat.filtered);
+    w3dEngine::TexWrap(mat.repeat);
+    g_w3dTextureSampling=0;
+}
+
 void Mesh::ApplyMaterial(Material* mat, bool withLight, bool solid, bool offsetEdit) {
     namespace gfx = w3dEngine;
     // X-RAY: la malla se dibuja al 50% para poder ver lo que queda detras. Se aplica sobre el
@@ -979,8 +1058,8 @@ void Mesh::ApplyMaterial(Material* mat, bool withLight, bool solid, bool offsetE
                 for (int k = 0; k < 5; k++) {
                     if (!ids[k]) continue;
                     gfx::BindTexture(ids[k]);
-                    gfx::TexFilter(!gfx::PixelatedGlobal() && mat->filtered);
-                    gfx::TexWrap(mat->repeat);
+                    const int slots[]={W3D_MAP_NORMAL,W3D_MAP_ROUGHNESS,W3D_MAP_METALLIC,W3D_MAP_ALPHA,W3D_MAP_EMISSION};
+                    SetMaterialSampling(*mat,slots[k]);
                 }
             // (leen la UV de la malla: con un mapa y sin textura base, el array igual va prendido)
             if (inShader && uv && (nId || TexMap(mat, W3D_MAP_ALPHA) || TexMap(mat, W3D_MAP_ROUGHNESS) ||
@@ -1018,8 +1097,7 @@ void Mesh::ApplyMaterial(Material* mat, bool withLight, bool solid, bool offsetE
             if (ts && ts->iID) texId = ts->iID; else gReflBox = false;
         }
         gfx::BindTexture(g_w3dForcedTexture ? g_w3dForcedTexture : texId);
-        gfx::TexFilter(!gfx::PixelatedGlobal() && mat->filtered);
-        gfx::TexWrap(mat->repeat);
+        SetMaterialSampling(*mat,W3D_MAP_BASE);
         // MEZCLA DE TEXTURAS (Material::textureB / mixB): la unidad 1 interpola B con lo de arriba, en la MISMA pasada
         // (no con el reflejo ni el normal map: esos ya usan el combiner / la matriz de textura)
         layerUnit1 = -1;
@@ -2505,9 +2583,10 @@ void Mesh::RenderObject() {
 
     // SKINNING: si hay esqueleto asignado, deformar a la pose (posBuf = skinVertex). Posiciones + normales rotadas.
     GLfloat* posBuf = vertex;
-    GLbyte*  norBuf = normals;
+    UpdateShapeDirections();
+    GLbyte* norBuf=shapedNormals.empty()?normals:&shapedNormals[0];
     // SHAPE KEYS SIN ESQUELETO: base + deltas en un buffer de paso (vertex[] no se toca). Con armature las
-    // aplica SkinMesh. Las normales quedan las de la base.
+    // aplica SkinMesh, que también transforma la normal de cada morph.
     bool shaped = false;
     if (!skinArmature && HasShapesActive() && (int)vertCtrlPoint.size() >= vertexSize) {
         static std::vector<GLfloat> shapedPos;   // solo se usa durante este dibujo
@@ -2769,7 +2848,7 @@ void Mesh::RenderObject() {
             if (useTextureAlpha) {
                 gfx::Enable(gfx::Texture2D);
                 gfx::BindTexture(mat->texture->iID);
-                gfx::TexFilter(!gfx::PixelatedGlobal() && mat->filtered); gfx::TexWrap(mat->repeat);
+                SetMaterialSampling(*mat,W3D_MAP_BASE);
                 gfx::EnableArray(gfx::TexCoordArray);
                 gfx::TexCoordPointer2f(0, useGen ? genUV : uv);
                 gfx::TexEnvAlphaOnly(true);          // RGB = color plano, ALPHA = alpha de la textura
@@ -3245,7 +3324,7 @@ void Mesh::RenderObject() {
                     gfx::Disable(gfx::ColorMaterial);
                     gfx::Enable(gfx::Texture2D);
                     gfx::BindTexture(mat->normalTexture->iID);
-                    gfx::TexFilter(!gfx::PixelatedGlobal() && mat->filtered); gfx::TexWrap(mat->repeat);
+                    SetMaterialSampling(*mat,W3D_MAP_NORMAL);
                     gfx::TexEnvDot3(true);                                  // combiner N.L
                     gfx::EnableArray(gfx::ColorArray); gfx::ColorPointer4ub(nmColors); // L como primary color
                     { const GLfloat* nuv = UVOfMap(mat, W3D_MAP_NORMAL);
@@ -3306,7 +3385,7 @@ void Mesh::RenderObject() {
                             if (mat->textureOffset[0] != 0.0f || mat->textureOffset[1] != 0.0f)
                                 gfx::TexMatrixUV(mat->textureOffset[0], mat->textureOffset[1], 1.0f, 1.0f);
                             gfx::BindTexture(mat->texture->iID);
-                            gfx::TexFilter(!gfx::PixelatedGlobal() && mat->filtered); gfx::TexWrap(mat->repeat);
+                            SetMaterialSampling(*mat,W3D_MAP_BASE);
                             const GLfloat* buv = UVOfMap(mat, W3D_MAP_BASE);
                             gfx::TexCoordPointer2f(0, buv ? buv : uv);
                             gfx::MixTextures(cap.tex->iID, 1.0f, !gfx::PixelatedGlobal() && mat->filtered, mat->repeat, 2);

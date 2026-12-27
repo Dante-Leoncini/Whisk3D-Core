@@ -542,6 +542,7 @@ void Wavefront::ConvertToES1(Mesh* TempMesh, int* accumulatedVertices, int* accu
                 for (int v = 0; v < 4; v++) { size_t ci=(size_t)pos*4+v; newColors.push_back(ci<vertexColor.size()?vertexColor[ci]:(GLubyte)255); }
                 if (hasUVs) { newUVs.push_back(0.0f); newUVs.push_back(0.0f); }
                 if (hasUV2) { newUVs2.push_back(0.0f); newUVs2.push_back(0.0f); }
+                if (vertToCP) vertToCP->push_back(pos);
                 posToMesh[pos] = newValue; mm[s] = newValue;
             }
             if (mm[0]>=0 && mm[1]>=0 && mm[0]!=mm[1]) { TempMesh->looseEdges.push_back(mm[0]); TempMesh->looseEdges.push_back(mm[1]); }

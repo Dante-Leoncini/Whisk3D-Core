@@ -1,3 +1,4 @@
+#include "graphics/TextureSampling.h"
 // ============================================================================
 //  w3dGraphicsGLES2.cpp — backend OpenGL ES 2.0 / WebGL de w3dEngine.
 //
@@ -2435,17 +2436,21 @@ static GLint FilterMin(unsigned int id, bool linear){
 }
 void TexFilter(bool linear){
     linear = linear && !TexUsesNearest(boundTex);
-    const GLint mn = FilterMin(boundTex,linear), mg = linear?GL_LINEAR:GL_NEAREST;
+    bool exact=g_w3dTextureSampling && !PixelatedGlobal() && !TexUsesNearest(boundTex);
+    const GLint mn=exact?W3dSampling::Min(g_w3dTextureSampling,MipmapsGlobal() && TexHasMips(boundTex)):FilterMin(boundTex,linear);
+    const GLint mg=exact?W3dSampling::Mag(g_w3dTextureSampling):linear?GL_LINEAR:GL_NEAREST;
     if(byDraw){ std::map<unsigned,TexParamGL>::iterator it = texParamGL.find(boundTex);
         if(it != texParamGL.end() && it->second.minF==mn && it->second.magF==mg) return;
         TexParamGL& t = texParamGL[boundTex]; if(it == texParamGL.end()) t.wrap = -1; t.minF = mn; t.magF = mg; }
     W3D_GLC(glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,mn)); W3D_GLC(glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,mg)); }
 void TexWrap(bool repeat){
-    const GLint w = repeat?GL_REPEAT:GL_CLAMP_TO_EDGE;
+    const GLint ws=g_w3dTextureSampling?W3dSampling::S(g_w3dTextureSampling):repeat?GL_REPEAT:GL_CLAMP_TO_EDGE;
+    const GLint wt=g_w3dTextureSampling?W3dSampling::T(g_w3dTextureSampling):ws;
+    const GLint w=ws==wt?ws:2+W3dSampling::WrapIndex(ws)*3+W3dSampling::WrapIndex(wt);
     if(byDraw){ std::map<unsigned,TexParamGL>::iterator it = texParamGL.find(boundTex);
         if(it != texParamGL.end() && it->second.wrap==w) return;
         TexParamGL& t = texParamGL[boundTex]; if(it == texParamGL.end()){ t.minF = -1; t.magF = -1; } t.wrap = w; }
-    W3D_GLC(glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,w)); W3D_GLC(glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,w)); }
+    W3D_GLC(glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,ws)); W3D_GLC(glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,wt)); }
 // el combiner de la unidad 0, como glTexEnv: apagar cualquiera de los modos vuelve a GL_MODULATE
 void TexEnvDot3(bool on){ texEnv = on ? 2 : 0; }
 void ShadingPerPixel(bool on){ lightPixel = on; }

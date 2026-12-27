@@ -117,6 +117,10 @@ void Mesh::EnsureEdit() {
         std::map<unsigned, EditSelSnap>::iterator it = EditHiddenMemory().find(serial);
         if (it != EditHiddenMemory().end()) edit->RestoreHidden(it->second);
     }
+    if (edit && (Object*)this == g_editMesh) {
+        if (edit->syncedGeomVersion!=skinGeomVersion) edit->SyncPos();
+        edit->UpdateCage();
+    }
 }
 
 
@@ -4922,7 +4926,8 @@ bool W3dStackNeedsRender(const Mesh* m) {
 // aplica el STACK de modificadores sobre poligonos. render=true usa los niveles/steps de RENDER (sino los de
 // viewport). Devuelve false si nada corrio. outSmooth -> normales smooth. (free function: miembros publicos del Mesh)
 static bool Mesh_ApplyStack(Mesh* m, bool render, PolyMesh& W, bool& outSmooth, int only = -1,
-                            std::vector<UVMap>* bakedSubdivisionUVs = NULL) {
+                            std::vector<UVMap>* bakedSubdivisionUVs = NULL, EditMesh* cage = NULL,
+                            std::vector<float>* cageResult = NULL, Vector3 shift = Vector3(), const std::vector<char>* selected = NULL) {
     // outSmooth = "este stack fuerza shading suave en TODA la malla". Hoy no lo prende nadie: cada
     // modificador marca las caras que genera (W.Fsmooth) y las que ya estaban conservan su flag.
     outSmooth = false;
@@ -4941,13 +4946,33 @@ static bool Mesh_ApplyStack(Mesh* m, bool render, PolyMesh& W, bool& outSmooth, 
     }
     std::vector<int> sourceVertices;
     BuildPolyMesh(m, W, bakedSubdivisionUVs || m->modifiers[first]->type == ModifierType::Decimate,
-                  W.weights.empty() ? NULL : &sourceVertices);
+                  (cage || !W.weights.empty()) ? &sourceVertices : NULL);
     BuildDisplaceWeights(*m, W, sourceVertices);
+    std::vector<int> editIndex;
+    if (cage) {
+        editIndex.assign(m->vertexSize,-1);
+        for (size_t k=0;k<cage->editVerts.size();++k) editIndex[cage->editVerts[k]]=(int)k;
+        for (size_t i=0;i<sourceVertices.size();++i) {
+            const int k=editIndex[sourceVertices[i]];
+            if (k<0) continue;
+            const std::vector<float>& input=cage->DisplayPos();
+            W.P[i]=Vector3(input[3*k],input[3*k+1],input[3*k+2]);
+            if (!selected || (*selected)[k]) W.P[i]+=shift;
+        }
+    }
+    bool identifiable=cageResult!=NULL;
     if (W.F.empty() && W.E.empty()) return false; // sin caras ni aristas -> nada que modificar
     if (bakedSubdivisionUVs) CaptureSubdivisionUVs(*m, W, *bakedSubdivisionUVs);
     int applied = 0;
     for (int i = first; i < count; i++){ Modifier* mod = m->modifiers[i];
         if (only != i && !ModifierGeneratesMesh(mod, inEdit)) continue;
+        if (identifiable && (mod->type==ModifierType::Boolean || mod->type==ModifierType::Decimate ||
+            mod->type==ModifierType::Wireframe || mod->type==ModifierType::Screw ||
+            (mod->type==ModifierType::Array && mod->arrMerge) || mod->type==ModifierType::Scatter)) {
+            // These operations can reorder or remove the original control points.
+            if (shift.x || shift.y || shift.z) break;
+            identifiable=false;
+        }
         if (mod->type != ModifierType::Decimate) W.Fcorner.clear();
         applied++;
         if (mod->type == ModifierType::SubdivisionSurface){
@@ -5039,8 +5064,103 @@ static bool Mesh_ApplyStack(Mesh* m, bool render, PolyMesh& W, bool& outSmooth, 
                 }
             }
         }
+        if (identifiable && W.P.size()>=sourceVertices.size()) {
+            for (size_t j=0;j<sourceVertices.size();++j) {
+                const int k=editIndex[sourceVertices[j]];
+                if (k>=0) for (int axis=0;axis<3;++axis) (*cageResult)[3*k+axis]=W.P[j][axis];
+            }
+        }
     }
     return (applied>0 && !W.F.empty());
+}
+
+// Reuse the posed positions consumed by the renderer, mapped onto authored cage vertices.
+static void CageBeforeModifiers(EditMesh& cage) {
+    Mesh* m=cage.src;
+    cage.cagePos.clear();
+    if (m->skinArmature) {
+        SkinMesh(m);
+        if (m->skinVertex) {
+            cage.cagePos.resize(cage.pos.size());
+            for (size_t i=0;i<cage.editVerts.size();++i)
+                std::copy(m->skinVertex+3*cage.editVerts[i],m->skinVertex+3*cage.editVerts[i]+3,cage.cagePos.begin()+3*i);
+        }
+    } else if (m->editShape<0 && m->HasShapesActive()) {
+        int count=0;
+        for (size_t i=0;i<m->vertCtrlPoint.size();++i) count=std::max(count,m->vertCtrlPoint[i]+1);
+        std::vector<float> d; m->MixShapes(d,count);
+        cage.cagePos=cage.pos;
+        for (size_t i=0;i<cage.editVerts.size();++i) {
+            const int ri=cage.editVerts[i];
+            const int cp=ri<(int)m->vertCtrlPoint.size()?m->vertCtrlPoint[ri]:-1;
+            if (cp>=0) for (int c=0;c<3;++c) cage.cagePos[3*i+c]+=d[3*cp+c];
+        }
+    }
+    cage.cageSkinOwner=m->skinArmature;
+    cage.cagePose=m->skinArmature?m->skinArmature->poseSerial:0;
+    cage.cageShape=m->shapeSerial;
+}
+
+void EditMesh::UpdateCage() {
+    if (!src) return;
+    if (src->skinArmature) SkinMesh(src);
+    unsigned pose=src->skinArmature?src->skinArmature->poseSerial:0;
+    if (cageSkinOwner==src->skinArmature && cagePose==pose && cageShape==src->shapeSerial) return;
+    if (!src->modifiers.empty()) src->GenerateMeshModified();
+    else { CageBeforeModifiers(*this); RefreshLines(); }
+}
+
+// Damped least squares projects an unreachable motion onto the remaining movable axes.
+static Matrix4 InverseEditFrame(const Matrix4& a) {
+    double eq[3][6]={{0}}, scale=0;
+    for (int i=0;i<3;++i) for (int j=0;j<3;++j) {
+        for (int k=0;k<3;++k) eq[i][j]+=(double)a.m[4*i+k]*a.m[4*j+k];
+        eq[i][3+j]=a.m[4*i+j];
+        if (i==j) scale=std::max(scale,eq[i][i]);
+    }
+    for (int i=0;i<3;++i) eq[i][i]+=std::max(1.0,scale)*1e-9;
+    for (int i=0;i<3;++i) {
+        int best=i;
+        for (int r=i+1;r<3;++r) if (fabs(eq[r][i])>fabs(eq[best][i])) best=r;
+        for (int c=0;c<6;++c) std::swap(eq[i][c],eq[best][c]);
+        double d=eq[i][i];
+        for (int c=0;c<6;++c) eq[i][c]/=d;
+        for (int r=0;r<3;++r) if (r!=i) {
+            d=eq[r][i];
+            for (int c=0;c<6;++c) eq[r][c]-=d*eq[i][c];
+        }
+    }
+    Matrix4 inv; inv.Identity();
+    for (int r=0;r<3;++r) for (int c=0;c<3;++c) inv.m[4*c+r]=(float)eq[r][3+c];
+    return inv;
+}
+void EditMesh::CaptureInverse(std::vector<Matrix4>& frames, const std::vector<char>* selected) {
+    frames.clear();
+    if (cagePos.empty()) return;
+    SkinVertexFrames(src,editVerts,frames);
+    if (src->genValid) {
+        std::vector<float> result; result.swap(cagePos);
+        CageBeforeModifiers(*this);
+        std::vector<Matrix4> gradient(editVerts.size());
+        for (size_t i=0;i<gradient.size();++i) gradient[i].Identity();
+        float scale=1;
+        for (size_t k=0;k<pos.size();++k) scale=std::max(scale,fabsf(result[k]));
+        const float h=scale*0.0005f;
+        for (int c=0;c<3;++c) {
+            Vector3 shift; shift[c]=h;
+            PolyMesh poly; bool smooth=false;
+            std::vector<float> probe=DisplayPos();
+            for (size_t i=0;i<editVerts.size();++i) if (!selected || (*selected)[i]) probe[3*i+c]+=h;
+            g_buildSkipHidden=true;
+            Mesh_ApplyStack(src,false,poly,smooth,-1,NULL,this,&probe,shift,selected);
+            g_buildSkipHidden=false;
+            for (size_t i=0;i<editVerts.size();++i) for (int r=0;r<3;++r)
+                if (!selected || (*selected)[i]) gradient[i].m[4*c+r]=(probe[3*i+r]-result[3*i+r])/h;
+        }
+        cagePos.swap(result);
+        for (size_t i=0;i<frames.size();++i) frames[i]=gradient[i]*frames[i];
+    }
+    for (size_t i=0;i<frames.size();++i) frames[i]=InverseEditFrame(frames[i]);
 }
 
 void W3dMeshPolyEvaluated(Mesh* m, PolyMesh& W) {
@@ -5694,12 +5814,16 @@ void Mesh::GenerateMeshModified() {
     W3dPVSSync(this); // PVS (modificador Culling): instala/actualiza/limpia el override de indices segun el stack.
                              // Va ANTES del early-return: al QUITAR el ultimo modificador tambien hay que limpiar.
     // NO exige caras: el Screw barre un PERFIL que puede ser solo aristas sueltas (una botella sin caras).
+    EditMesh* cage=(Object*)this==g_editMesh?edit:NULL;
+    if (cage) { CageBeforeModifiers(*cage); cage->RefreshLines(); }
     if (modifiers.empty() || !vertex || vertexSize<=0) return;
     extern bool g_modRenderMode; // (OpcionesRender): true en el render final -> usa los niveles/steps de RENDER
 
     PolyMesh W; bool outSmooth=false;
     g_buildSkipHidden = true;    // (lo oculto con H no se dibuja: ver BuildPolyMesh)
-    const bool okStack = Mesh_ApplyStack(this, g_modRenderMode, W, outSmooth);
+    std::vector<float> projected;
+    if (cage) projected=cage->DisplayPos();
+    const bool okStack = Mesh_ApplyStack(this,g_modRenderMode,W,outSmooth,-1,NULL,cage,cage?&projected:NULL);
     g_buildSkipHidden = false;
     if (!okStack){ genValid=false; return; }
     const bool smooth = meshSmooth || outSmooth;
@@ -5713,9 +5837,10 @@ void Mesh::GenerateMeshModified() {
     if (baked) {
         modifierColorSource=this; modifierColors=baked; g_buildSkipHidden=true;
         bool unused=false;
-        alternateValid=Mesh_ApplyStack(this,g_modRenderMode,alternate,unused) && alternate.F==W.F;
+        alternateValid=Mesh_ApplyStack(this,g_modRenderMode,alternate,unused,-1,NULL,cage) && alternate.F==W.F;
         modifierColorSource=NULL; modifierColors=NULL; g_buildSkipHidden=false;
     }
+    if (cage) { cage->cagePos.swap(projected); cage->RefreshLines(); }
     PolyARenderVerts(W,smooth,gvp,gvn,gvu,gvc,poly,polyMat,&polySmooth,&polySrc,
                      alternateValid ? &alternate : NULL,&genBakedColors);
     // triangular los poligonos (fan) para el render GL
@@ -6656,6 +6781,18 @@ bool EditPositions(Mesh* m, std::set<PosK>& sel, std::set<PosK>& all) {
 }
 }   // namespace
 
+static void RemapDirections(std::vector<float>& values,int width,const std::vector<int>& previous) {
+    if (values.empty()) return;
+    std::vector<float> remapped(previous.size()*width,0);
+    for (size_t v=0;v<previous.size();++v) {
+        int old=previous[v];
+        if (old>=0 && ((size_t)old+1)*width<=values.size())
+            std::copy(values.begin()+(size_t)old*width,values.begin()+((size_t)old+1)*width,remapped.begin()+v*width);
+        else if (width==4) { remapped[4*v]=1; remapped[4*v+3]=1; }
+    }
+    values.swap(remapped);
+}
+
 void Mesh::GenerateRender(bool recomputeNormals) {
     BuildRenderMesh(recomputeNormals, NULL);
 }
@@ -6745,8 +6882,11 @@ void Mesh::BuildRenderMesh(bool recomputeNormals, const std::vector<GLbyte>* byC
     bakedColorStream.clear();
     // Dos piezas articuladas pueden tocarse en reposo y tener los mismos atributos
     // visibles. Conservar su punto de control permite que se separen al posar el rig.
-    const bool keepSkinPoints = !vertexGroups.empty() && !vertCtrlPoint.empty();
-    std::vector<char> keyBuffer(44 + (keepSkinPoints ? sizeof(int) : 0) + 8 * extraUV.size() + 4 * extraColors.size());
+    const bool keepSkinPoints = (!vertexGroups.empty() || !shapeKeys.empty()) && !vertCtrlPoint.empty();
+    bool keepDirectionSeams=!authoredTangents.empty();
+    for (size_t i=0;i<shapeKeys.size() && !keepDirectionSeams;++i)
+        keepDirectionSeams=!shapeKeys[i].normalDelta.empty() || !shapeKeys[i].tangentDelta.empty();
+    std::vector<char> keyBuffer(44 + (keepDirectionSeams ? sizeof(int) : 0) + (keepSkinPoints ? sizeof(int) : 0) + 8 * extraUV.size() + 4 * extraColors.size());
     char* buf = &keyBuffer[0];
     bool tCol = cl && !cl->perVertex && (int)cl->color.size()==nC*4;
     bool tNor = (normals != NULL);
@@ -6784,6 +6924,7 @@ void Mesh::BuildRenderMesh(bool recomputeNormals, const std::vector<GLbyte>* byC
             }
             buf[p++]=(char)nbx;buf[p++]=(char)nby;buf[p++]=(char)nbz;
             buf[p++]=(char)r;buf[p++]=(char)g;buf[p++]=(char)b;buf[p++]=(char)a;
+            if (keepDirectionSeams) { memcpy(buf+p,&gv,sizeof(gv)); p+=sizeof(gv); }
             if (keepSkinPoints) {
                 const int cp = gv < (int)vertCtrlPoint.size() ? vertCtrlPoint[gv] : -1;
                 memcpy(buf+p, &cp, sizeof(cp)); p += sizeof(cp);
@@ -6934,6 +7075,11 @@ void Mesh::BuildRenderMesh(bool recomputeNormals, const std::vector<GLbyte>* byC
     // Sin esto la evaluacion leia fuera de rango al editar una malla animada.
     // newToOld[gi] = vert VIEJO de origen de cada vert nuevo (armado DIRECTO arriba, con los
     // splits). Deberia medir newN; por seguridad se valida el tamano.
+    RemapDirections(authoredTangents,4,newToOld);
+    for (size_t k=0;k<shapeKeys.size();++k) {
+        RemapDirections(shapeKeys[k].normalDelta,3,newToOld);
+        RemapDirections(shapeKeys[k].tangentDelta,3,newToOld);
+    }
     if (!animations.empty() && (int)newToOld.size()==newN)
         RemapVertexAnims(this, newToOld.empty()?0:&newToOld[0], newN, (int)oldToNew.size());
     // las recetas de corte se CONSUMEN una vez (este GenerateRender): limpiarlas para que la

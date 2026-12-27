@@ -142,6 +142,8 @@ bool W3dBoneTranslationLocked(const Armature* a, int i);
 extern int g_skinFormula;
 // deforma m->skinVertex a la pose del esqueleto (m->skinArmature) en CurrentFrame. Liviano; no-op si no hay skinning.
 class Mesh; void SkinMesh(Mesh* m);
+void SkinTangentDirections(Mesh& mesh,const float* base,std::vector<float>& output);
+void SkinVertexFrames(Mesh* mesh, const std::vector<int>& vertices, std::vector<Matrix4>& frames);
 // PIEL RIGIDA: si la malla sigue ENTERA a un solo hueso, su indice (RenderObject la dibuja con la matriz de skin de ese
 // hueso, sin deformar vertices); si no, -1. Deja la pose evaluada al cuadro actual. Ver SkeletalAnimation.cpp
 int SkinRigidBone(Mesh* m);

@@ -408,6 +408,8 @@ struct W3dShapeSettings {
     W3dShapeSettings() : minimum(0), maximum(1), relative(-1), visible(true) {}
 };
 struct W3dShapeKey : public W3dShapeSettings {
+    // Optional glTF directions are per render vertex. Split normals can differ at one control point.
+    std::vector<float> normalDelta, tangentDelta;
     std::string name;
     std::vector<int>   idx;   // puntos de control que mueve
     std::vector<float> d;     // 3 floats (dx, dy, dz) por idx, en el espacio de la malla
@@ -424,6 +426,13 @@ class Mesh : public Object {
         void MixShapes(std::vector<float>& delta, int points) const;
         void AddShapeDelta(std::vector<float>& delta, int key, float weight, bool absolute = false) const;
         bool SimpleShapes() const;
+        std::vector<float> authoredTangents;
+        void AddShapeDirections(std::vector<float>& out,int key,float weight,bool tangent,bool absolute=false) const;
+        void UpdateShapeDirections();
+        std::vector<GLbyte> shapedNormals;
+        std::vector<float> tangentDeltaMix;
+        unsigned directionShapeSerial, directionGeomVersion;
+        int directionEditShape;
         unsigned                 shapeSerial;
         unsigned                 skinShapeSerial;   // shapeSerial con el que se calculo skinVertex
         std::vector<float>       shapeCpDelta;      // temp por frame: suma de las formas por punto de control

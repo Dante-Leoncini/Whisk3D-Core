@@ -1,3 +1,4 @@
+#include "graphics/TextureSampling.h"
 // ============================================================================
 //  Whisk3DCore (engine) — abstraccion del ESTADO de graficos
 //  Backend: pipeline fijo de OpenGL (escritorio) / OpenGL ES 1.1 (Symbian,
@@ -1597,15 +1598,22 @@ void TexFilter(bool linear) {
     if (withMips)
         fmin = linear ? (MipmapsTrilinear() ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR_MIPMAP_NEAREST)
                       : (MipmapsTrilinear() ? GL_NEAREST_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_NEAREST);
-    if (!TexFilterChanges(id, (linear ? 1 : 0) | (withMips ? 2 : 0))) return;
+    int signature=(linear?1:0)|(withMips?2:0);
+    if (g_w3dTextureSampling && !PixelatedGlobal() && !TexUsesNearest(id)) {
+        f=W3dSampling::Mag(g_w3dTextureSampling); fmin=W3dSampling::Min(g_w3dTextureSampling,withMips);
+        signature=8+(f-9728)+2*W3dSampling::MinIndex(fmin);
+    }
+    if (!TexFilterChanges(id,signature)) return;
     W3D_GLC(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, fmin));
     W3D_GLC(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, f));
 }
 void TexWrap(bool repeat) {
-    if (!TexWrapChanges(BoundTextureForParams(), repeat ? 1 : 0)) return;
-    GLfloat w = (GLfloat)(repeat ? GL_REPEAT : GL_CLAMP_TO_EDGE);
-    W3D_GLC(glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, w));
-    W3D_GLC(glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, w));
+    const int ws=g_w3dTextureSampling?W3dSampling::S(g_w3dTextureSampling):repeat?GL_REPEAT:GL_CLAMP_TO_EDGE;
+    const int wt=g_w3dTextureSampling?W3dSampling::T(g_w3dTextureSampling):ws;
+    const int signature=g_w3dTextureSampling?2+W3dSampling::WrapIndex(ws)*3+W3dSampling::WrapIndex(wt):(repeat?1:0);
+    if (!TexWrapChanges(BoundTextureForParams(),signature)) return;
+    W3D_GLC(glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (GLfloat)ws));
+    W3D_GLC(glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (GLfloat)wt));
 }
 
 // fija el nivel BASE de la piramide de la textura activa (0 = normal). Lo usa el

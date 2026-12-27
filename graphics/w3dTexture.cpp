@@ -118,6 +118,8 @@ static bool NpotWithMipmaps() {
 #define GL_GENERATE_MIPMAP 0x8191
 #endif
 
+#include "graphics/TextureSampling.h"
+int g_w3dTextureSampling=0;
 namespace w3dEngine {
 unsigned (*TextureDerivedLoader)(const char*, int*, int*) = 0;
 // (las texturas GL creadas menos las borradas: LiveTextures)
