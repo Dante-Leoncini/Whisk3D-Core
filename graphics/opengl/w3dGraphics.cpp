@@ -1329,7 +1329,7 @@ void Material(MatParam p, const float* rgba) {
 }
 // (pipeline fijo: sin shaders no hay luz PBR; el brillo ya sale de la rugosidad y el metalico en Material/Shininess)
 void MaterialPBR(float, float, float, float, bool) {}
-bool MaterialMaps(unsigned, unsigned, unsigned, unsigned, unsigned) { return false; }   // (pipeline fijo: sin shaders)
+bool MaterialMaps(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, float, float, const float*, const float*, int) { return false; }   // (pipeline fijo: sin shaders)
 void AmbientSH(const float*, const float*) {}   // (pipeline fijo: la sonda va por el ambiente de GL o por CPU)
 bool ShadowsSupported() { return false; }   // (sin shaders: las sombras van por la CPU, RealTimeShadows.cpp)
 #ifdef W3D_PSX_DESKTOP_GL

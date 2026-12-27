@@ -903,7 +903,7 @@ class Mesh : public Object {
         GLubyte*  nmColors;     // vertexSize*4
         bool      tangentsValid;
         void ComputeTangents();                       // T por vertice desde pos+UV (cache)
-        void UpdateNormalMapColors(const Vector3& lightLocal); // L en tangent-space -> nmColors (por frame)
+        void UpdateNormalMapColors(const Vector3& lightLocal,float strength); // L en tangent-space -> nmColors (por frame)
 
         // SOMBREADO TOON (Material::toon): la coordenada de la rampa por vertice de render, (s, fila) con
         // s = 0.5 + 0.5 * (normal . hacia la luz) en el espacio de la malla, desde las normales YA posadas (skinning).

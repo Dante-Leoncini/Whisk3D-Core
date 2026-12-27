@@ -76,7 +76,7 @@ void Color4ub(unsigned char r, unsigned char g, unsigned char b, unsigned char a
 void Material(MatParam p, const float* rgba) { W3D_TABLE()->Material(p, rgba); }
 void MaterialShininess(float s) { W3D_TABLE()->MaterialShininess(s); }
 void MaterialPBR(float metal, float rug, float f0, float trans, bool ssr) { W3D_TABLE()->MaterialPBR(metal, rug, f0, trans, ssr); }
-bool MaterialMaps(unsigned n, unsigned r, unsigned m, unsigned a, unsigned e) { return W3D_TABLE()->MaterialMaps(n, r, m, a, e); }
+bool MaterialMaps(unsigned n, unsigned r, unsigned m, unsigned a, unsigned e, unsigned occlusion, float normalScale, float aoStrength, const float* normalUV, const float* aoUV, int detailVertices) { return W3D_TABLE()->MaterialMaps(n,r,m,a,e,occlusion,normalScale,aoStrength,normalUV,aoUV,detailVertices); }
 void AmbientSH(const float* sh, const float* m) { W3D_TABLE()->AmbientSH(sh, m); }
 bool ShadowsSupported() { return W3D_TABLE()->ShadowsSupported(); }
 int ShadowMapBegin(int w, int h) { return W3D_TABLE()->ShadowMapBegin(w, h); }

@@ -196,6 +196,15 @@ struct LightingState {
     const float* tint;
     bool lit, pointShadows;
     Vector3 face;
+    Image ao, normalMap;
+    const float *aoUV, *normalUV;
+    const MeshIndex* ids;
+    Vector3 tangent, bitangent;
+    const unsigned char* Texel(const Image& image,const float* uv,const Vector3& bary) const {
+        float u=0,v=0;
+        for (int k=0;k<3;++k) { u+=bary[k]*uv[2*ids[k]]; v+=bary[k]*uv[2*ids[k]+1]; }
+        return image.Sample(u+material.textureOffset[0],v+material.textureOffset[1],material.repeat);
+    }
     float Occlusion(const Vertex& v, const Lamp& l) const {
         if (!pointShadows || !l.casts || l.directional || -v.eye.z < W3dPSXPointShadows.start ||
             -v.eye.z > W3dPSXPointShadows.end || !W3dPSXPointShadows.blocked(v.world,l.worldPosition)) return 0.f;
@@ -208,9 +217,19 @@ struct LightingState {
         const Vector3 viewer = (-v.eye).Normalized();
         Vector3 normal = v.normal.Normalized();
         if (normal.Dot(face) < 0.f) normal = -normal;
+        float access=1.f;
+        if (ao.pixels && aoUV) access+=m.occlusionStrength*(Texel(ao,aoUV,v.bary)[0]/255.f-1.f);
+        if (normalMap.pixels && normalUV && tangent.Dot(tangent)>0.f) {
+            const unsigned char* rgb=Texel(normalMap,normalUV,v.bary);
+            Vector3 t=(tangent-normal*tangent.Dot(normal)).Normalized();
+            Vector3 b=Vector3::Cross(normal,t);
+            if (b.Dot(bitangent)<0.f) b=-b;
+            Vector3 mapped=(t*(rgb[0]*2.f/255.f-1.f)+b*(rgb[1]*2.f/255.f-1.f))*m.normalScale+normal*(rgb[2]*2.f/255.f-1.f);
+            if (mapped.Dot(mapped)>1e-12f) normal=mapped.Normalized();
+        }
         v.sun = Vector3();
         for (int k = 0; k < 3; ++k) {
-            v.ambient[k] = lit ? m.ambient[k]*0.2f*tint[k] : 0.f;
+            v.ambient[k] = lit ? access*m.ambient[k]*0.2f*tint[k] : 0.f;
             v.color[k] = lit ? v.ambient[k] : v.albedo[k];
         }
         if (!lit) return;
@@ -235,7 +254,7 @@ struct LightingState {
             const float spec = ndl > 0 ? powf(Unit(normal.Dot((dir + viewer).Normalized())), (std::max)(1.f,m.shininess)) : 0.f;
             const float occlusion = ndl > 0.f ? Occlusion(v,l) : 0.f;
             for (int k = 0; k < 3; ++k) {
-                const float ambient = power*m.ambient[k]*l.ambient[k];
+                const float ambient = access*power*m.ambient[k]*l.ambient[k];
                 v.ambient[k] += ambient;
                 v.color[k] += ambient;
                 const float direct = power*(ndl*v.albedo[k]*l.diffuse[k]+spec*m.specular[k]*l.specular[k]);
@@ -350,12 +369,12 @@ static void PixelUniforms(PSXPixelUniforms& u,const LightingState& state,const M
     }
 }
 // Older GLES2 compilers require constant fragment-uniform indices. Compile only the slots used by the draw.
-static int rasterPrograms[4][13] = {};
-static int PrepareRaster(bool pixel=false, bool atlas=false, int lamps=1, int pointSlot=-1, bool hard=false) {
+static int rasterPrograms[4][13][4] = {};
+static int PrepareRaster(bool pixel=false, bool atlas=false, int lamps=1, int pointSlot=-1, bool hard=false, int maps=0) {
     const bool fixedLights=pixel && gfx::GpuLimited();
     const int slot=fixedLights ? (pointSlot<0 ? 1+lamps : lamps==1 ? 10 : 11+pointSlot) : 0;
     const bool singleTap=atlas && fixedLights && hard;
-    int& writtenRaster = rasterPrograms[atlas ? (singleTap ? 3 : 2) : (int)pixel][slot];
+    int& writtenRaster = rasterPrograms[atlas ? (singleTap ? 3 : 2) : (int)pixel][slot][maps];
 #ifdef W3D_PSX_DESKTOP_GL
     if (gfx::ActiveBackend() == gfx::BackendOpenGL) return gfx::gl::PreparePSXRaster(pixel,atlas);
 #endif
@@ -397,6 +416,8 @@ static int PrepareRaster(bool pixel=false, bool atlas=false, int lamps=1, int po
                 if (lamps==2) source+=pointSlot ? "#define PSX_SUN_SLOT 0\n" : "#define PSX_SUN_SLOT 1\n";
             }
         }
+        if (maps&1) source+="#define PSX_OCCLUSION\n";
+        if (maps&2) source+="#define PSX_NORMAL\n";
         if (singleTap) source+="#define W3D_PSX_SINGLE_TAP\n";
         if (atlas) source+="#define W3D_PSX_ATLAS\n";
         source+=fragment;
@@ -408,7 +429,7 @@ static int PrepareRaster(bool pixel=false, bool atlas=false, int lamps=1, int po
     }
     return writtenRaster > 0 ? writtenRaster : 0;
 }
-static void UseRaster(bool on, const int vp[4], bool textured, float cutoff, const RasterFrame& frame, const PSXShadowMask& shadow, const PSXPixelUniforms* pixel, bool panorama, int program) {
+static void UseRaster(bool on, const int vp[4], bool textured, float cutoff, const RasterFrame& frame, const PSXShadowMask& shadow, const PSXPixelUniforms* pixel, bool panorama, int program, const Material& material, int maps) {
     const float grid[4] = {frame.left, frame.bottom, frame.height, g_render.psxDithering ? 1.f : 0.f};
 #ifdef W3D_PSX_DESKTOP_GL
     if (gfx::ActiveBackend() == gfx::BackendOpenGL) {
@@ -418,6 +439,9 @@ static void UseRaster(bool on, const int vp[4], bool textured, float cutoff, con
 #endif
     gfx::WrittenShaderParams params = {};
     params.psxLighting = pixel;
+    params.values[7][1]=material.occlusionStrength; params.values[7][2]=material.normalScale;
+    if (maps&1) params.textures[2]=material.mapTex[W3D_MAP_OCCLUSION]->iID;
+    if (maps&2) params.textures[3]=material.normalTexture->iID;
     params.values[0][3] = panorama ? 1.f : 0.f;
     params.values[7][0] = g_render.psxAffineTextures ? 1.f : 0.f;
     params.values[0][0] = cutoff;
@@ -604,6 +628,7 @@ static void Triangle(const Vertex& a, const Vertex& b, const Vertex& c, const Im
                     sample.normal=a.normal*pa+b.normal*pb+c.normal*pc;
                     if (lighting->pointShadows) sample.world=a.world*pa+b.world*pb+c.world*pc;
                     sample.albedo=albedo;
+                    sample.bary=a.bary*pa+b.bary*pb+c.bary*pc;
                     lighting->Shade(sample);
                     std::copy(sample.color,sample.color+3,rgba);
                     sun=sample.sun;
@@ -791,9 +816,24 @@ static void Draw(Mesh& mesh, const Material& m, const MeshIndex* indices, int co
         }
         if (!diffuseOnly) pointSlot=-1;
     }
-    const bool representable=!separateMask && layers.samples.empty() && (!perPixel || (shadowLights<=1 && lamps.size()<=8));
-    const int program=representable ? PrepareRaster(perPixel,atlasReceiver,(int)lamps.size(),pointSlot,atlasReceiver && W3dPSXAtlasData[99]==0.f) : 0;
+    shading.aoUV=generated ? uv : mesh.UVOfMap(&m,W3D_MAP_OCCLUSION);
+    shading.normalUV=generated ? uv : mesh.UVOfMap(&m,W3D_MAP_NORMAL);
+    if (!shading.aoUV) shading.aoUV=generated ? mesh.genUV : mesh.uv;
+    if (!shading.normalUV) shading.normalUV=generated ? mesh.genUV : mesh.uv;
+    const bool hasAO=lit && m.mapWithTexture[W3D_MAP_OCCLUSION] && m.mapTex[W3D_MAP_OCCLUSION] && shading.aoUV;
+    const bool hasNormal=lit && m.normalMap && m.normalTexture && m.normalScale!=0 && shading.normalUV;
+    const int maps=(hasAO ? 1 : 0) | (hasNormal ? 2 : 0);
+    bool gpuMaps=perPixel && maps && !m.chrome && (!hasAO || shading.aoUV==uv) && (!hasNormal || shading.normalUV==uv);
+#ifdef W3D_PSX_DESKTOP_GL
+    gpuMaps=gpuMaps && gfx::ActiveBackend()!=gfx::BackendOpenGL;
+#endif
+    const bool representable=(!perPixel || !maps || gpuMaps) && !separateMask && layers.samples.empty() && (!perPixel || (shadowLights<=1 && lamps.size()<=8));
+    const int program=representable ? PrepareRaster(perPixel,atlasReceiver,(int)lamps.size(),pointSlot,atlasReceiver && W3dPSXAtlasData[99]==0.f,gpuMaps ? maps : 0) : 0;
     const bool gpu=program!=0;
+    if (!gpuMaps || !gpu) {
+        if (hasAO) shading.ao.Load(m.mapTex[W3D_MAP_OCCLUSION]);
+        if (hasNormal) shading.normalMap.Load(m.normalTexture);
+    }
     PSXPixelUniforms uniforms = {};
     if (gpu && perPixel) PixelUniforms(uniforms,shading,projection,atlasReceiver ? W3dPSXAtlasData : NULL);
     const bool projectColor = m.chrome && nor && m.textureOn && m.texture;
@@ -854,7 +894,7 @@ static void Draw(Mesh& mesh, const Material& m, const MeshIndex* indices, int co
     // as the camera approaches, so nearby receivers get more world-space samples.
     const float shadowSpacing = shading.pointShadows ?
         (std::max)(1.f, frame.height*(12.f/240.f)*1024.f/W3dPSXPointShadows.resolution) : 1.f;
-    RasterTarget target = {width, height, step, gpu, g_render.psxAffineTextures && g_render.psxTextureCorrection && (baseId || separateMask), perPixel, shadowLamp, shadowSpacing,
+    RasterTarget target = {width, height, step, gpu, g_render.psxAffineTextures && g_render.psxTextureCorrection && (baseId || separateMask || maps), perPixel, shadowLamp, shadowSpacing,
                            frame, texture, mask, shadow, m, triangles, out, shading, layers};
     const float offsetX = (width + 2.f * frame.left) / frame.width - 1.f;
     const float offsetY = (height + 2.f * frame.bottom) / frame.height - 1.f;
@@ -865,17 +905,17 @@ static void Draw(Mesh& mesh, const Material& m, const MeshIndex* indices, int co
         if (triangles.explicitEye) uniforms.eyePositions=triangles.eyes;
         gfx::EnableArray(gfx::NormalArray);
         if (culling) gfx::Disable(gfx::CullFace); // facing is tested below, including mirrored transforms
+        if (baseId || gpuMaps) gfx::EnableArray(gfx::TexCoordArray);
         if (baseId) {
             gfx::Enable(gfx::Texture2D);
-            gfx::EnableArray(gfx::TexCoordArray);
             gfx::BindTexture(baseId);
             gfx::TexFilter(false);
             gfx::TexWrap(m.repeat && !equirect);
         }
-        UseRaster(true, vp, baseId != 0, m.alphaTest, frame, shadow,perPixel ? &uniforms : NULL,equirect,program);
+        UseRaster(true, vp, baseId != 0, m.alphaTest, frame, shadow,perPixel ? &uniforms : NULL,equirect,program,m,gpuMaps ? maps : 0);
     }
     for (int i = 0; i + 2 < count; i += 3) {
-        layers.ids = indices+i;
+        shading.ids=layers.ids = indices+i;
         Vertex polygon[10], scratch[10]; // a clipped triangle gains at most one vertex per plane
         bool poles[3];
         for (int j = 0; j < 3; ++j) {
@@ -931,6 +971,15 @@ static void Draw(Mesh& mesh, const Material& m, const MeshIndex* indices, int co
         const Vector3 towardCamera = projection.m[15] == 0.f ? -polygon[0].eye : Vector3(0,0,1);
         if (facing.Dot(towardCamera)<0) facing = -facing;
         shading.face = facing;
+        if (shading.normalMap.pixels) {
+            const float* uvN=shading.normalUV;
+            int a=indices[i]*2,b=indices[i+1]*2,c=indices[i+2]*2;
+            float ux=uvN[b]-uvN[a], uy=uvN[c]-uvN[a], vx=uvN[b+1]-uvN[a+1], vy=uvN[c+1]-uvN[a+1];
+            float det=ux*vy-uy*vx;
+            const Vector3 e1=polygon[1].eye-polygon[0].eye, e2=polygon[2].eye-polygon[0].eye;
+            shading.tangent=fabsf(det)>1e-12f ? (e1*vy-e2*vx)*(1.f/det) : Vector3();
+            shading.bitangent=(e2*ux-e1*uy)*(det<0 ? -1.f : 1.f);
+        }
         int n = ClipTriangle(polygon, scratch);
         for (int j = 0; j < n; ++j) {
             Vertex& v = polygon[j];
@@ -1002,7 +1051,7 @@ static void Draw(Mesh& mesh, const Material& m, const MeshIndex* indices, int co
     if (gpu) {
         triangles.Flush();
         gfx::DisableArray(gfx::NormalArray);
-        UseRaster(false, vp, false, 0, frame, shadow,perPixel ? &uniforms : NULL,equirect,program);
+        UseRaster(false, vp, false, 0, frame, shadow,perPixel ? &uniforms : NULL,equirect,program,m,gpuMaps ? maps : 0);
         if (culling) gfx::Enable(gfx::CullFace);
     } else out.Flush();
     if (fog) gfx::Enable(gfx::Fog);

@@ -353,6 +353,10 @@ static GLuint texScene = 0; static int texEscW = 0, texEscH = 0; static float es
 // aproximado de siempre). escZState: 0 sin probar, 1 anda, -1 este driver no la copia
 // LOS MAPAS DEL MATERIAL (MaterialMaps): normal, rugosidad, metalico, alfa, emision, en las unidades 6..10. Solo con el
 // programa entero de GL de escritorio o Vulkan (con un programa por draw -las GPU chicas- o un ES 2.0 de 8 unidades, no)
+static GLuint detailAO=0, detailVBO[2]={};
+static float detailScale=1.f, detailStrength=1.f;
+static const float* detailUV[2]={};
+static int detailVertices=0;
 static GLuint mapTex[5] = {0,0,0,0,0};
 static int mapsOk = -1;   // -1 sin saber; 0 este GL no tiene unidades para ellos; 1 si
 static bool MapsHas();
@@ -395,7 +399,7 @@ static GLint uClipN,uClip[5];   // planos de recorte (ver PlanesClip): equivalen
 static float blurY = 0.0f;
 static float alphaRef = 0.0f;
 static int   alphaDown = 0;
-static GLint uMDiff,uMAmb,uMSpec,uMyME,uShine,uAmbGlobal,uNLights,uLPos,uLAmb,uLDif,uLSpec,uLAtt,uLCone,uMPbr,uGlass,uEnvTex,uEnvTexB,uEnvF0,uEnvF1,uEnvF2,uScene,uSceneVp,uMExtra,uSceneZ,uProj,uSceneZOn,uMapN,uMapR,uMapM,uMapA,uMapE,uMapOn,uMapEOn,uSHa,uSHb,uSHc,uSHOn,uEyeWorld,
+static GLint uMDiff,uMAmb,uMSpec,uMyME,uShine,uAmbGlobal,uNLights,uLPos,uLAmb,uLDif,uLSpec,uLAtt,uLCone,uMPbr,uGlass,uEnvTex,uEnvTexB,uEnvF0,uEnvF1,uEnvF2,uScene,uSceneVp,uMExtra,uSceneZ,uProj,uSceneZOn,uMapN,uMapR,uMapM,uMapA,uMapE,uDetailAO,uDetailScale,uDetailStrength,uMapOn,uMapEOn,uSHa,uSHb,uSHc,uSHOn,uEyeWorld,
     uSHaV,uSHbV,uSHcV,uSHOnV,uEyeWorldV,uShadowLightV,uShadowNV,uShadowCV,uShadowOn,uShadowLight,uShadowTex,uShadowM0,uShadowM1,uShadowM2,uShadowM3,uShadowBox0,uShadowBox1,uShadowBox2,uShadowBox3,uShadowCuts,uShadowRad,uShadowP,uShadowQ,uShadowBake,uShadowRV,uShadowColor,uShadowBakeMode,uShadowFloor,uShadowWorld,uShadowAtlas,uLocalShadow,uLocalOptions;
 static GLint uFogColor,uFogStart,uFogEnd,uFogMode,uFogDens;
 // los atributos, en lugares fijos (los mismos en todos los programas, ver linkear)
@@ -407,9 +411,9 @@ static float clipEq[5][4];
 // lo que GL tiene en cada atributo (los 5 lugares fijos) y en GL_ARRAY_BUFFER, para no repetir llamadas. El valor
 // constante y el prendido son del contexto (no del programa)
 struct AttrGL { int on; float cte[4]; bool hasCte; const void* ptr; GLuint vbo; int size; unsigned type; GLboolean norm; int stride; };
-static AttrGL attrGL[5];
+static AttrGL attrGL[7];
 static GLint bufArrayGL = -1, bufIndicesGL = -1;
-static void AttrForget(){ memset(attrGL, 0, sizeof(attrGL)); for(int i=0;i<5;i++) attrGL[i].on = -1; bufArrayGL = bufIndicesGL = -1; }
+static void AttrForget(){ memset(attrGL, 0, sizeof(attrGL)); for(int i=0;i<7;i++) attrGL[i].on = -1; bufArrayGL = bufIndicesGL = -1; }
 static void BindArray(GLuint b){ if(bufArrayGL != (GLint)b){ W3D_GLC(glBindBuffer(GL_ARRAY_BUFFER,b)); bufArrayGL = (GLint)b; } }
 
 // ============================================================================
@@ -472,6 +476,7 @@ W3D_FINITE_LIGHT_GLSL
 "+uSHbV[0].xyz*(0.488603*n.x)+uSHbV[1].xyz*(1.092548*n.x*n.y)+uSHbV[2].xyz*(1.092548*n.y*n.z)"
 "+uSHcV[0].xyz*(0.315392*(3.0*n.z*n.z-1.0))+uSHcV[1].xyz*(1.092548*n.x*n.z)+uSHcV[2].xyz*(0.546274*(n.x*n.x-n.y*n.y)); }\n"
 "#endif\n"
+"#ifdef W3D_MAPS\nattribute vec2 aNormalUV,aOcclusionUV; varying vec4 vDetailUV;\n#ifndef W3D_LIGHT_PIXEL\nvarying vec3 vAmbientOcclusionTerm;\n#endif\n#endif\n"
 "attribute vec3 aPos; attribute vec3 aNrm; attribute vec4 aUV; attribute vec4 aCol; attribute vec2 aUV1;\n"
 "varying vec3 vP; varying vec2 vT; varying vec2 vT1; varying vec4 vC; varying float vFogZ;\n"
 "varying vec2 vCenter; varying float vSize;\n"   // el centro y el tamanio del punto en pixeles de ventana (para el sprite)
@@ -496,6 +501,7 @@ W3D_FINITE_LIGHT_GLSL
 "#ifdef W3D_FOG\n"
 "  vFogZ=-eye.z;\n"
 "#endif\n"
+"#ifdef W3D_MAPS\n vDetailUV=vec4(aNormalUV,aOcclusionUV);\n#endif\n"
 "#ifdef W3D_MIX\n"
 "  vT1=aUV1;\n"
 "#endif\n"
@@ -519,6 +525,7 @@ W3D_FINITE_LIGHT_GLSL
 "#if defined(W3D_MAPS) && !defined(W3D_TEX)\n"
 "  { vec4 t=uTexM*aUV; vT=t.xy/t.w; }\n"   // (los mapas del material leen la UV aunque no haya textura base, con su transformacion)
 "#endif\n"
+"#if defined(W3D_MAPS) && !defined(W3D_LIGHT_PIXEL)\n vAmbientOcclusionTerm=vec3(0.0);\n#define OCC_AMBIENT(x) vAmbientOcclusionTerm+=(x);\n#else\n#define OCC_AMBIENT(x)\n#endif\n"
 "  vec4 c=aCol;\n"
 "#ifdef W3D_LIGHT_PIXEL\n"
 "  vNe=N; vPe=eye.xyz;\n"
@@ -547,6 +554,7 @@ W3D_FINITE_LIGHT_GLSL
 "#ifdef W3D_SH_V\n"   // (una sonda de luz manda sobre el ambiente, como en la luz por pixel)
 "    if(uSHOnV>0.5) acc=uMyME.rgb+md.rgb*max(SHEvalV(normalize(uEyeWorldV*N)),vec3(0.0));\n"
 "#endif\n"
+"    OCC_AMBIENT(acc-uMyME.rgb)\n"
 // las luces una por una (LUCES = LUZ(0) LUZ(1) ..., ver DefsProgram) y no con un for: el compilador del driver Broadcom
 // (VideoCore IV, Android 2.3) desenrolla mal ese for y no linkea el programa ("Indexing with an integral constant
 // expression greater than declared size"). La macro va en UNA linea (sin \n entre los pedazos): GLSL ES 1.00 no
@@ -580,7 +588,7 @@ W3D_FINITE_LIGHT_GLSL
 "              /max(a.x+a.y*dist+a.z*d2,1e-6);"
 "      float cosine=dot(N,L);"
 "      float ndl=NDL(i,cosine,inv);"
-"      COMPACT_ADD(i,at*(ma.rgb*uLAmb[i].rgb+md.rgb*uLDif[i].rgb*ndl))"
+"      OCC_AMBIENT(at*ma.rgb*uLAmb[i].rgb) COMPACT_ADD(i,at*(ma.rgb*uLAmb[i].rgb+md.rgb*uLDif[i].rgb*ndl))"
 "      SPECULAR(i) }\n"
 "#else\n"
 "#define LUZ(i) W3D_LIGHT_ACTIVE(i){ vec3 L; float at=1.0; float dist=0.0;"
@@ -594,7 +602,7 @@ W3D_FINITE_LIGHT_GLSL
 "      vec3 col=ma.rgb*uLAmb[i].rgb+md.rgb*uLDif[i].rgb*diffuseCos;"
 "      if(ndl>0.0){ float nh=max(dot(N,normalize(L+vec3(0.0,0.0,1.0))),0.0);"
 "        col+=uMSpec.rgb*uLSpec[i].rgb*((uShine>0.0)?pow(nh,uShine):1.0); }"
-"      ADD_LIGHT(i,at*col) }\n"
+"      OCC_AMBIENT(at*ma.rgb*uLAmb[i].rgb) ADD_LIGHT(i,at*col) }\n"
 "#endif\n"
 "    LUCES\n"
 "#ifdef W3D_COMPACT_LIGHTING\n"
@@ -643,6 +651,7 @@ static const char* FS =
 "uniform vec4 uFogColor; uniform float uFogStart; uniform float uFogEnd; uniform int uFogMode; uniform float uFogDens;\n"
 "uniform int uClipN; uniform vec4 uClip0,uClip1,uClip2,uClip3,uClip4;\n"   // planos de recorte, en OJO
 "#ifdef W3D_MAPS\n"   // los mapas del material (x normal, y rugosidad, z metalico, w alfa; uMapEOn emision): 1 = con textura
+"uniform sampler2D uDetailAO; uniform float uDetailScale,uDetailStrength; varying vec4 vDetailUV;\n#ifndef W3D_LIGHT_PIXEL\nvarying vec3 vAmbientOcclusionTerm;\n#endif\n"
 "uniform sampler2D uMapN; uniform sampler2D uMapR; uniform sampler2D uMapM; uniform sampler2D uMapA; uniform sampler2D uMapE;\n"
 "uniform vec4 uMapOn; uniform float uMapEOn;\n"
 "#elif defined(W3D_DRAW_METAL_MAP)\n"
@@ -962,7 +971,8 @@ W3D_FINITE_LIGHT_GLSL
 "  if(uPointSprite==1){ W3D_HIGHP vec2 d=(gl_FragCoord.xy-vCenter)/vSize; uv=vec2(0.5+d.x,0.5-d.y); }\n"
 "#endif\n"
 "#endif\n"
-"  vec4 cPrim = vC;\n"  // el color primario: la luz por vertice (interpolada), o el color del vertice
+"  vec4 cPrim = vC;\n"
+"#if defined(W3D_MAPS) && !defined(W3D_LIGHT_PIXEL)\n if(uDetailStrength>0.0) cPrim.rgb=max(vec3(0.0),cPrim.rgb-vAmbientOcclusionTerm*uDetailStrength*(1.0-texture2D(uDetailAO,vDetailUV.zw).r));\n#endif\n"  // el color primario: la luz por vertice (interpolada), o el color del vertice
 "#if defined(W3D_SHADOW) && !defined(W3D_LIGHT_PIXEL)\n"   // (la luz que da sombra vino aparte: por la sombra)
 "  cPrim.rgb=min(cPrim.rgb+vShadowC*((uShadowOn>0.5)?ShadowF(Shadow(),0.0):vec3(1.0)),1.0);\n"
 "#endif\n"
@@ -977,8 +987,8 @@ W3D_FINITE_LIGHT_GLSL
 // EL NORMAL MAP: la normal de la textura (tangente) llevada al espacio del ojo con la base que sale de las derivadas de la
 // posicion y de la UV en la pantalla (sin tangentes por vertice).: verde para arriba (OpenGL)
 "#ifdef W3D_MAPS\n"
-"    if(uMapOn.x>0.5){ vec3 tn=texture2D(uMapN,vT).xyz*2.0-1.0;\n"
-"      W3D_HIGHP vec3 dp1=dFdx(eye); W3D_HIGHP vec3 dp2=dFdy(eye); vec2 du1=dFdx(vT); vec2 du2=dFdy(vT);\n"
+"    if(uMapOn.x>0.5){ vec3 tn=texture2D(uMapN,vDetailUV.xy).xyz*2.0-1.0; tn.xy*=uDetailScale;\n"
+"      W3D_HIGHP vec3 dp1=dFdx(eye); W3D_HIGHP vec3 dp2=dFdy(eye); vec2 du1=dFdx(vDetailUV.xy); vec2 du2=dFdy(vDetailUV.xy);\n"
 "      W3D_HIGHP vec3 d2p=cross(dp2,N); W3D_HIGHP vec3 d1p=cross(N,dp1);\n"
 "      W3D_HIGHP vec3 T=d2p*du1.x+d1p*du2.x; W3D_HIGHP vec3 B=d2p*du1.y+d1p*du2.y;\n"
 "      float im=inversesqrt(max(max(dot(T,T),dot(B,B)),1e-20));\n"
@@ -995,8 +1005,10 @@ W3D_FINITE_LIGHT_GLSL
 "#define LM_SUN(i)\n"
 "#endif\n"
 "#ifdef W3D_MAPS\n"
-"    vec3 acc=((uMapEOn>0.5)?texture2D(uMapE,vT).rgb*uMyME.a:uMyME.rgb)+ma.rgb*uAmbGlobal.rgb;\n"   // (la emision de su textura, x su fuerza)
+"    float accessibility=uDetailStrength>0.0 ? mix(1.0,texture2D(uDetailAO,vDetailUV.zw).r,uDetailStrength) : 1.0;\n"
+"    vec3 acc=((uMapEOn>0.5)?texture2D(uMapE,vT).rgb*uMyME.a:uMyME.rgb)+accessibility*ma.rgb*uAmbGlobal.rgb;\n"   // (la emision de su textura, x su fuerza)
 "#else\n"
+"    const float accessibility=1.0;\n"
 "    vec3 acc=uMyME.rgb+ma.rgb*uAmbGlobal.rgb;\n"
 "#endif\n"
 // PBR (los valores del material que usa el trazado de rayos): el METALICO apaga el difuso y tine el brillo con el
@@ -1064,7 +1076,7 @@ W3D_FINITE_LIGHT_GLSL
 "      float ndl=LightDiffuseCosine(dot(N,L),halfAngle);"
 "      if(ndl>0.0 || uLCone[i].w<-1.5 || any(notEqual(uLAmb[i].rgb,vec3(0.0)))){"
 "      SHADOW_LIGHT(i) LM_SUN(i)"
-"      vec3 col1=ma.rgb*uLAmb[i].rgb+md.rgb*uLDif[i].rgb*ndl*kd AREA_DK;"
+"      vec3 col1=accessibility*ma.rgb*uLAmb[i].rgb+md.rgb*uLDif[i].rgb*ndl*kd AREA_DK;"
 "      if(ndl>0.0){ LIGHT_BRIGHTNESS(i) }"
 "      acc+=(at*col1 AREA_DIF(i))*tint; } } } }\n"
 "#ifdef W3D_PIXEL_LIGHT_LOOP\n"
@@ -1087,12 +1099,12 @@ W3D_FINITE_LIGHT_GLSL
 "#ifdef W3D_PBR\n"
 "    if(uSHOn>0.5) ambPbr=max(SHEval(normalize(uEyeWorld*N)),vec3(0.0));\n"   // (una sonda de luz manda sobre el fondo)
 "    if(lmOn) ambPbr=lmap.rgb*2.0;\n"   // (la indirecta horneada manda sobre todo)
-"    if(pbr) acc+=md.rgb*kd*ambPbr-ma.rgb*uAmbGlobal.rgb;\n"   // (el ambiente del material de arriba deja su lugar)
+"    if(pbr) acc+=accessibility*(md.rgb*kd*ambPbr-ma.rgb*uAmbGlobal.rgb);\n"   // (el ambiente del material de arriba deja su lugar)
 "#endif\n"
 "#ifdef W3D_PBR\n"
-"    if(lmOn && !pbr) acc+=ma.rgb*(lmap.rgb*2.0-uAmbGlobal.rgb);\n"
+"    if(lmOn && !pbr) acc+=accessibility*ma.rgb*(lmap.rgb*2.0-uAmbGlobal.rgb);\n"
 "#else\n"
-"    if(lmOn) acc+=ma.rgb*(lmap.rgb*2.0-uAmbGlobal.rgb);\n"
+"    if(lmOn) acc+=accessibility*ma.rgb*(lmap.rgb*2.0-uAmbGlobal.rgb);\n"
 "#endif\n"
 // REFLEJOS EN PANTALLA (la casilla del material): lo que el reflejo encuentra en la copia de la pantalla, en la
 // direccion reflejada (sin profundidad: una aproximacion), menos cuanto mas rugoso y apagandose en los bordes de la
@@ -1345,8 +1357,9 @@ static Matrix4& cur(){ return matMode==0 ? curProj : (matMode==2 ? curTex : curM
 // (defs: "#define ..." que van antes del codigo)
 static GLuint compile(GLenum type,const char* defs,const char* src){
 #if defined(W3D_ES2_NATIVE)
-    const char* parts[2] = { defs, src };
-    const int n = 2;
+    const char* derivatives = type==GL_FRAGMENT_SHADER && (strstr(defs,"#define W3D_MAPS") || strstr(src,"#define PSX_NORMAL\n")) ? "#extension GL_OES_standard_derivatives : enable\n" : "";
+    const char* parts[3] = { derivatives, defs, src };
+    const int n = 3;
 #else
     // PC (GL 2.1, -DW3D_PC_GLES2): GLSL 1.20 (gl_PointCoord) en vez del GLSL ES 1.00 implicito
     const char* parts[3] = { "#version 120\n", defs, src };
@@ -1393,7 +1406,7 @@ static const int kLightsByDraw = 4;
     X(uViewport) X(uClipN) X(uMDiff) X(uMAmb) X(uMSpec) X(uMyME) X(uShine) X(uAmbGlobal) X(uNLights) X(uLPos) X(uLAmb) \
     X(uLDif) X(uLSpec) X(uLAtt) X(uLCone) X(uFogColor) X(uFogStart) X(uFogEnd) X(uFogMode) X(uFogDens) X(uMPbr) X(uGlass) \
     X(uEnvTex) X(uEnvTexB) X(uEnvF0) X(uEnvF1) X(uEnvF2) X(uScene) X(uSceneVp) X(uMExtra) X(uSceneZ) X(uProj) X(uSceneZOn) \
-    X(uMapN) X(uMapR) X(uMapM) X(uMapA) X(uMapE) X(uMapOn) X(uMapEOn) X(uSHa) X(uSHb) X(uSHc) X(uSHOn) X(uEyeWorld) \
+    X(uMapN) X(uMapR) X(uMapM) X(uMapA) X(uMapE) X(uDetailAO) X(uDetailScale) X(uDetailStrength) X(uMapOn) X(uMapEOn) X(uSHa) X(uSHb) X(uSHc) X(uSHOn) X(uEyeWorld) \
     X(uSHaV) X(uSHbV) X(uSHcV) X(uSHOnV) X(uEyeWorldV) \
     X(uShadowLightV) X(uShadowNV) X(uShadowCV) X(uShadowOn) X(uShadowLight) X(uShadowTex) X(uShadowM0) X(uShadowM1) X(uShadowM2) X(uShadowM3) \
     X(uShadowBox0) X(uShadowBox1) X(uShadowBox2) X(uShadowBox3) X(uShadowCuts) X(uShadowRad) X(uShadowP) X(uShadowQ) X(uShadowBake) X(uShadowRV) X(uShadowColor) \
@@ -1525,6 +1538,7 @@ static GLuint link(const char* defs){
     // los atributos en lugares fijos: al cambiar de programa no cambian (la posicion en el 0: GL de escritorio lo pide)
     W3D_GLC(glBindAttribLocation(p,aLpos,"aPos")); W3D_GLC(glBindAttribLocation(p,aLnrm,"aNrm"));
     W3D_GLC(glBindAttribLocation(p,aLuv,"aUV")); W3D_GLC(glBindAttribLocation(p,aLcol,"aCol"));
+    W3D_GLC(glBindAttribLocation(p,5,"aNormalUV")); W3D_GLC(glBindAttribLocation(p,6,"aOcclusionUV"));
     W3D_GLC(glBindAttribLocation(p,aLuv1,"aUV1"));
     W3D_GLC(glLinkProgram(p));
     W3D_GLC(glDeleteShader(vs)); W3D_GLC(glDeleteShader(fs));   // (se van con el programa)
@@ -1698,7 +1712,7 @@ int CopyScreenRow(int y, int h){
 static void ShadowsForgetGL();
 static void buildProgram(){
     W3D_GLC(glGenBuffers(1,&vboP)); W3D_GLC(glGenBuffers(1,&vboN)); W3D_GLC(glGenBuffers(1,&vboT)); W3D_GLC(glGenBuffers(1,&vboC));
-    W3D_GLC(glGenBuffers(1,&vboT1)); W3D_GLC(glGenBuffers(1,&ibo));
+    W3D_GLC(glGenBuffers(2,detailVBO)); W3D_GLC(glGenBuffers(1,&vboT1)); W3D_GLC(glGenBuffers(1,&ibo));
     // (de nuevo si el contexto GL se perdio y se volvio a armar: lo de antes ya no existe)
     progUse = 0; byDraw = false; noVBO = false;
     memset(progFast, 0, sizeof(progFast));
@@ -2053,10 +2067,12 @@ static bool MapsHas(){
 #if defined(W3D_VKGL)
         mapsOk = 1;   // (la capa de Vulkan: 16 unidades)
 #elif defined(W3D_ES2_NATIVE)
-        mapsOk = 0;   // (ES 2.0 de verdad: sin las derivadas de la normal y con pocas unidades)
+        GLint units=0; glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS,&units);
+        const char* ext=(const char*)glGetString(GL_EXTENSIONS);
+        mapsOk=(units>=13 && ext && strstr(ext,"GL_OES_standard_derivatives")) ? 1 : 0;
 #else
         GLint u = 0; glGetIntegerv(0x8872 /*GL_MAX_TEXTURE_IMAGE_UNITS*/, &u); while(glGetError() != GL_NO_ERROR){}
-        mapsOk  = (u >= 11) ? 1 : 0;
+        mapsOk  = (u >= 13) ? 1 : 0;
 #endif
     }
     return mapsOk == 1;
@@ -2069,7 +2085,9 @@ void AmbientSH(const float* sh, const float* m){
     if(m) for(int i=0;i<9;i++) eyeWorld[i]=m[i];
     shOn = true;
 }
-bool MaterialMaps(unsigned normal, unsigned rug, unsigned met, unsigned alpha, unsigned emis){
+bool MaterialMaps(unsigned normal, unsigned rug, unsigned met, unsigned alpha, unsigned emis, unsigned occlusion, float normalScale, float aoStrength, const float* normalUV, const float* aoUV, int vertexCount){
+    detailVertices=vertexCount;
+    detailAO=occlusion; detailScale=normalScale; detailStrength=aoStrength; detailUV[0]=normalUV; detailUV[1]=aoUV;
     mapTex[0] = normal; mapTex[1] = rug; mapTex[2] = met; mapTex[3] = alpha; mapTex[4] = emis;
     return !byDraw && MapsHas();
 }
@@ -3864,6 +3882,14 @@ static void setupState(int nV){
             W3D_GLC(glActiveTexture(GL_TEXTURE0)); W3D_GLC(glBindTexture(GL_TEXTURE_2D,boundTex));
         }
         // LOS MAPAS DEL MATERIAL en las unidades 6..10 (sin textura: el sampler mira la 0 y el interruptor queda en 0)
+        if(uDetailAO>=0 || uDetailScale>=0){
+            U_1F(uDetailScale,detailScale); U_1F(uDetailStrength,detailAO ? detailStrength : 0.f);
+            U_1I(uDetailAO,detailAO ? 12 : 0);
+            if (detailAO) {
+                W3D_GLC(glActiveTexture(GL_TEXTURE0+12)); W3D_GLC(glBindTexture(GL_TEXTURE_2D,detailAO));
+                W3D_GLC(glActiveTexture(GL_TEXTURE0)); W3D_GLC(glBindTexture(GL_TEXTURE_2D,boundTex));
+            }
+        }
         if(uMapOn >= 0){
             const float on[4] = { mapTex[0] ? 1.0f : 0.0f, mapTex[1] ? 1.0f : 0.0f, mapTex[2] ? 1.0f : 0.0f, mapTex[3] ? 1.0f : 0.0f };
             U_4F(uMapOn, on); U_1F(uMapEOn, mapTex[4] ? 1.0f : 0.0f);
@@ -3923,6 +3949,13 @@ static void setupState(int nV){
     bindAttr(aLnrm,leeNrm ? aNrm : off,vboN,nV, defNrm,  true);  // normal: byte -> [-1,1]
     bindAttr(aLuv, leeUV ? aUV : off, vboT,nV, defUV,   false); // uv: float, o las normales en bytes del matcap (GL no las normaliza)
     bindAttr(aLcol,aCol,vboC,nV, curColor,true);  // color: ubyte -> [0,1]. sin array -> color uniforme (Color4*)
+    for (int i=0;i<2;++i) {
+        const bool used=i ? uDetailAO>=0 && detailAO : uMapN>=0 && mapTex[0];
+        Arr coords={true,2,GL_FLOAT,0,detailUV[i],0};
+        const bool separate=used && detailUV[i] && detailVertices>=nV;
+        const int count=separate && !nV ? detailVertices : nV; // indexed VBO draws already know their vertex storage
+        bindAttr(5+i, used ? (separate ? coords : aUV) : off, detailVBO[i],count,defUV,false);
+    }
     if(aLuv1>=0){
         if(mix && (mixUV || mixUVVbo)){   // UV propias de la unidad 1
             Arr uv1={true,2,GL_FLOAT,0,mixUV,mixUVVbo};
@@ -4028,10 +4061,10 @@ static int BuildChunks(const MeshIndex* idx, int n, std::vector<IdxChunk>& chunk
 }
 // los atributos de un tramo: los punteros que dejo setupState corridos 'base' vertices (los de un buffer object son
 // desplazamientos desde el byte 0; los de RAM, direcciones). Queda anotado en attrGL: el proximo bindAttr los repone
-static const void* attrBase[5];
-static void CaptureAttrBase(){ for(int i = 0; i < 5; i++) attrBase[i] = attrGL[i].vbo ? (const void*)0 : attrGL[i].ptr; }
+static const void* attrBase[7];
+static void CaptureAttrBase(){ for(int i = 0; i < 7; i++) attrBase[i] = attrGL[i].vbo ? (const void*)0 : attrGL[i].ptr; }
 static void RebaseAttrs(int base){
-    for(GLint loc = 0; loc < 5; loc++){
+    for(GLint loc = 0; loc < 7; loc++){
         AttrGL& g = attrGL[loc];
         if(g.on != 1) continue;
         const int elem = g.stride ? g.stride : g.size * bytesOf(g.type);

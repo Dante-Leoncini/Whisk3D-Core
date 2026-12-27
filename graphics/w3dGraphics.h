@@ -339,7 +339,7 @@ W3D_BACKEND_OPEN
     void MaterialPBR(float metal, float rug, float f0, float trans, bool ssr = false);   // ssr: reflejos en pantalla
     // LOS MAPAS DEL MATERIAL con textura (ids de GL; 0 = el numero): normal, rugosidad, metalico, alfa y emision. true = este
     // backend los aplica en el shader (si no, el que llama usa lo suyo: el normal map por la pasada DOT3)
-    bool MaterialMaps(unsigned normal, unsigned roughness, unsigned metallic, unsigned alpha, unsigned emission);
+    bool MaterialMaps(unsigned normal, unsigned roughness, unsigned metallic, unsigned alpha, unsigned emission, unsigned occlusion=0, float normalScale=1.f, float aoStrength=1.f, const float* normalUV=0, const float* aoUV=0, int detailVertices=0);
     // LA LUZ INDIRECTA de una SONDA DE LUZ para el objeto que se dibuja: 9 coeficientes RGB (27 floats, armonicos
     // esfericos en el espacio del MUNDO, ya con la convolucion del coseno) y la matriz 3x3 (por columnas) que pasa una
     // direccion del OJO al mundo. La luz por pixel PBR la usa de ambiente. NULL = apagada. Los backends fijos: nada

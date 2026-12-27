@@ -609,7 +609,7 @@ static void TangentsFrom(const GLfloat* vertex, const GLbyte* normals, const GLf
 // Multiply 2x lo vuelve a duplicar. Con la luz rasante o de atras el relieve se desvanece (L' -> (0,0,1)): esa lampara
 // no alumbra ahi
 // CON ESQUELETO: la POSE de este cuadro (las posiciones y normales que se dibujan y su base tangente), no la de reposo
-void Mesh::UpdateNormalMapColors(const Vector3& lightLocal) {
+void Mesh::UpdateNormalMapColors(const Vector3& lightLocal,float strength) {
     if (!tangents || !normals || !vertex || vertexSize <= 0) return;
     if (!nmColors) nmColors = new GLubyte[vertexSize * 4];
     const GLfloat* pos = vertex; const GLbyte* nor=shapedNormals.empty()?normals:&shapedNormals[0]; const GLfloat* tan = tangents;
@@ -636,7 +636,7 @@ void Mesh::UpdateNormalMapColors(const Vector3& lightLocal) {
         if (ln > 0.0f) {
             // (rasante: se apaga hasta 0 en el horizonte sin salto; |L'xy| hasta 2, lo que entra en el color)
             const float w = ln >= 0.2f ? 1.0f / ln : ln / 0.04f;
-            ex = lt * w; ey = lb * w;
+            ex = lt * w * strength; ey = lb * w * strength;
             if (ex > 2.0f) ex = 2.0f; if (ex < -2.0f) ex = -2.0f;
             if (ey > 2.0f) ey = 2.0f; if (ey < -2.0f) ey = -2.0f;
         }
@@ -897,7 +897,7 @@ static bool PerPixelEf(const Material* m) {
 // el material va con el normal map EN EL SHADER (y no con la pasada DOT3)
 static bool NormalInShader(const Material* m, bool withLight, bool solid) {
     namespace gfx = w3dEngine;
-    return m && !m->UsesFastShader() && m->normalMap && m->normalTexture && m->normalTexture->iID && !solid && withLight && m->LightRealTime() && PerPixelEf(m) &&
+    return m && m->normalMap && m->normalTexture && m->normalTexture->iID && !solid && withLight && m->LightRealTime() && PerPixelEf(m) &&
            gfx::ShadingPerPixelSupported() && gfx::MaterialMaps(0, 0, 0, 0, 0);
 }
 
@@ -1046,14 +1046,29 @@ void Mesh::ApplyMaterial(Material* mat, bool withLight, bool solid, bool offsetE
         // LOS MAPAS con textura (el backend de shaders los aplica; el alfa tambien sin la luz PBR)
         if (solid) gfx::MaterialMaps(0, 0, 0, 0, 0);
         else {
-            const unsigned nId = (pbrShader && mat->normalMap && mat->normalTexture) ? mat->normalTexture->iID : 0;
+            const unsigned nId = (withLight && mat->LightRealTime() && mat->normalMap && mat->normalTexture) ? mat->normalTexture->iID : 0;
             const unsigned ids[5] = { nId, pbrShader ? TexMap(mat, W3D_MAP_ROUGHNESS) : 0, pbrShader ? TexMap(mat, W3D_MAP_METALLIC) : 0,
                                       TexMap(mat, W3D_MAP_ALPHA), pbrShader ? TexMap(mat, W3D_MAP_EMISSION) : 0 };
-            const bool inShader = gfx::MaterialMaps(ids[0], ids[1], ids[2], ids[3], ids[4]);
+            const unsigned aoId=TexMap(mat,W3D_MAP_OCCLUSION);
+            const bool generated=genValid && genVertex && genFaces;
+            const GLfloat* detailUV[2]={NULL,NULL};
+            if (!generated && (nId || aoId)) {
+                const GLfloat* base=UVOfMap(mat,W3D_MAP_BASE);
+                if (!base) base=uv;
+                const int slots[2]={W3D_MAP_NORMAL,W3D_MAP_OCCLUSION};
+                for (int i=0;i<2;++i) {
+                    const GLfloat* coords=UVOfMap(mat,slots[i]);
+                    if (!coords) coords=uv;
+                    if (coords!=base) detailUV[i]=coords;
+                }
+            }
+            const bool inShader=gfx::MaterialMaps(ids[0],ids[1],ids[2],ids[3],ids[4],aoId,mat->normalScale,
+                                                  mat->occlusionStrength,detailUV[0],detailUV[1],vertexSize);
             // EL FILTRADO y el REPETIR del material valen para TODAS sus texturas: la base, las capas, la B y tambien estos
             // mapas (antes quedaban con el filtro de cuando se subieron: destildar "Filtrado" no pixelaba la rugosidad). Son
             // parametros del objeto textura: se ponen aca, antes de que el backend los ate en sus unidades al dibujar (la
             // unidad 0 la vuelve a atar la textura base mas abajo)
+            if (inShader && TexMap(mat,W3D_MAP_OCCLUSION)) { gfx::BindTexture(TexMap(mat,W3D_MAP_OCCLUSION)); SetMaterialSampling(*mat,W3D_MAP_OCCLUSION); }
             if (inShader)
                 for (int k = 0; k < 5; k++) {
                     if (!ids[k]) continue;
@@ -1062,7 +1077,7 @@ void Mesh::ApplyMaterial(Material* mat, bool withLight, bool solid, bool offsetE
                     SetMaterialSampling(*mat,slots[k]);
                 }
             // (leen la UV de la malla: con un mapa y sin textura base, el array igual va prendido)
-            if (inShader && uv && (nId || TexMap(mat, W3D_MAP_ALPHA) || TexMap(mat, W3D_MAP_ROUGHNESS) ||
+            if (inShader && uv && (TexMap(mat,W3D_MAP_OCCLUSION) || nId || TexMap(mat, W3D_MAP_ALPHA) || TexMap(mat, W3D_MAP_ROUGHNESS) ||
                                    TexMap(mat, W3D_MAP_METALLIC) || TexMap(mat, W3D_MAP_EMISSION)))
                 gNeedsUV = true;
             else gNeedsUV = false;
@@ -2935,7 +2950,7 @@ void Mesh::RenderObject() {
         const bool solid     = w3dRenderSolid;
         const bool withLight = !w3dRenderNoLight && !gPaintUnlit;
         Material* last = NULL;
-        bool nmReady = false; // los nmColors (L en tangent-space) se calculan UNA vez por frame
+        float lastNormalScale=0.f; bool nmReady = false; // los nmColors (L en tangent-space) se calculan UNA vez por frame
         // SELECCION de una malla NO EDITABLE: sin edges no hay contorno -> tinte verde ~25%
         // en el propio material (mas barato que redibujar la malla y sin z-fighting). Solo
         // editor con overlays (el hook existe): jugando o exportado nunca tinta.
@@ -3311,12 +3326,12 @@ void Mesh::RenderObject() {
             // vertice, ver UpdateNormalMapColors) en blend MULTIPLY 2x -> base * (n.L / N.L). Textura UNICA (sin
             // multitextura) -> portable PC + N95. Excluyente con chrome.
             if (!solid && (!mat->UsesFastShader() || (withLight && mat->LightRealTime())) && mat->normalMap && mat->normalTexture && mat->normalTexture->iID &&
-                uv && !NormalInShader(mat, withLight, solid)) {
+                uv && mat->normalScale!=0.f && !NormalInShader(mat, withLight, solid)) {
                 ComputeTangents();
                 if (tangents) {
-                    if (!nmReady) {   // N.L con la LUZ de la escena (g_renderLightPos esta en el MUNDO: al espacio de la malla)
+                    if (!nmReady || lastNormalScale!=mat->normalScale) {   // N.L con la LUZ de la escena (g_renderLightPos esta en el MUNDO: al espacio de la malla)
                         Matrix4 W, Wi; GetWorldMatrix(W); Matrix4::InvertAffine(W, Wi);
-                        UpdateNormalMapColors(Wi * g_renderLightPos); nmReady = true;
+                        UpdateNormalMapColors(Wi * g_renderLightPos,mat->normalScale); lastNormalScale=mat->normalScale; nmReady = true;
                     }
                     gfx::Enable(gfx::Blend); gfx::BlendMode(3);             // Multiply 2x (el DOT3 da la mitad)
                     gfx::DepthFunc(gfx::DepthEqual); gfx::DepthMask(false); // misma superficie, NO re-escribe z

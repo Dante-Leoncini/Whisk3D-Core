@@ -472,7 +472,7 @@ void Material(MatParam p, const float* rgba) {
 }
 void MaterialShininess(float s) { if (s != matShine) { matShine = s; lightsDirty = true; } }
 void MaterialPBR(float, float, float, float, bool) {}   // (pipeline fijo de la PSP: sin luz PBR)
-bool MaterialMaps(unsigned, unsigned, unsigned, unsigned, unsigned) { return false; }   // (sin shaders)
+bool MaterialMaps(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, float, float, const float*, const float*, int) { return false; }   // (sin shaders)
 void AmbientSH(const float*, const float*) {}
 bool ShadowsSupported() { return false; }   // (sin shaders: las sombras van por la CPU, RealTimeShadows.cpp)
 int ShadowMapBegin(int, int) { return 0; }

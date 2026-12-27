@@ -129,7 +129,7 @@ Material::Material(const std::string& newName, bool MaterialDefaultFlag, bool Ha
     transmission = 0.0f;
     ssr = false;   // (los reflejos en pantalla: apagados)
     // la fuerza de la emision: 1 (un material de siempre se ve igual)
-    emissionStrength = 1.0f;
+    emissionStrength = normalScale = occlusionStrength = 1.0f;
     textureOffset[0] = textureOffset[1] = 0.0f;
     { static unsigned sSerial = 0; serial = ++sSerial; }   // (no se recicla: ver Material::serial)
     posedByCurves = false;
@@ -193,7 +193,7 @@ Material* Material::EnsureBaked() {
     return baked.data;
 }
 
-static const char* const kMapKeys[W3D_MAPS] = { "base", "normal", "emission", "roughness", "metallic", "alpha", "transmission", "ior" };
+static const char* const kMapKeys[W3D_MAPS] = { "base", "normal", "emission", "roughness", "metallic", "alpha", "transmission", "ior", "occlusion" };
 const char* W3dMatMapKey(int m) { return (m >= 0 && m < W3D_MAPS) ? kMapKeys[m] : ""; }
 int W3dMatMapByKey(const std::string& c) {
     for (int k = 0; k < W3D_MAPS; k++) if (c == kMapKeys[k]) return k;

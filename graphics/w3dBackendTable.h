@@ -82,7 +82,7 @@ struct W3dBackendTable {
     void (*Material)(MatParam p, const float* rgba);
     void (*MaterialShininess)(float s);
     void (*MaterialPBR)(float metal, float rug, float f0, float trans, bool ssr);
-    bool (*MaterialMaps)(unsigned normal, unsigned roughness, unsigned metallic, unsigned alpha, unsigned emission);
+    bool (*MaterialMaps)(unsigned normal, unsigned roughness, unsigned metallic, unsigned alpha, unsigned emission, unsigned occlusion, float normalScale, float aoStrength, const float* normalUV, const float* aoUV, int detailVertices);
     void (*AmbientSH)(const float* sh27, const float* eyeToWorld9);
     bool (*ShadowsSupported)();
     int (*ShadowMapBegin)(int w, int h);

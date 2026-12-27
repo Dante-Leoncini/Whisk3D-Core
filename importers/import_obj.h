@@ -9,6 +9,7 @@
 
 #include <vector>
 #include <string>
+#include "objects/Materials.h"
 #include <fstream>
 #ifdef W3D_SYMBIAN
     #include <GLES/gl.h>
@@ -133,7 +134,7 @@ struct AsleepTex {
     std::string base;                     // "" = sin textura base
     std::string normal;                   // "" = sin normal map
     std::string texB;                     // "" = sin textura B (la mezcla de texturas, Material::textureB)
-    std::string maps[8];                  // los MAPAS EMISION..ALFA (W3dMatMap; "" = sin textura)
+    std::string maps[W3D_MAPS];                  // los MAPAS EMISION..ALFA (W3dMatMap; "" = sin textura)
     std::vector<TexAsleepLayer> layers;   // las capas extra, en su orden
     AsleepTex() : mat(0) {}
 };

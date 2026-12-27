@@ -123,6 +123,7 @@ enum W3dMatMap {
     // (los de abajo los lee solo el TRAZADO DE RAYOS: el render de GL usa su numero aunque la fila tenga una textura)
     W3D_MAP_TRANSMISSION,  // numero: transmission; textura: su R (0 = opaco, 1 = todo vidrio)
     W3D_MAP_IOR,           // numero: ior; textura: IOR = 1 + 2 x su R (0 = 1 sin refraccion, 0.165 = 1.33 agua, 0.25 = 1.5 vidrio)
+    W3D_MAP_OCCLUSION,     // linear red channel, indirect illumination
     W3D_MAPS
 };
 const char* W3dMatMapKey(int map);            // "base", "normal", "emission", "roughness", "metallic", "alpha", "transmission", "ior"
@@ -295,6 +296,7 @@ class Material {
         // LA FUERZA DE LA EMISION: lo que emite es emission.rgb x emissionStrength. Tambien
         // multiplica el MAPA de emision en modo textura. Default 1 (lo de siempre). Clave del .w3d: "emissionStrength"
         float emissionStrength;
+        float normalScale, occlusionStrength;
         float textureOffset[2];   // desplazamiento de las UV principales; las capas conservan su propio mapa
         // IDENTIDAD ESTABLE (como Object::serial): un numero que no se recicla ni al renombrar ni al borrar. Lo usa el dope
         // sheet para nombrar la pista de un material en sus claves de seleccion (el nombre se libera al renombrar)

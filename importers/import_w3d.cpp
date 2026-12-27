@@ -4414,6 +4414,7 @@ static bool W3dSameMaterial(const Material* v, const Material& n, const std::str
     if (v->psxShader != n.psxShader) return false;
     if (v->lightIndirect != n.lightIndirect) return false;
     if (!W3dMatAlmost(v->ior, n.ior) || !W3dMatAlmost(v->transmission, n.transmission)) return false;
+    if (v->normalScale != n.normalScale || v->occlusionStrength != n.occlusionStrength) return false;
     if (!W3dMatAlmost(v->emissionStrength, n.emissionStrength)) return false;
     for (int k = 0; k < 2; ++k) if (!W3dMatAlmost(v->textureOffset[k], n.textureOffset[k])) return false;
     if (v->ssr != n.ssr) return false;
@@ -4444,6 +4445,7 @@ static void W3dCopyMaterial(const Material& src, Material* dst) {
     dst->lightIndirect = src.lightIndirect;
     dst->ior = src.ior; dst->transmission = src.transmission; dst->ssr = src.ssr;
     dst->emissionStrength = src.emissionStrength;
+    dst->normalScale = src.normalScale; dst->occlusionStrength = src.occlusionStrength;
     for (int k = 0; k < 2; ++k) dst->textureOffset[k] = src.textureOffset[k];
     if (dst->shaderFile != src.shaderFile) { dst->shaderId = 0; dst->shaderState = 0; }   // (se compila al dibujar)
     dst->shaderSceneLighting = src.shaderSceneLighting; dst->shaderOn = src.shaderOn; dst->shaderFile = src.shaderFile;
@@ -4478,6 +4480,8 @@ static Material* LoadMaterialRecord(JVal* e, const std::string& base, const std:
     tmp.ior          = JF(e, "ior",              tmp.ior);          // indice de refraccion; ausente = 1 (sin refraccion)
     tmp.transmission = JF(e, "transmission",      tmp.transmission); // lo que es vidrio (trazado); ausente = 0
     // LA FUERZA DE LA EMISION (formato/material-animado.md); ausente = 1
+    tmp.normalScale = JF(e, "normalScale", 1.f);
+    tmp.occlusionStrength = JF(e, "occlusionStrength", 1.f);
     tmp.emissionStrength = JF(e, "emissionStrength", tmp.emissionStrength);
     JVal* offset = JChild(e, "textureOffset", 5);
     if (offset && offset->list.size() >= 2)
