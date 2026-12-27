@@ -50,6 +50,8 @@
 #include "ViewPorts/Editor2D.h"  // layouts con Editor2D/Timeline (proyectos de juego)
 #include "ViewPorts/LayoutInput.h" // LayoutDefault: el fallback de un .w3d sin bloque Layout
 #include "ViewPorts/Timeline.h"
+#include "ViewPorts/TransformUI.h"
+#include <float.h>
 #include "ViewPorts/StripEditor.h"
 #include "ViewPorts/UVEditor.h"  // BuildLayout: faltaban en el mapeo de lectura y un
 #include "ViewPorts/ViewportTabs.h"   // BuildLayout: el modo pestanias de un viewport
@@ -695,6 +697,9 @@ static int g_sessionAnimClip = -1;
 static int g_sessionGizmo = -1, g_sessionAutoMerge = -1;
 static float g_sessionAutoMergeDist = -1.0f;
 static bool g_sessionAudioScrubbing = false;
+#ifndef W3D_NO_EDITOR
+static float g_sessionTransformSensitivity = kDefaultTransformSensitivity;
+#endif
 void (*W3dSessionGizmoHook)(int on) = 0;
 
 static void SessionReset() {
@@ -703,6 +708,9 @@ static void SessionReset() {
     g_sessionAnimType = 0; g_sessionAnimObject.clear(); g_sessionAnimClip = -1;
     g_sessionGizmo = -1; g_sessionAutoMerge = -1; g_sessionAutoMergeDist = -1.0f;
     g_sessionAudioScrubbing = false;
+#ifndef W3D_NO_EDITOR
+    g_sessionTransformSensitivity = kDefaultTransformSensitivity;
+#endif
     g_layoutGizmo = -1;
 }
 
@@ -5510,6 +5518,10 @@ static bool OpenSceneJson(const char* data, size_t n, const std::string& base) {
             if (session->obj.count("autoMerge")) g_sessionAutoMerge = JB(session, "autoMerge", false) ? 1 : 0;
             g_sessionAutoMergeDist = JF(session, "autoMergeDist", -1.0f);
             g_sessionAudioScrubbing = JB(session, "audioScrubbing", false);
+#ifndef W3D_NO_EDITOR
+            const float sensitivity = JF(session, "transformSensitivity", kDefaultTransformSensitivity);
+            if (sensitivity > 0.0f && sensitivity <= FLT_MAX) g_sessionTransformSensitivity = sensitivity;
+#endif
             g_sessionRoot = JS(session, "root", "");
             g_sessionRootType = W3dRootTypeByKey(JS(session, "rootType", "scene"), W3D_ROOT_SCENE);
             JVal* sel = JChild(session, "selection", 5);
@@ -6278,6 +6290,7 @@ void RestartScene() {
     PlayAnimation = false;
     AnimIsGame = false;
     g_soundScrub = false;
+    SetTransformSensitivity(kDefaultTransformSensitivity);
     // la ANIMACION ACTIVA (escena/armature/vertex) apunta a objetos que estamos por
     // BORRAR: soltarla ANTES o queda colgando (ActiveAnimMesh/ActiveAnimArm dangling ->
     // Properties::UpdateTabs crasheaba al abrir un proyecto con una vertex anim
@@ -6881,6 +6894,7 @@ void OpenW3D(const std::string& path) {
     // las opciones de trabajo del proyecto (el que no las trae vuelve a las de fabrica: no hereda las del anterior)
     g_autoMerge = (g_sessionAutoMerge == 1);
     g_soundScrub = g_sessionAudioScrubbing;
+    SetTransformSensitivity(g_sessionTransformSensitivity);
     if (g_sessionAutoMerge == 1 && g_sessionAutoMergeDist > 0.0f) g_autoMergeThreshold = g_sessionAutoMergeDist;
     if (W3dSessionGizmoHook) W3dSessionGizmoHook(g_layoutGizmo >= 0 ? g_layoutGizmo : g_sessionGizmo);
 
