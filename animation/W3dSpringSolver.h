@@ -3,7 +3,8 @@
 // SPRING BONES: el SOLVER puro (sin Armature ni editor: solo matematica, asi se prueba solo).
 // Modelo = el de VRM (UniVRM): cada hueso-resorte simula su PUNTA (verlet) con inercia (drag), vuelta a la
 // pose (stiffness), gravedad y esferas/capsulas colisionadoras; el largo del hueso es constante.
-// Paso FIJO de 1/60 s: se ve igual a 30 que a 60 fps. Todo en el espacio del armature; el estado vive en ese
+// El juego avanza a 60 Hz. La animacion subdivide cada fotograma en intervalos iguales de hasta 1/60 s.
+// Todo en el espacio del armature; el estado vive en ese
 // espacio y se re-expresa si el objeto armature se mueve (por eso el pelo se atrasa al mover el personaje).
 #include "math/Matrix4.h"
 #include <vector>
@@ -27,10 +28,11 @@ struct W3dSpringCollider {          // esfera (a, r) o capsula (a-b, r), en el e
 };
 struct W3dSpringState {
     std::vector<Vector3> cur, prev; // punta actual y anterior por hueso
+    std::vector<Vector3> anchor;    // cabeza conducida por FK y resortes padres en la muestra anterior
     std::vector<char>    init;
     Matrix4 lastWa; bool haveWa;
     W3dSpringState() : haveWa(false) { lastWa.Identity(); }
-    void Reset() { cur.clear(); prev.clear(); init.clear(); haveWa = false; }
+    void Reset() { cur.clear(); prev.clear(); anchor.clear(); init.clear(); haveWa = false; }
 };
 
 // base[] = mundo FK de cada hueso SIN resortes (espacio armature). ord = huesos afectados (resortes y sus
@@ -38,5 +40,6 @@ struct W3dSpringState {
 // re-aplicar el estado). Wa = matriz mundo del objeto armature. calm = true si nada se mueve (se puede dormir).
 void W3dSpringSolve(const std::vector<W3dSpringBoneIn>& in, const std::vector<int>& ord,
                     const std::vector<Matrix4>& base, std::vector<Matrix4>& world, W3dSpringState& st,
-                    const std::vector<W3dSpringCollider>& cols, int steps, const Matrix4& Wa, bool& calm);
+                    const std::vector<W3dSpringCollider>& cols, int steps, const Matrix4& Wa, bool& calm,
+                    float stepRatio = 1.f); // duracion de cada paso en unidades de 1/60 s
 #endif

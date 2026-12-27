@@ -15,14 +15,14 @@ struct Entry {
     std::vector<Matrix4> previousBase;
     bool rebasePose;
     int lastFrame,clip,kind,fps; unsigned revision; const SceneAnimation* scene;
-    int pending; float acc, awakeTime; int idle; bool awake;
+    int pending; float stepRatio, acc, awakeTime; int idle; bool awake;
     // cache (se rearma si cambian los huesos o los parametros)
     bool cacheOk; size_t cacheN; unsigned settingsHash;
     std::vector<int> boneOf, colBoneOf, ord;
     std::vector<W3dSpringBoneIn> in;
     std::vector<Vector3> uiColOffset; std::vector<int> uiColBone; std::vector<float> uiColR;
     bool anyEnabled;
-    Entry() : rebasePose(false),lastFrame(-2147483647),clip(-1),kind(-1),fps(0),revision(0),scene(NULL),pending(0), acc(0), awakeTime(0), idle(0), awake(true), cacheOk(false), cacheN(0), anyEnabled(false) {}
+    Entry() : rebasePose(false),lastFrame(-2147483647),clip(-1),kind(-1),fps(0),revision(0),scene(NULL),pending(0), stepRatio(1.f), acc(0), awakeTime(0), idle(0), awake(true), cacheOk(false), cacheN(0), anyEnabled(false) {}
 };
 std::map<const Armature*, Entry*> gE;
 Entry* Find(const Armature* a) { std::map<const Armature*, Entry*>::iterator it = gE.find(a); return it == gE.end() ? NULL : it->second; }
@@ -303,12 +303,16 @@ bool W3dSpringDue(Armature* a,const Matrix4& Wa,int frame,int clip,int fps) {
     }
     const bool advance=!reset && frame>e->lastFrame && e->fps>0;
     if (game) {
+        e->stepRatio=1.f;
         if (!e->st.haveWa || memcmp(Wa.m,e->st.lastWa.m,sizeof(Wa.m))) {
             WakeE(e); e->pending=std::max(1,e->pending);
         }
     } else if (advance && kind!=-2) {
-        const float steps=(frame-(double)e->lastFrame)*60.0/std::max(fps,1)+e->acc;
-        e->pending=std::min(60,(int)std::min(steps,61.f)); e->acc=steps-floorf(steps);
+        // Terminar exactamente en el instante de la muestra. A 24 fps alternar 2 y 3
+        // pasos enteros producia un temblor visible incluso a velocidad constante.
+        const double ticks=std::min(60.0,(frame-(double)e->lastFrame)*60.0/std::max(fps,1));
+        e->pending=(int)ceil(ticks);
+        e->stepRatio=(float)(ticks/e->pending);
     } else if (e->st.haveWa) {
         // Paused editor transform: rebase the reference without adding velocity.
         e->st.lastWa=Wa; e->pending=0;
@@ -358,7 +362,7 @@ void W3dSpringEval(Armature* a, const Matrix4& Wa, std::vector<Matrix4>& world) 
     const int steps=e->pending;
     e->pending = 0; e->idle = 0;
     bool calm = true;
-    W3dSpringSolve(e->in, e->ord, base, world, e->st, cols, steps, Wa, calm);
+    W3dSpringSolve(e->in, e->ord, base, world, e->st, cols, steps, Wa, calm, e->stepRatio);
     if (sample) { sample->settings=e->settingsHash; sample->base=base; sample->solved=world; sample->objectWorld=Wa; sample->state=e->st; sample->remainder=e->acc; }
     if (steps > 0 && calm) e->awake = false;
 }
