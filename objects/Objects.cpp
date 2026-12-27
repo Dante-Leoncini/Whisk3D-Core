@@ -547,8 +547,112 @@ W3dConstraintSerial::W3dConstraintSerial() : v(W3dConstraintNextSerial++) {}
 W3dConstraintSerial::W3dConstraintSerial(const W3dConstraintSerial&) : v(W3dConstraintNextSerial++) {}
 
 // nombre por defecto de cada tipo (para la lista + el menu "Add")
+namespace { int nextConstraintBinding=1; }
+int W3dConstraintBinding(W3dConstraint* c) {
+    if (c && !c->animationId && nextConstraintBinding<16777215) c->animationId=nextConstraintBinding++;
+    return c ? c->animationId : 0;
+}
+void W3dLoadConstraintBinding(W3dConstraint* c,int id) {
+    if (id<=0 || id>=16777215) return;
+    c->animationId=id; nextConstraintBinding=std::max(nextConstraintBinding,id+1);
+}
+W3dConstraint* W3dConstraintForChannel(Object* o,int channel) {
+    if (!o || channel<128) return NULL;
+    const int id=channel/128;
+    for (size_t i=0;i<o->constraints.size();++i)
+        if (o->constraints[i]->animationId==id) return o->constraints[i];
+    if (o->getType()!=ObjectType::armature) return NULL;
+    Armature* arm=static_cast<Armature*>(o);
+    for (size_t i=0;i<arm->bones.size();++i)
+        for (int j=0;j<arm->bones[i].constraints.size();++j)
+            if (arm->bones[i].constraints.list[j]->animationId==id) return arm->bones[i].constraints.list[j];
+    return NULL;
+}
+const char* W3dConstraintField(W3dConstraint* c,int field,float*& number,bool*& flag) {
+    number=NULL; flag=NULL;
+    if (!c) return NULL;
+    switch (field) {
+        case 0: flag=&c->active; return "Enabled";
+        case 1: number=&c->influence; return "Influence";
+        case 2: flag=&c->spring.animated; return "Animated";
+        case 3: number=&c->spring.stiffness; return "Stiffness";
+        case 4: number=&c->spring.drag; return "Drag";
+        case 5: number=&c->spring.gravityPower; return "Gravity";
+        case 6: number=&c->spring.hitRadius; return "Hit Radius";
+        case 7: number=&c->spring.colRadius; return "Collider Radius";
+        case 8: number=&c->spring.colAt; return "Collider At";
+        case 9: number=&c->spring.gravityDir.x; return "Gravity Dir X";
+        case 10: number=&c->spring.gravityDir.y; return "Gravity Dir Y";
+        case 11: number=&c->spring.gravityDir.z; return "Gravity Dir Z";
+        case 12: number=&c->headTail; return "Head/Tail";
+        case 13: number=&c->power; return "Power";
+        case 14: number=&c->restLength; return "Rest Length";
+        case 15: number=&c->bulge; return "Bulge";
+        case 16: number=&c->distance; return "Distance";
+        case 17: number=&c->volume; return "Volume";
+        case 18: number=&c->floorOffset; return "Offset";
+        case 19: number=&c->offsetFactor; return "Offset Factor";
+        case 20: number=&c->pathOffset; return "Path Offset";
+        case 21: number=&c->pathDuration; return "Frames";
+        case 22: number=&c->poleAngle; return "Pole Angle";
+        case 23: flag=&c->axisX; return "Copy X";
+        case 24: flag=&c->axisY; return "Copy Y";
+        case 25: flag=&c->axisZ; return "Copy Z";
+        case 26: flag=&c->useTail; return "Use Tail";
+        case 27: flag=&c->useStretch; return "Stretch";
+        case 28: flag=&c->coLoc; return "Location";
+        case 29: flag=&c->coRot; return "Rotation";
+        case 30: flag=&c->coEsc; return "Scale";
+        case 31: flag=&c->fixedPosition; return "Fixed Position";
+        case 32: flag=&c->followCurve; return "Follow Curve";
+        case 33: flag=&c->cyclic; return "Cyclic";
+        case 34: flag=&c->extrapolate; return "Extrapolate";
+        case 35: number=&c->vmin[0]; return "Minimum X";
+        case 36: number=&c->vmin[1]; return "Minimum Y";
+        case 37: number=&c->vmin[2]; return "Minimum Z";
+        case 38: number=&c->vmax[0]; return "Maximum X";
+        case 39: number=&c->vmax[1]; return "Maximum Y";
+        case 40: number=&c->vmax[2]; return "Maximum Z";
+        case 41: number=&c->fromMin[0]; return "From Min X";
+        case 42: number=&c->fromMin[1]; return "From Min Y";
+        case 43: number=&c->fromMin[2]; return "From Min Z";
+        case 44: number=&c->fromMax[0]; return "From Max X";
+        case 45: number=&c->fromMax[1]; return "From Max Y";
+        case 46: number=&c->fromMax[2]; return "From Max Z";
+        case 47: number=&c->toMin[0]; return "To Min X";
+        case 48: number=&c->toMin[1]; return "To Min Y";
+        case 49: number=&c->toMin[2]; return "To Min Z";
+        case 50: number=&c->toMax[0]; return "To Max X";
+        case 51: number=&c->toMax[1]; return "To Max Y";
+        case 52: number=&c->toMax[2]; return "To Max Z";
+        case 53: number=&c->pivotOffset[0]; return "Pivot Offset X";
+        case 54: number=&c->pivotOffset[1]; return "Pivot Offset Y";
+        case 55: number=&c->pivotOffset[2]; return "Pivot Offset Z";
+        case 56: flag=&c->useMin[0]; return "Use Min X";
+        case 57: flag=&c->useMin[1]; return "Use Min Y";
+        case 58: flag=&c->useMin[2]; return "Use Min Z";
+        case 59: flag=&c->useMax[0]; return "Use Max X";
+        case 60: flag=&c->useMax[1]; return "Use Max Y";
+        case 61: flag=&c->useMax[2]; return "Use Max Z";
+        default: return NULL;
+    }
+}
+float W3dConstraintValue(Object* o,int channel) {
+    float* number; bool* flag;
+    W3dConstraintField(W3dConstraintForChannel(o,channel),channel%128,number,flag);
+    return number ? *number : flag && *flag ? 1.f : 0.f;
+}
+void W3dApplyConstraintValue(Object* o,int channel,float value) {
+    float* number; bool* flag;
+    W3dConstraintField(W3dConstraintForChannel(o,channel),channel%128,number,flag);
+    if (number && *number!=value) *number=value;
+    else if (flag && *flag!=(value>=.5f)) *flag=value>=.5f;
+    else return;
+    if (o->getType()==ObjectType::armature) static_cast<Armature*>(o)->poseDirty=true;
+}
 const char* W3dConstraintTypeName(int type){
     switch (type) {
+        case W3dConstraintType::Spring: return "Spring";
         case W3dConstraintType::CopyLocation: return "Copy Location";
         case W3dConstraintType::CopyRotation: return "Copy Rotation";
         case W3dConstraintType::Billboard:    return "Billboard";
@@ -650,11 +754,13 @@ static void W3dConsResolveRec(Object* node, Object* root, int& broken){
                 }
             }
         }
+#ifndef W3D_NO_EDITOR
         for (size_t i = 0; i < a->bones.size(); ++i) {
             W3dBone& bone = a->bones[i];
             Object* shape = bone.displayShapeName.empty() ? NULL : W3dFindNameFrom(node, bone.displayShapeName, root);
             bone.displayShape = shape && (shape->getType() == ObjectType::mesh || shape->getType() == ObjectType::empty) ? shape : NULL;
         }
+#endif
         a->lastPoseFrame = -999999;   // los targets cambiaron: la pose se recalcula con ellos
     }
     for (size_t i = 0; i < node->Childrens.size(); i++)
@@ -1364,7 +1470,7 @@ bool W3dConsNeedsTarget(int type){
     switch (type) {
         case W3dConstraintType::Billboard:     case W3dConstraintType::LimitLocation:
         case W3dConstraintType::LimitRotation: case W3dConstraintType::LimitScale:
-        case W3dConstraintType::MaintainVolume: case W3dConstraintType::Pivot:
+        case W3dConstraintType::Spring: case W3dConstraintType::MaintainVolume: case W3dConstraintType::Pivot:
             return false;
         default: return true;
     }
@@ -1376,6 +1482,7 @@ bool W3dConsTypeEffective(const W3dConstraint* c, bool bone){
     // un hueso no tiene VISTA: su pose se cachea por frame y no por viewport
     if (bone && c->sourceType == W3dConstraintSource::View) return false;
     switch (c->type) {
+        case W3dConstraintType::Spring: return bone && c->spring.enabled && !c->spring.animated;
         case W3dConstraintType::LimitLocation: case W3dConstraintType::LimitRotation: case W3dConstraintType::LimitScale:
             for (int k = 0; k < 3; k++) if (c->useMin[k] || c->useMax[k]) return true;
             return false;
@@ -2758,9 +2865,11 @@ void SelectAllForced(bool IncludeCollections){
     if (state != editNavigation) return; // no durante un transform
     if (InteractionMode == EditMode && g_editMesh){
         g_editMesh->EditSelectAll(true); // edit: seleccionar todos los sub-elementos
+#ifndef W3D_NO_EDITOR
     } else if (InteractionMode == PoseMode && ActiveObj && ActiveObj->getType() == ObjectType::armature){
         Armature* a = (Armature*)ActiveObj; // Pose Mode: A selecciona TODOS los huesos (antes no hacia nada)
         for (size_t b = 0; b < a->bones.size(); b++) a->bones[b].select = a->bones[b].visible;
+#endif
     } else if (InteractionMode == ObjectMode && SceneCollection){
         DeselectAll(IncludeCollections);
         SceneCollection->SelectComplete(IncludeCollections);
@@ -2772,10 +2881,12 @@ void InvertSelection(bool IncludeCollections){
     if (state != editNavigation) return; // no durante un transform
     if (InteractionMode == EditMode && g_editMesh){
         g_editMesh->EditInvert(); // edit: invertir la seleccion de sub-elementos
+#ifndef W3D_NO_EDITOR
     } else if (InteractionMode == PoseMode && ActiveObj && ActiveObj->getType() == ObjectType::armature){
         Armature* a = (Armature*)ActiveObj; // Pose Mode: Invert togglea el select de cada hueso
         for (size_t b = 0; b < a->bones.size(); b++) a->bones[b].select = a->bones[b].visible && !a->bones[b].select;
         if (a->activeBone >= 0 && a->activeBone < (int)a->bones.size() && !a->bones[a->activeBone].select) a->activeBone = -1; // el activo quedo deseleccionado
+#endif
     } else if (InteractionMode == ObjectMode && SceneCollection){
         ObjSelects.clear();
         SceneCollection->InvertCompleteSelection(IncludeCollections);

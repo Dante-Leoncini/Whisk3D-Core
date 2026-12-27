@@ -78,13 +78,25 @@ struct W3dBone {
     // tiene rotacion de reposo: su marco es el giro MINIMO del +Y al hueso, y esto lo gira. Solo lo
     // usan los constraints (que eje es "X"/"Z" del hueso para Track To, Limit Rotation local...): un
     // rig convertido de Blender lo trae para que sus ejes coincidan. 0 = el de siempre.
+#ifndef W3D_NO_EDITOR
     bool visible; // Editor overlay only. Hidden bones still pose, constrain and deform.
     bool showParentLine;
     Object* displayShape;
     std::string displayShapeName;
+    bool useShapeColor;
+    float shapeColor[4];
     float displayScale;
+#endif
+    int sceneRotationBinding; // Stable target of Euler keys on an animated scene.
     float   roll;
-    W3dBone() : parent(-1), restS(1,1,1), poseS(1,1,1), rotOrder(0), hasRest(false), hasSkin(false), select(false), selHead(false), activeTip(0), selTail(false), connected(true), visible(true), showParentLine(true), displayShape(NULL), displayScale(1.0f), roll(0.0f) {
+    W3dBone() : parent(-1), restS(1,1,1), poseS(1,1,1), rotOrder(0), hasRest(false), hasSkin(false), select(false), selHead(false), activeTip(0), selTail(false), connected(true),
+#ifndef W3D_NO_EDITOR
+        visible(true), showParentLine(true), displayShape(NULL), useShapeColor(false), displayScale(1.0f),
+#endif
+        sceneRotationBinding(0), roll(0.0f) {
+#ifndef W3D_NO_EDITOR
+        shapeColor[0]=0.28f; shapeColor[1]=0.55f; shapeColor[2]=shapeColor[3]=1.f;
+#endif
         bind.Identity(); clusterTransform.Identity(); skinA.Identity(); skinInvBind.Identity(); skinMatrix.Identity();
         poseWorld.Identity();
     }
@@ -162,13 +174,21 @@ class Armature : public Object {
         // un hueso propio): si cambia -arrastraron el target del IK- la pose se recalcula aunque el frame
         // sea el mismo. Sin constraints no se calcula nada.
         unsigned consSignature;
+        int lastSceneRotationBinding;
+        float lastSceneRotationFrame;
 
+#ifndef W3D_NO_EDITOR
         enum Display { Wire, Octahedral, BBone };
         Display display;
+#endif
         Armature(Object* parent = NULL, Vector3 pos = Vector3(0, 0, 0))
             : Object(parent, "Armature", pos), activeAnim(-1), animsRec(NULL), animsVar(NULL), skinUsesBind(false), skinRebuildFK(false), skinGltf(false), skinAuthored(false), poseDirty(false), activeBone(-1), lastPoseFrameF(-999999.0f), lastPoseFrame(-999999), lastPoseAnim(-999), figureScale(1.0f), poseSerial(1),
               activeLayer(-1), mixSignature(0), remainingTrans(0.0f), transTotal(0.0f), gameFrame(0.0f), gameVel(1.0f), gameLoop(true), gameEnded(false),
-              retarget(0), retargetClip(NULL), retargetScale(1.0f), consEvaluating(false), consSignature(0), display(Octahedral) {}
+              retarget(0), retargetClip(NULL), retargetScale(1.0f), consEvaluating(false), consSignature(0), lastSceneRotationBinding(0), lastSceneRotationFrame(-1e30f)
+#ifndef W3D_NO_EDITOR
+              , display(Octahedral)
+#endif
+        {}
         ~Armature() W3D_OVERRIDE; // libera los clips PROPIOS (los de un animset compartido solo se sueltan)
 
         ObjectType getType() W3D_OVERRIDE { return ObjectType::armature; }
@@ -207,6 +227,7 @@ bool W3dBoneConstraintTarget(Armature* a, W3dConstraint* c, Matrix4& out);
 // Hornea una restricción (o su cadena IK) en el rango del clip activo y la retira.
 // Devuelve la cantidad de huesos afectados, 0 si no hay efecto, -1 si falta un clip o el rig no se
 // puede hornear y -2 si las restricciones/curvas restantes impiden reproducir la pose con las claves.
+int W3dBakeSpringAnimations(Armature* a,int bone,int index,void (*beforeScene)(),void (*afterScene)());
 int W3dBakeBoneConstraint(Armature* a, int bone, int constraint);
 // RENOMBRAR UN HUESO: los vinculos por nombre a ese hueso (el subtarget/pole de cualquier constraint
 // -de objeto o de hueso- cuyo target es 'a') pasan al nombre nuevo. Recorre 'raiz' entera.

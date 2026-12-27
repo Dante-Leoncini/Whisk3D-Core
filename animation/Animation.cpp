@@ -65,7 +65,7 @@ const char* ActiveSceneName() {
 }
 
 // las curvas de objeto CAMBIARON por fuera del cabezal (ver Animation.h)
-unsigned int g_animCurvesGen = 0;
+unsigned int g_animCurvesGen = 0, g_animationCacheGeneration = 1;
 
 static void ClearLeavingScriptPreviews() {
     for (size_t i = 0; i < AnimationObjects.size(); ++i) {
@@ -88,7 +88,7 @@ void SetActiveScene(int idx) {
     // ...y la que se elige: si su clip cambio mientras tanto (se edito desde otra raiz), se re-ata
     if (W3dClipViewLive(idx) && SceneAnimations[idx]->versionView != SceneAnimations[idx]->clipHier->version)
         W3dClipViewRead(idx);
-    W3dAnimCurvesInvalidate();   // otras curvas: el editor vuelve a posar aunque el frame sea el mismo
+    ++g_animCurvesGen;   // otras curvas: el editor vuelve a posar aunque el frame sea el mismo
 }
 
 int NewScene() {
@@ -630,7 +630,30 @@ static size_t SegmentOf(const W3dKeys& K, float frame) {
 // elegir el tramo, la cuenta es el mismo codigo, asi que las dos dan los mismos bits (prueba_claves_compactas.w3s).
 // REPETIR: fuera del rango de los keyframes el frame se lleva ADENTRO (una vuelta = del primero al ultimo) y, con
 // offset, se le suma lo que avanza la curva por vuelta. Adentro del rango no cambia nada.
-float AnimProperty::EvalF(float frame, float def) const {
+namespace { int cacheDepth=0, cacheFrame=0; }
+W3dAnimationCache* W3dCurrentAnimationCache() {
+    if (ActiveAnimKind!=0 || ActiveSceneAnim<0 || ActiveSceneAnim>=(int)SceneAnimations.size()) return NULL;
+    SceneAnimation* scene=SceneAnimations[ActiveSceneAnim];
+    if (!scene || scene->isClip) return NULL;
+    W3dAnimationCache& c=scene->cache;
+    const unsigned live=W3dLiveChanges();
+    if (c.generation!=g_animationCacheGeneration || c.live!=live) {
+        c.Clear(); c.generation=g_animationCacheGeneration; c.live=live;
+    }
+    return &c;
+}
+W3dSceneSampleScope::W3dSceneSampleScope(int frame) : previous(cacheFrame) { ++cacheDepth; cacheFrame=frame; }
+W3dSceneSampleScope::~W3dSceneSampleScope() { --cacheDepth; cacheFrame=previous; }
+float AnimProperty::EvalF(float frame,float def) const {
+    if (!cacheDepth || frame!=(float)cacheFrame || keyframes.empty()) return EvalUncached(frame,def);
+    W3dAnimationCache* c=W3dCurrentAnimationCache();
+    if (!c || !c->Contains(cacheFrame)) return EvalUncached(frame,def);
+    std::map<const AnimProperty*,float>& values=c->frames[cacheFrame].curves;
+    std::map<const AnimProperty*,float>::iterator found=values.find(this);
+    if (found!=values.end()) return found->second;
+    return values[this]=EvalUncached(frame,def);
+}
+float AnimProperty::EvalUncached(float frame, float def) const {
     if (!mods.empty()) {
         // Remap the input of the entire original curve, including noise and smoothing.
         for (size_t i = mods.size(); i-- > 0;) {
@@ -1523,6 +1546,7 @@ static void ApplyCurvesGameChannels(Object* o, std::vector<AnimProperty>& props,
     for (size_t p = 0; p < props.size(); p++) {
         if (props[p].keyframes.empty()) continue;
         int P = props[p].Property;
+        if (P==AnimConstraint) W3dApplyConstraintValue(o,props[p].component,props[p].EvalF(fr,0));
         if (P == AnimScript) {
             const int id = props[p].component;
             const float sample = props[p].EvalF(fr, 0);

@@ -1974,6 +1974,13 @@ static int ClipArg(lua_State* L, Armature* a, int i) {
 }
 // animClip(arm, "nombre"|indice [, loop=true [, reiniciar=false]]) -> true si el clip existe.
 // Elegir el MISMO clip que ya suena no lo reinicia (salvo reiniciar=true): se puede llamar todos los frames.
+static int LSetSpringAnimated(lua_State* L) {
+    Armature* arm=ArmArg(L,1);
+    const char* bone=luaL_checkstring(L,2);
+    luaL_checktype(L,3,LUA_TBOOLEAN);
+    lua_pushboolean(L,W3dSetSpringAnimated(arm,bone,lua_toboolean(L,3)!=0));
+    return 1;
+}
 static int LAnimClip(lua_State* L) {
     Armature* a = ArmArg(L, 1);
     int c = a ? ClipArg(L, a, 2) : -1;
@@ -2553,6 +2560,7 @@ static void RegisterAPI(lua_State* L) {
     // visibilidad (show() de BindsJuego es el alias historico de setVisible)
     lua_pushcfunction(L, LVisible);     lua_setglobal(L, "isVisible");
     lua_pushcfunction(L, LSetVisible);  lua_setglobal(L, "setVisible");
+    lua_pushcfunction(L,LSetSpringAnimated); lua_setglobal(L,"setSpringAnimated");
     lua_pushcfunction(L, LAnimClip);      lua_setglobal(L, "animClip");
     lua_pushcfunction(L, LCurrentAnim);    lua_setglobal(L, "getAnim");
     lua_pushcfunction(L, LAnimFrame);     lua_setglobal(L, "animFrame");

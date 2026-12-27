@@ -834,7 +834,7 @@ static void BCPrepTargets(int i){
     std::vector<W3dConstraint*>& L = gBC.a->bones[i].constraints.list;
     for (size_t k = 0; k < L.size(); k++) {
         W3dConstraint* c = L[k];
-        if (!W3dConsTypeEffective(c, true) || c->type == W3dConstraintType::IK) continue;
+        if (!W3dConsTypeEffective(c, true) || c->type == W3dConstraintType::IK || c->type == W3dConstraintType::Spring) continue;
         const int h = BCInternalBone(c, false);
         if (h >= 0 && h != i) BCEval(h);
     }
@@ -868,14 +868,14 @@ static void BCApply(int i){
     std::vector<W3dConstraint*>& L = b.constraints.list;
     bool any = false;
     for (size_t k = 0; k < L.size() && !any; k++)
-        if (W3dConsTypeEffective(L[k], true) && L[k]->type != W3dConstraintType::IK) any = true;
+        if (W3dConsTypeEffective(L[k], true) && L[k]->type != W3dConstraintType::IK && L[k]->type != W3dConstraintType::Spring) any = true;
     if (!any) return;
     W3dConsCtx x;
     x.toWorld = gBC.Wa; x.fromWorld = gBC.WaInv; x.isBone = true; x.eulerOrder = b.rotOrder;
     x.owner.M = BCPose(i); x.owner.rest = BCRest(i); x.owner.length = gBC.len[i]; x.owner.valid = true;
     for (size_t k = 0; k < L.size(); k++) {
         W3dConstraint* c = L[k];
-        if (!W3dConsTypeEffective(c, true) || c->type == W3dConstraintType::IK) continue;
+        if (!W3dConsTypeEffective(c, true) || c->type == W3dConstraintType::IK || c->type == W3dConstraintType::Spring) continue;
         x.targetObj = NULL; x.targetObjM.Identity();
         BCTarget(c, false, x.target, &x);
         if (W3dConsNeedsTarget(c->type) && !x.target.valid) continue;
@@ -1150,7 +1150,7 @@ static unsigned BoneConsPrefetch(Armature* a, Matrix4& Wa){
         for (size_t k = 0; k < L.size(); k++) {
             W3dConstraint* c = L[k]; if (!c) continue;
             c->cacheTOk = false; c->cachePOk = false;
-            if (!W3dConsTypeEffective(c, true)) continue;
+            if (c->type==W3dConstraintType::Spring || !W3dConsTypeEffective(c, true)) continue;
             for (int w = 0; w < 2; w++) {
                 if (w == 1 && c->type != W3dConstraintType::IK) break;   // solo el IK tiene pole
                 Object* src = w ? c->poleObj : c->sourceObj;
@@ -1286,12 +1286,16 @@ static Vector3 W3dPoseOnRest(const Vector3& pose, const Vector3& oldRest, const 
     return Vector3(newRest.x + (pose.x - oldRest.x), newRest.y + (pose.y - oldRest.y), newRest.z + (pose.z - oldRest.z));
 }
 
+namespace { void ReplaySpringHistory(Armature* a,int frame); }
 void EvaluatePoseSkeleton(Armature* a, int frame){
     if (!a) return;
     // REENTRADA: juntando los targets de SUS constraints se llego de vuelta aca (un target que cuelga de
     // un hueso de este mismo armature). Se usa la pose que ya hay: un frame de atraso en un ciclo, en vez
     // de una recursion infinita.
     if (a->consEvaluating) return;
+    if (!a->bones.empty() && a->bones[0].hasRest && !W3dArmEditRest(a)) ReplaySpringHistory(a,frame);
+    const int timelineFrame=frame;
+    W3dSceneSampleScope cacheScope(frame);
     // GATING de playback: este armature reproduce su clip SOLO si es la animacion ACTIVA (ActiveAnimKind 1 + este
     // armature). Con una ESCENA activa (kind 0) o con OTRO armature activo, se muestra en REST -> "solo se mueve lo
     // seleccionado", no todos a la vez. (Posar a mano igual anda: poseDirty corta antes de leer la curva.)
@@ -1386,6 +1390,17 @@ void EvaluatePoseSkeleton(Armature* a, int frame){
             a->lastPoseFrame = frame; a->lastPoseAnim = animPlay; a->lastPoseFrameF = frameF;
         }
     }
+    if (!editRest && frameChanged && animPlay>=0 && animPlay<(int)a->animations.size()) {
+        const SkeletalAnimation* clip=a->animations[animPlay];
+        for (size_t t=0;t<clip->tracks.size();++t) {
+            const BoneTrack& track=clip->tracks[t];
+            for (size_t p=0;p<track.Properties.size();++p) {
+                const AnimProperty& curve=track.Properties[p];
+                if (curve.Property==AnimConstraint && !curve.keyframes.empty())
+                    W3dApplyConstraintValue(a,curve.component,curve.EvalF(frameF,0));
+            }
+        }
+    }
     // CONSTRAINTS DE HUESO: lo que leen de AFUERA se junta ACA, antes del FK (ver BoneConsPrefetch). Si
     // cambio (arrastraron el target del IK, se movio el armature) la pose se recalcula aunque el frame sea
     // el mismo, sin refrescar poseT/R/S desde la curva (igual que posando a mano).
@@ -1399,11 +1414,22 @@ void EvaluatePoseSkeleton(Armature* a, int frame){
         if (sig != a->consSignature) { a->consSignature = sig; consChanged = true; }
     }
     // SPRING BONES: pasos pendientes del reloj (o el objeto se movio) fuerzan recalcular aunque el frame no cambie.
-    // Solo rigs glTF/autorados (FK estandar Y-up). Sin springs prendidos no cuesta nada (un find en un mapa vacio).
-    const bool hasSpr = !editRest && a->skinGltf && W3dSpringActive(a);
+    const bool hasSpr = !editRest && W3dSpringActive(a);
     Matrix4 sprWa; sprWa.Identity();
     bool sprDue = false;
-    if (hasSpr) { a->GetWorldMatrix(sprWa); sprDue = W3dSpringDue(a, sprWa); }
+    if (hasSpr) {
+        a->GetWorldMatrix(sprWa);
+        const int fps=ActiveAnimKind==1 && animPlay>=0 ? a->animations[animPlay]->FrameRate : AnimFPS;
+        sprDue=W3dSpringDue(a,sprWa,timelineFrame,animPlay,fps);
+    }
+    const std::vector<AnimProperty>* sceneRotations=NULL;
+    const float sceneTime=timelineFrame+g_poseFraction;
+    if (ActiveAnimKind==0 && !editRest && a->lastSceneRotationBinding) {
+        for (size_t i=0;i<AnimationObjects.size();++i)
+            if (AnimationObjects[i].obj==a) { sceneRotations=&AnimationObjects[i].Properties; break; }
+        if (sceneRotations && a->lastSceneRotationFrame!=sceneTime) frameChanged=true;
+    }
+    a->lastSceneRotationFrame=sceneRotations ? sceneTime : -1e30f;
     if (!frameChanged && !a->poseDirty && !consChanged && !sprDue) return;
     if (hasSpr && (frameChanged || a->poseDirty || consChanged)) W3dSpringTouch(a);   // la pose base cambio: el pelo despierta
     a->lastPoseFrame = frame; a->lastPoseAnim = animPlay; a->lastPoseFrameF = frameF;
@@ -1462,6 +1488,15 @@ void EvaluatePoseSkeleton(Armature* a, int frame){
         }
         b.poseT = T; b.poseR = R; b.poseS = S;
     }
+    if (sceneRotations) for (size_t k=0;k<sceneRotations->size();++k) {
+        const AnimProperty& curve=(*sceneRotations)[k];
+        if (curve.Property!=AnimSceneBoneRotation || curve.keyframes.empty() || curve.component<4) continue;
+        const int axis=curve.component%4;
+        if (axis>=3) continue;
+        for (size_t i=0;i<N;++i) if (a->bones[i].sceneRotationBinding==curve.component/4) {
+            a->bones[i].poseR[axis]=curve.EvalF(sceneTime,a->bones[i].poseR[axis]); break;
+        }
+    }
     const W3dRestCache& rest = RestOf(a);   // (el reposo, cacheado: ver W3dRestCache)
     for (size_t i = 0; i < N; i++){
         W3dBone& b = a->bones[i];
@@ -1511,7 +1546,16 @@ void EvaluatePoseSkeleton(Armature* a, int frame){
     // los CONSTRAINTS de hueso (IK, Copy*, Track To...): sobre el mundo del FK, antes del skin y del dibujo
     if (hasCons) BoneConsPass(a, local, world, consWa);
     // los SPRING BONES van DESPUES del FK y los constraints: modifican world[] (y con el sus hijos, el skin y el dibujo)
-    if (hasSpr) W3dSpringEval(a, sprWa, world);
+    if (hasSpr) {
+        if (a->skinGltf) W3dSpringEval(a,sprWa,world);
+        else {
+            // FBX FK is in node space. Gravity, colliders and the armature transform use Y-up.
+            const Matrix4 toScene=MatrixNodeToYup(), toNode=toScene.Inverse();
+            for (size_t i=0;i<N;++i) world[i]=toScene*world[i];
+            W3dSpringEval(a,sprWa,world);
+            for (size_t i=0;i<N;++i) world[i]=toNode*world[i];
+        }
+    }
     for (size_t i = 0; i < N; i++){
         headNode[i] = world[i] * Vector3(0,0,0);      // display = FK normal (el hueso rota/se mueve bien)
         // Child Of: el mundo del hueso en el MISMO espacio que el display (glTF ya es Y-up; FBX es nodo Z-up)
@@ -2573,4 +2617,264 @@ int W3dBakeBoneConstraint(Armature* a, int bone, int constraint) {
     a->lastPoseFrameF = savedPoseFrameF;
     a->poseDirty = true;
     return -2;
+}
+
+namespace {
+struct SpringBakeTake {
+    int index, first, last;
+    bool scene;
+    std::vector<Vector3> rotations;
+    std::vector<Matrix4> expected;
+    SpringBakeTake(int i,int begin,int end,bool isScene) :
+        index(i),first(begin),last(end),scene(isScene) {}
+};
+
+struct SpringBakeObject {
+    Object* object;
+    Vector3 pos,scale,euler;
+    Quaternion rotation;
+    explicit SpringBakeObject(Object* o) :
+        object(o),pos(o->pos),scale(o->scale),euler(o->rotEuler),rotation(o->Rot()) {}
+    void Restore() const {
+        object->pos=pos; object->scale=scale; object->SetRotSnapshot(rotation,euler);
+    }
+};
+struct SpringBakeField {
+    float* scalar;
+    bool* flag;
+    float value;
+    SpringBakeField(float* f,bool* b) : scalar(f),flag(b),value(f ? *f : *b) {}
+    void Restore() const { if (scalar) *scalar=value; else *flag=value!=0; }
+};
+static void SaveSpringBakeFields(Object* obj,const std::vector<AnimProperty>& curves,
+                                 std::vector<SpringBakeField>& fields) {
+    for (size_t i=0;i<curves.size();++i) if (curves[i].Property==AnimConstraint) {
+        W3dConstraint* c=W3dConstraintForChannel(obj,curves[i].component);
+        float* scalar=NULL; bool* flag=NULL;
+        if (c && W3dConstraintField(c,curves[i].component%128,scalar,flag) && (scalar || flag))
+            fields.push_back(SpringBakeField(scalar,flag));
+    }
+}
+static void SampleBakeSceneInputs(int frame) {
+    for (size_t i=0;i<AnimationObjects.size();++i) {
+        const AnimationObject& ao=AnimationObjects[i];
+        if (!ao.obj) continue;
+        Object* o=ao.obj;
+        for (size_t j=0;j<ao.Properties.size();++j) {
+            const AnimProperty& curve=ao.Properties[j];
+            if (curve.keyframes.empty()) continue;
+            if (curve.Property==AnimConstraint) {
+                W3dApplyConstraintValue(o,curve.component,curve.EvalF(frame,0)); continue;
+            }
+            const int axis=curve.component;
+            if (axis<0 || axis>2) continue;
+            if (curve.Property==AnimPosition) o->pos[axis]=curve.EvalF(frame,o->pos[axis]);
+            if (curve.Property==AnimScale) o->scale[axis]=curve.EvalF(frame,o->scale[axis]);
+            if (curve.Property==AnimRotation) {
+                o->UpdateDisplayRot(); Vector3 rot=o->rotEuler;
+                rot[axis]=curve.EvalF(frame,rot[axis]); o->SetRotEuler(rot);
+            }
+        }
+    }
+}
+// Advance missing integer frames before a render or a backwards seek. Restore editor
+// transforms afterwards. Sampling reads the authoring curves without dispatching scripts.
+void ReplaySpringHistory(Armature* a,int frame) {
+    static bool replaying=false;
+    if (replaying) return;
+    const int first=W3dSpringReplayStart(a,frame);
+    if (first>=frame) return;
+    replaying=true;
+    const int liveFrame=CurrentFrame;
+    const float fractional=g_poseFraction;
+    std::vector<SpringBakeObject> objects;
+    std::vector<SpringBakeField> fields;
+    if (ActiveAnimKind==0) for (size_t j=0;j<AnimationObjects.size();++j) {
+        const AnimationObject& ao=AnimationObjects[j];
+        if (!ao.obj) continue;
+        objects.push_back(SpringBakeObject(ao.obj)); SaveSpringBakeFields(ao.obj,ao.Properties,fields);
+    }
+    g_poseFraction=0;
+    for (int f=first;f<frame;++f) {
+        CurrentFrame=f;
+        if (ActiveAnimKind==0) SampleBakeSceneInputs(f);
+        EvaluatePoseSkeleton(a,f);
+    }
+    for (size_t j=0;j<objects.size();++j) objects[j].Restore();
+    for (size_t j=0;j<fields.size();++j) fields[j].Restore();
+    g_poseFraction=fractional; CurrentFrame=liveFrame;
+    replaying=false;
+}
+static void EraseSpringChannels(std::vector<AnimProperty>& curves,int binding) {
+    if (!binding) return;
+    for (size_t k=curves.size();k-- > 0;)
+        if (curves[k].Property==AnimConstraint && curves[k].component/128==binding) curves.erase(curves.begin()+k);
+}
+static void WriteSpringRotations(std::vector<AnimProperty>& curves,const SpringBakeTake& take,int binding) {
+    for (int axis=0;axis<3;++axis) {
+        AnimProperty& curve=ListProperty(curves,binding ? AnimSceneBoneRotation : AnimRotation,
+                                         binding ? binding*4+axis : axis);
+        curve.keyframes.clear(); curve.mods.clear();
+        curve.cyclePrev=curve.cycleAfter=KfCycleNo;
+        for (size_t f=0;f<take.rotations.size();++f) {
+            keyFrame key; key.frame=take.first+(int)f; key.value=take.rotations[f][axis];
+            key.Interpolation=KfLinear; key.handleType=HPlane; curve.keyframes.push_back(key);
+        }
+    }
+}
+}
+
+int W3dBakeSpringAnimations(Armature* a,int bone,int index,void (*beforeScene)(),void (*afterScene)()) {
+    if (!a || !g_skelAnimPreview || a->bones.empty() || !a->bones[0].hasRest ||
+        bone<0 || bone>=(int)a->bones.size() || W3dArmEditRest(a)) return -1;
+    W3dBoneConstraints& stack=a->bones[bone].constraints;
+    if (index<0 || index>=stack.size() || stack.list[index]->type!=W3dConstraintType::Spring) return 0;
+    W3dConstraint* spring=stack.list[index];
+    std::vector<SpringBakeTake> takes;
+    std::vector<SpringBakeObject> objects;
+    std::vector<SpringBakeField> fields;
+    std::map<Object*,bool> seen;
+    for (size_t i=0;i<a->animations.size();++i) if (a->animations[i]) {
+        const SkeletalAnimation& clip=*a->animations[i];
+        if (clip.endFrame>=clip.startFrame) takes.push_back(SpringBakeTake(i,clip.startFrame,clip.endFrame,false));
+        for (size_t j=0;j<clip.tracks.size();++j) SaveSpringBakeFields(a,clip.tracks[j].Properties,fields);
+    }
+    for (size_t i=0;i<SceneAnimations.size();++i) {
+        SceneAnimation* s=SceneAnimations[i];
+        if (!s || s->isClip || s->endFrame<s->startFrame) continue;
+        takes.push_back(SpringBakeTake(i,s->startFrame,s->endFrame,true));
+        const std::vector<AnimationObject>& aos=((int)i==ActiveSceneAnim) ? AnimationObjects : s->objects;
+        for (size_t j=0;j<aos.size();++j) if (aos[j].obj) {
+            if (!seen[aos[j].obj]) { objects.push_back(SpringBakeObject(aos[j].obj)); seen[aos[j].obj]=true; }
+            SaveSpringBakeFields(aos[j].obj,aos[j].Properties,fields);
+        }
+    }
+    if (takes.empty()) return 0;
+    const int oldKind=ActiveAnimKind, oldScene=ActiveSceneAnim, oldClip=a->activeAnim, oldFrame=CurrentFrame, oldFPS=AnimFPS;
+    Armature* oldArm=ActiveAnimArm; const float oldFraction=g_poseFraction; const bool oldMix=g_animMix;
+    std::vector<BakeBonePose> live;
+    for (size_t i=0;i<a->bones.size();++i) live.push_back(BonePoseOf(a->bones[i]));
+    bool valid=true;
+    g_poseFraction=0; g_animMix=false; ActiveAnimArm=a;
+    for (size_t k=0;k<takes.size() && valid;++k) {
+        SpringBakeTake& take=takes[k];
+        for (size_t j=0;j<objects.size();++j) objects[j].Restore();
+        for (size_t j=0;j<fields.size();++j) fields[j].Restore();
+        ActiveAnimKind=take.scene ? 0 : 1;
+        if (take.scene) { SetActiveScene(take.index); AnimFPS=SceneAnimations[take.index]->fps; }
+        else { a->activeAnim=take.index; AnimFPS=a->animations[take.index]->FrameRate; }
+        W3dSpringReset(a); a->lastPoseFrame=-999999;
+        SceneAnimation* scene=take.scene ? SceneAnimations[take.index] : NULL;
+        const bool cacheEnabled=scene && scene->cache.enabled;
+        if (scene) scene->cache.enabled=false;
+        Vector3 previous=a->bones[bone].restR;
+        for (int f=take.first;;++f) {
+            CurrentFrame=f;
+            if (take.scene) SampleBakeSceneInputs(f);
+            EvaluatePoseSkeleton(a,f);
+            // A later constraint acting on this bone could apply its rotation a second time.
+            // Validate the keyed local transform against the same rig with the spring disabled.
+            const W3dBone& b=a->bones[bone];
+            Matrix4 parent; if (a->skinGltf) parent.Identity(); else parent=MatrixNodeToYup();
+            if (b.parent>=0 && b.parent<(int)a->bones.size()) parent=a->bones[b.parent].poseWorld;
+            Matrix4 inv;
+            if (!Matrix4::InvertAffine(parent,inv)) { valid=false; break; }
+            const Matrix4 expected=b.poseWorld;
+            const BakeBonePose baked=BakeDecompose(inv*expected,b,previous);
+            const Matrix4 keyed=parent*MatTrans(b.poseT)*MatRotEuler(b.preRot,0)*MatRotEuler(baked.r,b.rotOrder)*MatScale(b.poseS);
+            for (int n=0;n<16;++n)
+                if (!(fabsf(keyed.m[n]-expected.m[n])<=.0005f*(1.f+fabsf(expected.m[n])))) valid=false;
+            if (!valid) break;
+            take.rotations.push_back(baked.r); take.expected.push_back(expected); previous=baked.r;
+            if (f==take.last) break;
+        }
+        if (scene) scene->cache.enabled=cacheEnabled;
+    }
+    // Try the recorded keys with every remaining constraint enabled. Work on a temporary
+    // clip or on just this object's scene channels, and restore both before creating undo.
+    if (valid) {
+        const int originalBinding=a->bones[bone].sceneRotationBinding;
+        const int originalMaximum=a->lastSceneRotationBinding;
+        int binding=originalBinding;
+        if (!binding && originalMaximum<0x1fffffff) binding=++a->lastSceneRotationBinding;
+        if (!binding) valid=false;
+        a->bones[bone].sceneRotationBinding=binding;
+        stack.list.erase(stack.list.begin()+index);
+        for (size_t k=0;k<takes.size() && valid;++k) {
+            SpringBakeTake& take=takes[k];
+            for (size_t j=0;j<objects.size();++j) objects[j].Restore();
+            for (size_t j=0;j<fields.size();++j) fields[j].Restore();
+            ActiveAnimKind=take.scene ? 0 : 1;
+            size_t owner=0; bool newOwner=false,oldCache=false;
+            std::vector<AnimProperty> originalCurves;
+            SkeletalAnimation* originalClip=NULL;
+            SkeletalAnimation testClip;
+            if (take.scene) {
+                SetActiveScene(take.index);
+                SceneAnimation& scene=*SceneAnimations[take.index]; AnimFPS=scene.fps;
+                oldCache=scene.cache.enabled; scene.cache.enabled=false;
+                while (owner<AnimationObjects.size() && AnimationObjects[owner].obj!=a) ++owner;
+                newOwner=owner==AnimationObjects.size();
+                if (newOwner) { AnimationObject ao; ao.obj=a; ao.FirstKeyFrame=ao.LastKeyFrame=0; AnimationObjects.push_back(ao); }
+                originalCurves=AnimationObjects[owner].Properties;
+                WriteSpringRotations(AnimationObjects[owner].Properties,take,binding);
+            } else {
+                a->activeAnim=take.index; originalClip=a->animations[take.index]; testClip=*originalClip;
+                WriteSpringRotations(testClip.TrackOf(bone).Properties,take,0);
+                a->animations[take.index]=&testClip; AnimFPS=testClip.FrameRate;
+            }
+            a->lastPoseFrame=-999999; W3dSpringReset(a);
+            for (size_t j=0;j<take.expected.size() && valid;++j) {
+                CurrentFrame=take.first+(int)j;
+                if (take.scene) SampleBakeSceneInputs(CurrentFrame);
+                EvaluatePoseSkeleton(a,CurrentFrame);
+                for (int n=0;n<16;++n) {
+                    const float target=take.expected[j].m[n];
+                    if (!(fabsf(a->bones[bone].poseWorld.m[n]-target)<=.0005f*(1.f+fabsf(target)))) valid=false;
+                }
+            }
+            if (take.scene) {
+                if (newOwner) AnimationObjects.pop_back(); else AnimationObjects[owner].Properties.swap(originalCurves);
+                SceneAnimations[take.index]->cache.enabled=oldCache;
+            } else a->animations[take.index]=originalClip;
+        }
+        stack.list.insert(stack.list.begin()+index,spring);
+        a->bones[bone].sceneRotationBinding=originalBinding;
+        a->lastSceneRotationBinding=originalMaximum;
+    }
+    for (size_t i=0;i<objects.size();++i) objects[i].Restore();
+    for (size_t i=0;i<fields.size();++i) fields[i].Restore();
+    if (valid) {
+        // Only commit after all the clips and scene strips have sampled successfully.
+        W3dOwnArmatureAnims(a);
+        for (size_t k=0;k<takes.size();++k) {
+            const SpringBakeTake& take=takes[k];
+            if (!take.scene) {
+                SkeletalAnimation& clip=*a->animations[take.index];
+                WriteSpringRotations(clip.TrackOf(bone).Properties,take,0);
+                for (size_t t=0;t<clip.tracks.size();++t) EraseSpringChannels(clip.tracks[t].Properties,spring->animationId);
+                continue;
+            }
+            ActiveAnimKind=0; SetActiveScene(take.index);
+            if (beforeScene) beforeScene();
+            if (!a->bones[bone].sceneRotationBinding)
+                a->bones[bone].sceneRotationBinding=++a->lastSceneRotationBinding;
+            size_t j=0; while (j<AnimationObjects.size() && AnimationObjects[j].obj!=a) ++j;
+            if (j==AnimationObjects.size()) { AnimationObject ao; ao.obj=a; ao.FirstKeyFrame=ao.LastKeyFrame=0; AnimationObjects.push_back(ao); }
+            WriteSpringRotations(AnimationObjects[j].Properties,take,a->bones[bone].sceneRotationBinding);
+            EraseSpringChannels(AnimationObjects[j].Properties,spring->animationId);
+            AnimationObjects[j].UpdateFirstLastFrame();
+            if (afterScene) afterScene();
+        }
+        stack.list.erase(stack.list.begin()+index);
+        if (stack.active>=index) --stack.active;
+        delete spring;
+    }
+    if (oldScene>=0) SetActiveScene(oldScene);
+    ActiveAnimKind=oldKind; ActiveAnimArm=oldArm; a->activeAnim=oldClip; CurrentFrame=oldFrame;
+    AnimFPS=oldFPS; g_poseFraction=oldFraction; g_animMix=oldMix;
+    for (size_t i=0;i<live.size();++i) { a->bones[i].poseR=live[i].r; a->bones[i].poseT=live[i].t; a->bones[i].poseS=live[i].s; }
+    W3dSpringReset(a); a->lastPoseFrame=-999999; a->poseDirty=true;
+    W3dAnimCurvesInvalidate(); EvaluatePoseSkeleton(a,CurrentFrame);
+    return valid ? (int)takes.size() : -2;
 }

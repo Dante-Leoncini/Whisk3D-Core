@@ -8,6 +8,8 @@
 #endif
 #endif
 
+#include <map>
+#include "animation/W3dSpringSolver.h"
 #include <vector>
 // reloj de milisegundos de la plataforma (lo provee el EDITOR; el core no
 // depende de ninguna libreria de ventana). Ver w3dGetTicks en main.cpp.
@@ -71,7 +73,8 @@ enum { AnimPosition, AnimRotation, AnimScale, AnimVisible, AnimRender, AnimVerte
        // 32..34 RESERVADOS: eran la transformacion UV del material (uvOffset/uvScale/uvRotation), que se saco. Un .w3d viejo
        // que los traiga los tiene que seguir descartando (W3dIsMatChannel): no se reusan
        AnimMatRetired32, AnimMatRetired33, AnimMatRetired34,
-       AnimMatIOR, AnimMatAlphaTest, AnimMatLineWidth, AnimMatFlag, AnimParticle, AnimMatTextureOffset, AnimElement2D, AnimScript };
+       AnimMatIOR, AnimMatAlphaTest, AnimMatLineWidth, AnimMatFlag, AnimParticle, AnimMatTextureOffset, AnimElement2D, AnimScript, AnimConstraint, AnimSceneBoneRotation };
+enum { W3dConstraintFieldCount=128 };
 enum { ElementRotation, ElementOpacity, ElementBlend, ElementWidth, ElementHeight };
 extern void (*g_animElement2DHook)(Object*, int component, float value);
 //   AnimMat*: los canales de un MATERIAL (sus curvas van en las pistas de material de una animacion de escena,
@@ -396,6 +399,7 @@ public:
     // EvalF sin el modificador Repetir (fuera del rango de los keyframes: el valor de la punta)
     float EvalRange(float frame, float def) const;
     // la curva con el Repetir pero SIN la pila de modificadores
+    float EvalUncached(float frame,float def) const;
     float EvalNoMods(float frame, float def) const;
     // la curva con los primeros 'hasta' modificadores de la pila (el Suave mira la curva de antes de el)
     float EvalMods(float frame, float def, int until) const;
@@ -513,8 +517,45 @@ extern std::vector<AnimationObject> AnimationObjects;
 // === Animacion de ESCENA: contenedor con nombre que agrupa las curvas de transform de objetos (mallas, luces,
 // camaras) de la escena. Por defecto hay una llamada "Scene"; pueden crearse mas. Las curvas de la escena ACTIVA
 // viven en el global AnimationObjects (arriba); al cambiar de escena se hace swap con la copia guardada aca. ===
+struct W3dCachedSpringPose {
+    unsigned settings;
+    W3dSpringState state;
+    std::vector<Matrix4> base, solved;
+    Matrix4 objectWorld;
+    float remainder;
+};
+struct W3dCachedParticleFrame {
+    std::vector<unsigned char> particles;
+    std::vector<float> values;
+    unsigned random,seed;
+    float emission,acc,phase,elapsed,offset;
+    int first,fps;
+    bool started,visible;
+};
+struct W3dCachedSceneFrame {
+    std::map<unsigned,W3dCachedParticleFrame> particles;
+    std::map<const AnimProperty*, float> curves;
+    std::map<unsigned,W3dCachedSpringPose> springs;
+};
+struct W3dAnimationCache {
+    bool enabled;
+    int start,count;
+    unsigned generation,live,revision;
+    std::map<int,W3dCachedSceneFrame> frames;
+    W3dAnimationCache() : enabled(true),start(0),count(250),generation(0),live(0),revision(0) {}
+    void Clear() { frames.clear(); ++revision; }
+    bool Contains(int f) const { return enabled && f>=start && (long long)f-start<count; }
+};
+W3dAnimationCache* W3dCurrentAnimationCache();
+class W3dSceneSampleScope {
+    int previous;
+public:
+    explicit W3dSceneSampleScope(int frame);
+    ~W3dSceneSampleScope();
+};
 class SceneAnimation {
 public:
+    W3dAnimationCache cache;
     std::string name;
     int startFrame;                       // rango + fps PROPIOS de esta escena (se cargan a los globales al activarla)
     int endFrame;
@@ -728,8 +769,8 @@ void  W3dApplyCurvesGame(Object* o, std::vector<AnimProperty>& props, float fr);
 
 // las curvas de objeto CAMBIARON por fuera del cabezal (otra raiz, otro clip, el estado base de un juego):
 // el editor tiene que volver a posar aunque el frame sea el mismo (ApplyAnimationObjects compara esto)
-extern unsigned int g_animCurvesGen;
-inline void W3dAnimCurvesInvalidate() { g_animCurvesGen++; }
+extern unsigned int g_animCurvesGen, g_animationCacheGeneration;
+inline void W3dAnimCurvesInvalidate() { ++g_animCurvesGen; ++g_animationCacheGeneration; }
 
 // Start/End/FPS PROPIOS de la animacion activa (escena o clip de armature). La comparten la tarjeta y el timeline.
 void AnimLoadActiveRange();      // StartFrame/EndFrame/AnimFPS <- animacion activa (al seleccionarla)

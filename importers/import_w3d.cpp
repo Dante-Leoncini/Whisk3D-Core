@@ -3566,8 +3566,10 @@ static Object* JsonObjectCreate(JVal* j, Object* parent, const std::string& base
     if (type == "armature") { // ARMATURE (Fase 3): huesos + clips + hijos
         Armature* a = new Armature(parent);
         CommonJson(j, a);
+#ifndef W3D_NO_EDITOR
         const std::string display = JS(j, "displayAs", "wire");
         a->display = display == "octahedral" ? Armature::Octahedral : display == "b-bone" ? Armature::BBone : Armature::Wire;
+#endif
         bool authored = JB(j, "authored", false);
         a->skinGltf = !authored && JB(j, "gltf", false); // rig glTF: FK Y-up + skin = world * invBind
         JVal* jb = JChild(j, "bones", 5);
@@ -3591,11 +3593,18 @@ static Object* JsonObjectCreate(JVal* j, Object* parent, const std::string& base
             }
             b.poseT = b.restT; b.poseR = b.restR; b.poseS = b.restS;
             // el roll del marco (solo constraints) y el STACK de constraints del hueso (ausentes = sin)
+#ifndef W3D_NO_EDITOR
             b.visible = JB(e, "visible", true);
+            b.useShapeColor = JB(e,"useShapeColor",false);
+            JColor4(e,"shapeColor",b.shapeColor);
             b.showParentLine = JB(e,"showParentLine",true);
             b.displayShapeName = JS(e, "displayShape", "");
             b.displayScale = JF(e, "displayScale", 1.0f);
             if (!(b.displayScale > 0.0f)) b.displayScale = 1.0f;
+#endif
+            b.sceneRotationBinding=JI(e,"sceneRotationBinding",0);
+            if (b.sceneRotationBinding<0 || b.sceneRotationBinding>0x1fffffff) b.sceneRotationBinding=0;
+            a->lastSceneRotationBinding=std::max(a->lastSceneRotationBinding,b.sceneRotationBinding);
             b.roll = JF(e, "roll", 0.0f);
             { JVal* jc = JChild(e, "constraints", 5);
               if (jc) for (size_t k = 0; k < jc->list.size(); k++) {
@@ -3687,7 +3696,8 @@ static Object* JsonObjectCreate(JVal* j, Object* parent, const std::string& base
               c.groups = (unsigned)JI(e, "groups", -1);
               sd.cols.push_back(c);
           }
-          if (!sd.list.empty() || !sd.cols.empty()) W3dSpringPut(a, sd); }
+          if (!sd.list.empty()) W3dSpringPut(a, sd);
+          else for (size_t i=0;i<sd.cols.size();++i) W3dSpringAddCol(a,sd.cols[i]); }
         ReadVrmData(JChild(j, "vrm", 4), a);   // humanoide/expresiones/meta del VRM
         ReadLayers(JChild(j, "layers", 5), a->layers);
         a->activeLayer = a->layers.empty() ? -1 : 0;
@@ -4050,6 +4060,7 @@ static int ConsTypeInt(const std::string& t) {
     if (t == "pivot")          return W3dConstraintType::Pivot;
     if (t == "followPath")     return W3dConstraintType::FollowPath;
     if (t == "clampTo")        return W3dConstraintType::ClampTo;
+    if (t == "spring") return W3dConstraintType::Spring;
     if (t == "ik")             return W3dConstraintType::IK;
     return -1;   // desconocido (un .w3d de una version mas nueva)
 }
@@ -4159,6 +4170,17 @@ static W3dConstraint* ReadConstraintOne(JVal* e, bool bone, const std::string& o
     c->iterations = JI(e, "iterations", c->iterations);
     c->useTail = JB(e, "useTail", c->useTail);
     c->useStretch = JB(e, "stretch", c->useStretch);
+    W3dLoadConstraintBinding(c,JI(e,"animationId",0));
+    if (c->type==W3dConstraintType::Spring) {
+        W3dSpringParams& p=c->spring;
+        p.animated=JB(e,"animated",false); p.enabled=JB(e,"simulate",true);
+        p.stiffness=JF(e,"stiffness",p.stiffness); p.drag=JF(e,"drag",p.drag);
+        p.gravityPower=JF(e,"gravityPower",p.gravityPower); JVec3(e,"gravityDir",p.gravityDir);
+        p.hitRadius=JF(e,"hitRadius",p.hitRadius); p.colRadius=JF(e,"colliderRadius",0);
+        p.colAt=JF(e,"colliderAt",0); p.hasAxis=JChild(e,"springAxis",5)!=NULL;
+        if (p.hasAxis) JVec3(e,"springAxis",p.axis);
+        p.colMask=(unsigned)JI(e,"mask",-1);
+    }
     c->poleAngle = JF(e, "poleAngle", c->poleAngle);
     c->poleName = JS(e, "pole", "");
     c->poleBone = JS(e, "poleBone", "");
@@ -4951,6 +4973,9 @@ static void LoadAnimationsScene(JVal* root) {
         JVal* je = jes->list[i];
         if (!je || je->type != 4) continue;
         SceneAnimation* esc = new SceneAnimation(JS(je, "name", "Scene"));
+        esc->cache.enabled=JB(je,"cacheEnabled",true);
+        esc->cache.start=JI(je,"cacheStart",0);
+        esc->cache.count=std::max(1,JI(je,"cacheFrames",250));
         esc->startFrame = JI(je, "start", 1);
         esc->endFrame   = JI(je, "end", 250);
         esc->fps        = JI(je, "fps", 30);
@@ -5533,6 +5558,9 @@ static void AppendAnimationsScene(JVal* root) {
         JVal* je = jes->list[i];
         if (!je || je->type != 4) continue;
         SceneAnimation* esc = new SceneAnimation(JS(je, "name", "Scene"));
+        esc->cache.enabled=JB(je,"cacheEnabled",true);
+        esc->cache.start=JI(je,"cacheStart",0);
+        esc->cache.count=std::max(1,JI(je,"cacheFrames",250));
         esc->startFrame = JI(je, "start", 1);
         esc->endFrame   = JI(je, "end", 250);
         esc->fps        = JI(je, "fps", 30);

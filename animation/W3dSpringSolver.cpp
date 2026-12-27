@@ -87,7 +87,8 @@ void W3dSpringSolve(const std::vector<W3dSpringBoneIn>& in, const std::vector<in
                 cur = Constrain(h, cur, L, rdn);       // la cabeza pudo moverse (animacion): el largo se mantiene
                 st.cur[i] = cur; st.prev[i] = prv;
                 if ((cur - prv).Length() > 2e-4f * L) calm = false;
-                Di = RotAbout(h, rdn, (cur - h) * (1.0f / L)) * Di;
+                const Vector3 direction=rdn*(1.f-b.weight)+(cur-h)*(b.weight/L);
+                Di = RotAbout(h, rdn, direction.Normalized()) * Di;
             }
         }
         D[i] = Di; aff[i] = 1;

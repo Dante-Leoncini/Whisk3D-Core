@@ -14,11 +14,11 @@
 struct W3dSpringBoneIn {
     int      parent;
     bool     spring;                // este hueso se simula
-    float    stiffness, drag, gravityPower, hitRadius;
+    float    weight, stiffness, drag, gravityPower, hitRadius;
     Vector3  gravityDir;            // en MUNDO (se pasa al espacio del armature adentro)
     Vector3  axis;                  // del origen del hueso a su punta simulada, en el espacio LOCAL del hueso
     unsigned colMask;               // grupos de colliders con los que choca (bit g)
-    W3dSpringBoneIn() : parent(-1), spring(false), stiffness(1.0f), drag(0.4f), gravityPower(0.0f), hitRadius(0.0f),
+    W3dSpringBoneIn() : parent(-1), spring(false), weight(1.f), stiffness(1.0f), drag(0.4f), gravityPower(0.0f), hitRadius(0.0f),
                         gravityDir(0, -1, 0), axis(0, 1, 0), colMask(0xFFFFFFFFu) {}
 };
 struct W3dSpringCollider {          // esfera (a, r) o capsula (a-b, r), en el espacio del armature

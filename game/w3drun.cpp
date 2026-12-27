@@ -442,6 +442,7 @@ static void W3dCamerasRailTick() {}
 
 void W3dGameUpdate(float dt) {
 #ifdef W3D_GAME_3D
+    if (!W3dCinematicActive()) { extern bool W3dSpringsAdvance(float); W3dSpringsAdvance(dt); }
     // UNA CINEMATICA (playScene): el juego en PAUSA (su arbol ni esta en el activo: ni fisica ni
     // scripts ni animaciones suyas) y corre la ESCENA: su mundo, su animacion, sus clips, sus esqueletos y
     // sus scripts. Mismo orden que el tick de cinematica del Play del editor (TickCinematic en SimGame.cpp).

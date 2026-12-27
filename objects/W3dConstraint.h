@@ -3,6 +3,7 @@
 
 #include <string>
 #include <vector>
+#include "animation/W3dSpring.h"
 #include "math/Vector3.h"
 #include "math/Matrix4.h"
 #include "math/Quaternion.h"
@@ -36,7 +37,7 @@ struct W3dConstraintType { enum Enum { CopyLocation = 0, CopyRotation = 1, Billb
     CopyScale = 4, CopyTransforms = 5, TrackTo = 6, DampedTrack = 7, LockedTrack = 8, StretchTo = 9,
     LimitLocation = 10, LimitRotation = 11, LimitScale = 12, LimitDistance = 13, MaintainVolume = 14,
     Floor = 15, Transformation = 16, Pivot = 17, FollowPath = 18, ClampTo = 19, IK = 20,
-    Count = 21 }; };
+    Spring = 21, Count = 22 }; };
 struct W3dConstraintSource { enum Enum { Object = 0, View = 1 }; };
 // EL ESPACIO en que un constraint lee al target y escribe al dueno :
 //   World = el mundo de la escena.
@@ -79,6 +80,8 @@ class W3dConstraint {
     public:
         W3dConstraintSerial serial;    // identidad estable (ver arriba). 'serial.v' nunca es 0.
 
+        int animationId; // persistent binding for scene and bone curves
+        W3dSpringParams spring;
         int          type;      // W3dConstraintType::Enum
         std::string  name;      // lo que muestra la lista; regla de nombres unicos POR OBJETO
         bool         active;    // el "ojito" de la lista
@@ -246,7 +249,7 @@ class W3dConstraint {
 
         // C++03: nada de inicializadores en la clase, todo en la lista del ctor.
         explicit W3dConstraint(int t)
-            : type(t),
+            : animationId(0), type(t),
               name(W3dConstraintTypeName(t)),
               active(true),
               showEdit(false),   // OFF: en Edit Mode el objeto se edita en su transform real
@@ -280,6 +283,7 @@ class W3dConstraint {
             for (int k = 0; k < 3; k++) { useMin[k] = false; useMax[k] = false; mapAxis[k] = k; }
             // defaults que dependen del TIPO
             switch (t) {
+                case W3dConstraintType::Spring: spring.enabled=true; break;
                 case W3dConstraintType::TrackTo:
                     // un OBJETO mira por su -Z con el +Y arriba (la convencion de camaras del motor,
                     // Quaternion::FromDirection). Un hueso: ver W3dConstraintBoneDefaults.
@@ -343,8 +347,14 @@ inline void W3dConstraintBoneDefaults(W3dConstraint* c) {
 
 // el TIPO puede ir en el dueno? Un hueso no tiene vista (la pose se cachea por FRAME, no por vista): el
 // Billboard no va. El IK es SOLO de huesos (una cadena de objetos no tiene FK que resolver).
+int W3dConstraintBinding(W3dConstraint* c);
+void W3dLoadConstraintBinding(W3dConstraint* c,int id);
+W3dConstraint* W3dConstraintForChannel(Object* o,int channel);
+const char* W3dConstraintField(W3dConstraint* c,int field,float*& number,bool*& flag);
+float W3dConstraintValue(Object* o,int channel);
+void W3dApplyConstraintValue(Object* o,int channel,float value);
 inline bool W3dConstraintTypeForBone(int t)   { return t >= 0 && t < W3dConstraintType::Count && t != W3dConstraintType::Billboard; }
-inline bool W3dConstraintTypeForObject(int t) { return t >= 0 && t < W3dConstraintType::Count && t != W3dConstraintType::IK; }
+inline bool W3dConstraintTypeForObject(int t) { return t >= 0 && t < W3dConstraintType::Count && t != W3dConstraintType::IK && t != W3dConstraintType::Spring; }
 
 // ============================================================================
 //  EL STACK DE CONSTRAINTS DE UN HUESO (W3dBone::constraints, objects/Armature.h)
