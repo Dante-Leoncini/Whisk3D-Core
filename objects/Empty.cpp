@@ -254,6 +254,16 @@ void W3dEmptyImagesPrePass(Object* root) {
     std::vector<RefImage> found;
     EmptyImagesRec(root, found);
     std::stable_sort(found.begin(), found.end(), FartherRefImage);
+    // SIN RECORTE POR PROFUNDIDAD: se anula la fila Z de la proyeccion, asi el plano cercano / lejano no las corta. En
+    // ortografica, al acercarse al modelo la camara puede pasar la imagen y tiene que seguir viendose (en perspectiva lo
+    // que queda detras de la camara sigue sin verse)
+    float P[16], flat[16];
+    w3dEngine::GetMatrix(w3dEngine::Projection, P);
+    for (int i = 0; i < 16; i++) flat[i] = P[i];
+    flat[2] = flat[6] = flat[10] = flat[14] = 0.0f;
+    w3dEngine::MatrixMode(w3dEngine::Projection);
+    w3dEngine::LoadMatrix(flat);
+    w3dEngine::MatrixMode(w3dEngine::ModelView);
     for (size_t i = 0; i < found.size(); i++) {
         Matrix4 W; found[i].empty->GetWorldMatrix(W);
         w3dEngine::PushMatrix();
@@ -261,5 +271,8 @@ void W3dEmptyImagesPrePass(Object* root) {
         RenderImage(found[i].empty, true, false);
         w3dEngine::PopMatrix();
     }
+    w3dEngine::MatrixMode(w3dEngine::Projection);
+    w3dEngine::LoadMatrix(P);   // (la de antes, para la escena)
+    w3dEngine::MatrixMode(w3dEngine::ModelView);
     g_emptyImagesPrePass = prev;
 }
