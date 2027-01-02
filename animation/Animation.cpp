@@ -1,3 +1,4 @@
+#include "WhiskUI/objects/Text2D.h"
 #include "objects/Particles.h"
 #include "Animation.h"
 #include "script/W3dScript.h"
@@ -599,7 +600,8 @@ float AnimProperty::Eval(int frame, float def) const { return EvalF((float)frame
 // con una division y lo corrige con las mismas comparaciones en float (un frame enorme no es exacto en float).
 // La IRREGULAR (frames estrictamente crecientes: su (float) no decrece) lo busca por biseccion con la misma
 // comparacion (con NaN ninguna da true y queda en el primero, como el recorrido).
-static size_t SegmentOf(const W3dKeys& K, float frame) {
+size_t W3dKeys::SegmentEnd(float frame) const {
+    const W3dKeys& K = *this;
     const size_t n = K.size();
     const W3dCompactKeys* c = K.CompactData();
     if (!c) {
@@ -645,6 +647,8 @@ W3dAnimationCache* W3dCurrentAnimationCache() {
 W3dSceneSampleScope::W3dSceneSampleScope(int frame) : previous(cacheFrame) { ++cacheDepth; cacheFrame=frame; }
 W3dSceneSampleScope::~W3dSceneSampleScope() { --cacheDepth; cacheFrame=previous; }
 float AnimProperty::EvalF(float frame,float def) const {
+    // Text values index an object's string table. Only time selects a different string.
+    if (Property == AnimText) return EvalRange(frame, def);
     if (!cacheDepth || frame!=(float)cacheFrame || keyframes.empty()) return EvalUncached(frame,def);
     W3dAnimationCache* c=W3dCurrentAnimationCache();
     if (!c || !c->Contains(cacheFrame)) return EvalUncached(frame,def);
@@ -884,9 +888,9 @@ float AnimProperty::EvalRange(float frame, float def) const {
     if (n == 0) return def;                                         // canal sin keyframes -> su valor de reposo
     if (frame <= (float)K.Frame(0))     return K.Value(0);          // antes del 1ro: clamp
     if (frame >= (float)K.Frame(n-1))   return K.Value(n-1);        // despues del ultimo: clamp
-    const size_t i = SegmentOf(K, frame);
+    const size_t i = K.SegmentEnd(frame);
     if (i >= n) return K.Value(n-1);                                // (curva desordenada: como siempre)
-    const int interp = K.Interp(i-1);
+    const int interp = Property == AnimText ? KfConstant : K.Interp(i-1);
     const int fa = K.Frame(i-1), fb = K.Frame(i);
     const float va = K.Value(i-1), vb = K.Value(i);
     // ESCALON: mantiene va hasta el proximo key... pero EN el frame de b ya vale vb. El tramo se elige con
@@ -1110,10 +1114,15 @@ AnimProperty& ListProperty(std::vector<AnimProperty>& props, int property, int c
     return props.back();
 }
 
-void SetKeyCurve(AnimProperty& ap, int frame, float value, int typeH) {
-    for (size_t i = 0; i < ap.keyframes.size(); i++)
-        if (ap.keyframes[i].frame == frame) { ap.keyframes[i].value = value; return; } // ya hay uno: se actualiza
-    keyFrame kf; kf.frame = frame; kf.value = value; kf.Interpolation = KfBezier; kf.handleType = typeH; // los canales true/false lo pisan a KfConstant
+void SetKeyCurve(AnimProperty& ap, int frame, float value, int typeH, int interpolation) {
+    if (ap.Property == AnimText) interpolation = KfConstant;
+    for (size_t i = 0; i < ap.keyframes.size(); i++) {
+        if (ap.keyframes[i].frame != frame) continue;
+        ap.keyframes[i].value = value;
+        if (ap.Property == AnimText) ap.keyframes[i].Interpolation = KfConstant;
+        return;
+    }
+    keyFrame kf; kf.frame = frame; kf.value = value; kf.Interpolation = interpolation; kf.handleType = typeH; // los canales true/false lo pisan a KfConstant
     size_t pos = 0; while (pos < ap.keyframes.size() && ap.keyframes[pos].frame < frame) pos++;
     ap.keyframes.insert(ap.keyframes.begin() + pos, kf);   // insertado EN ORDEN (no hace falta ordenar)
 }
@@ -1547,6 +1556,7 @@ static void ApplyCurvesGameChannels(Object* o, std::vector<AnimProperty>& props,
         if (props[p].keyframes.empty()) continue;
         int P = props[p].Property;
         if (P==AnimConstraint) W3dApplyConstraintValue(o,props[p].component,props[p].EvalF(fr,0));
+        if(P==AnimText && o->getType()==ObjectType::text2d) static_cast<Text2D*>(o)->ApplyTextKey(props[p],fr);
         if (P == AnimScript) {
             const int id = props[p].component;
             const float sample = props[p].EvalF(fr, 0);

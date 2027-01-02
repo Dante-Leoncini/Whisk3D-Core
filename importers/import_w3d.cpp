@@ -1,5 +1,6 @@
 #include "animation/W3dSpring.h"
 #include "animation/W3dVrm.h"   // datos VRM del armature
+#include "WhiskUI/objects/Text2D.h"
 #include "importers/import_w3d.h"
 #include "base/W3dHost.h"         // lo que pone el anfitrion: avisos, progreso, el mipmapping por defecto...
 #include "objects/Camera.h"
@@ -2031,7 +2032,7 @@ static bool LoadCurveJson(JVal* cj, AnimProperty& ap) {
         JVal* row = ks->list[i]; if (!row || row->type != 5 || JRowLen(row) < 3) continue;
         keyFrame kf;
         kf.frame = (int)JRowNum(row, 0, 0); kf.value = JRowNum(row, 1, 0);
-        kf.Interpolation = (int)JRowNum(row, 2, 0);
+        kf.Interpolation = ap.Property == AnimText ? KfConstant : (int)JRowNum(row, 2, 0);
         if (JRowLen(row) >= 8) {
             kf.handleType = (int)JRowNum(row, 3, 0);
             kf.inDF = JRowNum(row, 4, 0); kf.inDV = JRowNum(row, 5, 0);
@@ -3215,6 +3216,36 @@ static Object* JsonObjectCreate(JVal* j, Object* parent, const std::string& base
                                         cx, cy, cz);
         CommonJson(j, e);
         return e;
+    }
+    if (type == "text") {
+        Text2D* t = new Text2D(parent);
+        CommonJson(j,t);
+        t->text = JS(j,"text",t->text);
+        t->size = JF(j,"size",t->size);
+        t->depth = JF(j,"depth",t->depth);
+        t->resolution = JF(j,"resolution",t->resolution);
+        t->renderResolution = JF(j,"renderResolution",t->renderResolution);
+        t->spacing = JF(j,"spacing",t->spacing);
+        t->lineSpacing = JF(j,"lineSpacing",t->lineSpacing);
+        t->alignH = JI(j,"alignH",t->alignH);
+        t->alignV = JI(j,"alignV",t->alignV);
+        t->decimals = JF(j,"decimals",t->decimals);
+        t->type = JI(j,"contentType",t->type);
+        t->lines = JI(j,"lines",t->lines);
+        t->palColor = JI(j,"palColor",t->palColor);
+        t->solid = JB(j,"solid",t->solid);
+        t->bold = JB(j,"bold",t->bold);
+        t->italic = JB(j,"italic",t->italic);
+        t->autoSize = JB(j,"autoSize",t->autoSize);
+        { std::string path=JS(j,"source",""); if (!path.empty()) t->source=JsonPath(path,base); }
+        { std::string path=JS(j,"fontBitmap",""); if (!path.empty()) t->fontBitmap=JsonPath(path,base); }
+        { std::string path=JS(j,"outlineFallback",""); if (!path.empty()) t->outlineFallback=JsonPath(path,base); }
+        JVal* rgba=JChild(j,"color",5);
+        if(rgba && rgba->list.size()==4) for(int i=0;i<4;++i) t->color[i]=(float)rgba->list[i]->num;
+        JVal* values=JChild(j,"textValues",5);
+        if(values) for(size_t i=0;i<values->list.size();++i) t->textValues.push_back(values->list[i]->str);
+        std::string material=JS(j,"material",""); if(!material.empty()) t->material=MaterialByName(material);
+        return t;
     }
     if (type == "curve") {   // Curve cargada de archivo (riel de camara)
         std::string rel = JS(j, "file", "");

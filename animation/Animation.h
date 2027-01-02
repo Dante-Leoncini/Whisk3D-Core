@@ -73,7 +73,7 @@ enum { AnimPosition, AnimRotation, AnimScale, AnimVisible, AnimRender, AnimVerte
        // 32..34 RESERVADOS: eran la transformacion UV del material (uvOffset/uvScale/uvRotation), que se saco. Un .w3d viejo
        // que los traiga los tiene que seguir descartando (W3dIsMatChannel): no se reusan
        AnimMatRetired32, AnimMatRetired33, AnimMatRetired34,
-       AnimMatIOR, AnimMatAlphaTest, AnimMatLineWidth, AnimMatFlag, AnimParticle, AnimMatTextureOffset, AnimElement2D, AnimScript, AnimConstraint, AnimSceneBoneRotation };
+       AnimMatIOR, AnimMatAlphaTest, AnimMatLineWidth, AnimMatFlag, AnimParticle, AnimMatTextureOffset, AnimElement2D, AnimScript, AnimConstraint, AnimSceneBoneRotation, AnimText=50 };
 enum { W3dConstraintFieldCount=128 };
 enum { ElementRotation, ElementOpacity, ElementBlend, ElementWidth, ElementHeight };
 extern void (*g_animElement2DHook)(Object*, int component, float value);
@@ -254,6 +254,7 @@ public:
     float HandleDF(size_type i, bool output) const { return c_ ? 0.0f : (output ? v_[i].outDF : v_[i].inDF); }
     float HandleDV(size_type i, bool output) const { return c_ ? 0.0f : (output ? v_[i].outDV : v_[i].inDV); }
     keyFrame Key(size_type i) const;             // la clave i entera, POR VALOR (handles en cero si es compacta)
+    size_type SegmentEnd(float frame) const; // First key at or after an interior frame (at least two keys).
     int FirstFrame() const { return Frame(0); }  // (con claves: !empty())
     int LastFrame() const { return Frame(size() - 1); }
     long BytesMemory() const;                    // lo que ocupan sus claves en el heap (vector o bloque compacto)
@@ -428,7 +429,7 @@ AnimProperty& ListProperty(std::vector<AnimProperty>& props, int property, int c
 // pone/actualiza un keyframe en 'frame' con 'value', manteniendo la lista ordenada por frame. Uno NUEVO sale bezier
 // con handles 'typeH': HAuto para lo que trae datos (importar, hornear: una clave por frame, sin frenar en cada una);
 // HPlane (ease in/out) para lo que inserta el USUARIO (la 'i', el auto key)
-void SetKeyCurve(AnimProperty& ap, int frame, float value, int typeH = HAuto);
+void SetKeyCurve(AnimProperty& ap, int frame, float value, int typeH = HAuto, int interpolation = KfBezier);
 // EASE de un tramo BEZIER comun (a -> b, valores va -> vb), con sus handles (sin curvas calculadas):
 //   Ease In  = sale despacio de a (handle de salida de a PLANO) y llega derecho a b (handle de entrada apuntando a a)
 //   Ease Out = sale derecho y llega despacio     Ease In and Out = los dos planos     Automatic = handles automaticos

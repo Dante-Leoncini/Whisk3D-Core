@@ -258,7 +258,7 @@ bool ReadCurve(Cursor& c, AnimProperty& ap, std::string& reason) {
         const int interp = (int)LeeU32(c.p + 8 + (size_t)n * 4), typeH = (int)LeeU32(c.p + 12 + (size_t)n * 4);
         if (W3dKeys::CompactPossible(n, f0, step)) {
             c.I32(); c.I32();
-            float* v = ap.keyframes.CompactCreate(n, f0, step, interp, typeH);
+            float* v = ap.keyframes.CompactCreate(n, f0, step, ap.Property == AnimText ? KfConstant : interp, typeH);
             for (unsigned i = 0; i < n; i++) v[i] = c.F32();
             c.I32(); c.I32();
             return c.ok;
@@ -271,7 +271,7 @@ bool ReadCurve(Cursor& c, AnimProperty& ap, std::string& reason) {
         if (W3dKeys::CompactIrregularPossible(n, &fr[0])) {
             const int interp = (int)LeeU32(c.p + (size_t)n * 8), typeH = (int)LeeU32(c.p + 4 + (size_t)n * 8);
             for (unsigned i = 0; i < n; i++) c.I32();
-            float* v = ap.keyframes.CompactCreateIrregular(n, &fr[0], interp, typeH);
+            float* v = ap.keyframes.CompactCreateIrregular(n, &fr[0], ap.Property == AnimText ? KfConstant : interp, typeH);
             for (unsigned i = 0; i < n; i++) v[i] = c.F32();
             c.I32(); c.I32();
             return c.ok;
@@ -292,6 +292,7 @@ bool ReadCurve(Cursor& c, AnimProperty& ap, std::string& reason) {
             k[i].inDF = c.F32(); k[i].inDV = c.F32(); k[i].outDF = c.F32(); k[i].outDV = c.F32();
         }
     else for (unsigned i = 0; i < n; i++) { k[i].inDF = 0.0f; k[i].inDV = 0.0f; k[i].outDF = 0.0f; k[i].outDV = 0.0f; }
+    if (ap.Property == AnimText) for (size_t i = 0; i < k.size(); ++i) k[i].Interpolation = KfConstant;
     ap.keyframes.swap(k);
     return c.ok;
 }

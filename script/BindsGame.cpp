@@ -561,6 +561,48 @@ static std::string TexturePathScript(lua_State* L, const char* s) {
 // LA TEXTURA B AHORA ES UNA CAPA DE TEXTURA Mix con su factor (al abrir un proyecto viejo se convierte): sin toon,
 // setTextureB / setTextureMix / getTextureMix van a la PRIMERA capa Mix del material (la crean adelante si no hay).
 // Con toon, a la textura B de siempre (la rampa). Asi un juego hecho antes sigue andando con el proyecto ya convertido
+static int LGetText(lua_State* L) {
+    Object* obj=W3dScriptParamObject(L,1);
+    if(!obj || obj->getType()!=ObjectType::text2d) { lua_pushnil(L); return 1; }
+    const std::string& text=static_cast<Text2D*>(obj)->text;
+    lua_pushlstring(L,text.data(),text.size()); return 1;
+}
+static float TextOption(lua_State* L,const char* key,float old,float low,float high) {
+    lua_getfield(L,2,key);
+    float result=old;
+    if(!lua_isnil(L,-1)) { double n=luaL_checknumber(L,-1);
+        if(!(n>=low && n<=high)) luaL_error(L,"invalid value for %s",key);
+        result=(float)n;
+    }
+    lua_pop(L,1); return result;
+}
+static bool TextFlag(lua_State* L,const char* key,bool old) {
+    lua_getfield(L,2,key);
+    if(!lua_isnil(L,-1)) { luaL_checktype(L,-1,LUA_TBOOLEAN); old=lua_toboolean(L,-1)!=0; }
+    lua_pop(L,1); return old;
+}
+static int LSetTextStyle(lua_State* L) {
+    Object* obj=W3dScriptParamObject(L,1);
+    if(!obj || obj->getType()!=ObjectType::text2d) return 0;
+    luaL_checktype(L,2,LUA_TTABLE);
+    Text2D* t=static_cast<Text2D*>(obj);
+    t->solid=TextFlag(L,"solid",t->solid); t->bold=TextFlag(L,"bold",t->bold); t->italic=TextFlag(L,"italic",t->italic);
+    t->size=TextOption(L,"size",t->size,0.001f,100000);
+    t->depth=TextOption(L,"depth",t->depth,0,10000);
+    t->resolution=TextOption(L,"resolution",t->resolution,1,32);
+    t->renderResolution=TextOption(L,"renderResolution",t->renderResolution,1,32);
+    t->spacing=TextOption(L,"spacing",t->spacing,0,100);
+    t->lineSpacing=TextOption(L,"lineSpacing",t->lineSpacing,0,100);
+    t->alignH=(int)TextOption(L,"alignX",(float)t->alignH,0,2); t->alignV=(int)TextOption(L,"alignY",(float)t->alignV,0,2);
+    lua_getfield(L,2,"font"); if(!lua_isnil(L,-1)) {
+        const char* font=luaL_checkstring(L,-1); t->source=*font?TexturePathScript(L,font):std::string(); t->fontBitmap.clear();
+    } lua_pop(L,1);
+    lua_getfield(L,2,"bitmapFont"); if(!lua_isnil(L,-1)) { const char* path=luaL_checkstring(L,-1);
+        t->fontBitmap=*path?TexturePathScript(L,path):std::string(); } lua_pop(L,1);
+    lua_getfield(L,2,"material"); if(!lua_isnil(L,-1)) { const char* name=luaL_checkstring(L,-1);
+        t->material=*name?FindMaterialByName(name):NULL; } lua_pop(L,1);
+    g_redraw=true; return 0;
+}
 static TexLayer* LayerMixScript(Material* mt, bool create) {
     if (!mt || mt->toon != 0) return NULL;
     for (size_t c = 0; c < mt->layers.size(); c++) if (mt->layers[c].blend == W3D_LAYER_MIX) return &mt->layers[c];
@@ -1841,6 +1883,8 @@ void BindsGameRegister(void* Lv) {
     lua_pushcfunction(L, LSetPosPx);    lua_setglobal(L, "setPosPx");
     lua_pushcfunction(L, LSizePx);       lua_setglobal(L, "getSizePx");
     lua_pushcfunction(L, LSetSizePx);    lua_setglobal(L, "setSizePx");
+    lua_pushcfunction(L, LGetText); lua_setglobal(L,"getText");
+    lua_pushcfunction(L, LSetTextStyle); lua_setglobal(L,"setTextStyle");
     lua_pushcfunction(L, LSetText);    lua_setglobal(L, "setText");
     lua_pushcfunction(L, LSetTexture);  lua_setglobal(L, "setTexture");
     lua_pushcfunction(L, LDrawn);    lua_setglobal(L, "isDrawn");

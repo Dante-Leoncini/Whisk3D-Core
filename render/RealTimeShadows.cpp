@@ -1,3 +1,4 @@
+#include "WhiskUI/objects/Text2D.h"
 #include "objects/W3dStrip.h"
 // ============================================================================
 //  RealTimeShadows.cpp — ver RealTimeShadows.h
@@ -178,6 +179,13 @@ void PieceOf(Mesh* m, const Matrix4& Wm, std::vector<Piece>& out) {
 void Traverse(Object* o, std::vector<Piece>& out) {
     if (!o) return;
     if (o != SceneCollection && (!o->visible || !W3dStripVisible(o) || W3dViewLocalHidden(o))) return;
+    if(o->getType()==ObjectType::text2d && !W3dViewLocalOnlyStep(o)) {
+        Text2D* t=static_cast<Text2D*>(o);
+        if(t->solid && !t->InCanvas()) {
+            Mesh* shape=t->Geometry(gfx::w3dRenderFinal && !gfx::w3dPassProbe);
+            if(shape) {Matrix4 world; t->GetWorldMatrix(world); PieceOf(shape,world,out);}
+        }
+    }
     if (o->getType() == ObjectType::mesh && !W3dViewLocalOnlyStep(o)) {
         Mesh* m = (Mesh*)o;
         Matrix4 Wm; m->GetWorldMatrix(Wm);
